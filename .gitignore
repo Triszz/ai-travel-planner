@@ -36,3 +36,5 @@ apps/api/.windsurf/
 # OS and logs
 .DS_Store
 *.log
+
+/atp-data-export

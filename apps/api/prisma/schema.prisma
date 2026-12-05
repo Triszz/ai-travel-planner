@@ -1,13 +1,82 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Get a free hosted Postgres database in seconds: `npx create-db`
+// The generated client is written inside `src/` so that it is compiled
+// together with the application (`apps/api/tsconfig.build.json` sets
+// `rootDir` to `./src`). It is generated code: it is git-ignored and excluded
+// from formatting and linting.
 
 generator client {
   provider = "prisma-client"
-  output   = "../generated/prisma"
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
   provider = "postgresql"
+}
+
+/// A place to visit. `id` is the identifier published by the shared dataset
+/// (for example `p001`) and is preserved as-is by the importer.
+model Place {
+  id                 String  @id
+  name               String
+  nameEn             String?
+  category           String
+  categoryVi         String
+  district           String
+  address            String
+  lat                Float
+  lon                Float
+  coordPrecision     String
+  description        String
+  indoorOutdoor      String
+  /// Adult ticket price in VND. Integer on purpose: no floating point money.
+  ticketPriceVnd     Int
+  priceLevel         Int
+  typicalDurationMin Int
+  openingHoursNote   String?
+  interests          String[]
+  sources            Json
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  openingPeriods PlaceOpeningPeriod[]
+  menuItems      MenuItem[]
+
+  @@index([category])
+  @@index([district])
+  @@index([priceLevel])
+}
+
+/// One opening period of a place.
+///
+/// `weekday` uses 0 = Monday .. 6 = Sunday (ISO ordering).
+/// `startMinute` is a minute of the day in the range 0..1439.
+/// `endMinute` is exclusive and may exceed 1440 when the period continues into
+/// the next calendar day (for example `25:00` becomes 1500).
+model PlaceOpeningPeriod {
+  id          Int    @id @default(autoincrement())
+  placeId     String
+  weekday     Int
+  startMinute Int
+  endMinute   Int
+
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@unique([placeId, weekday, startMinute, endMinute])
+  @@index([placeId, weekday])
+}
+
+/// A ticket, dish, drink or service offered by a place.
+model MenuItem {
+  itemId   String @id
+  placeId  String
+  name     String
+  kind     String
+  /// Integer VND. Never a floating point value.
+  priceVnd Int
+
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@index([placeId])
 }

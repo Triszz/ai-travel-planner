@@ -1,5 +1,6 @@
 # Generated Prisma Client
 apps/api/generated/
+apps/api/src/generated/
 
 # Synced third-party agent skills
 apps/api/.agents/
