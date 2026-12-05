@@ -1,7 +1,30 @@
 # Decisions
 
-| Date | Decision | Why |
-|---|---|---|
-| 2026-11-16 | Stack: Next.js, NestJS, PostgreSQL + Prisma, Python agent (from PA#3), Docker | Team choice |
-| 2026-11-16 | AI tools: Claude Code and Cursor; `AGENTS.md` is the single source of rules | Mixed team |
-| 2026-11-17 | npm workspaces monorepo (`apps/api`, `apps/web`, `apps/ai-agent`) | Completed; single `npm ci` at root installs all Node workspaces |
+## 2026-11-16
+
+- **Stack:** Next.js, NestJS, PostgreSQL + Prisma, Python agent (from PA#3), Docker.
+  - Why: Team choice.
+- **AI tools:** Claude Code and Cursor; `AGENTS.md` is the single source of rules.
+  - Why: Mixed team.
+
+## 2026-11-17
+
+- **Monorepo:** npm workspaces (`apps/api`, `apps/web`, `apps/ai-agent`).
+  - Why: A single `npm ci` at the root installs all Node workspaces.
+
+## 2026-12-05
+
+- **Opening-hours evaluation:** A pure domain function over minutes-of-day in local Vietnam time (`Asia/Ho_Chi_Minh`), never a JavaScript `Date`.
+  - Why: Search input is local time; using `Date` risks implicit UTC conversion. Opening is inclusive, closing is exclusive, and overnight periods continue into the next weekday.
+- **SQL search pre-filter:** A broad superset; the domain function is the only authority for open/closed status.
+  - Why: Keeps the rule in one place. The database may return extra candidates but must not drop an open place. Verified by an 11,550-assertion consistency test.
+- **Prisma client generation:** Generate into `apps/api/src/generated/prisma`.
+  - Why: Generated code must compile with the application; `tsconfig.build.json` sets `rootDir` to `./src`.
+- **Search pagination:** Do not paginate in SQL; the service paginates after domain filters.
+  - Why: A SQL-side limit could cut the page short when the domain layer rejects an ineligible or closed place. `total` is the full match count.
+- **Dataset importer:** Upsert by source IDs inside a transaction and report inserted, updated, and unchanged counts.
+  - Why: Re-running the importer must not duplicate records, and changed records must be updated in place.
+- **Prisma client lifecycle:** Repositories receive a client source (a function), not a client instance.
+  - Why: The client is created only on the first query. Eager resolution in the DI factory prevented applications importing the module from booting without `DATABASE_URL`, including tests.
+- **Proposed dataset policy:** Do not track `atp-data-export/` in Git; treat it as a separately versioned Product Owner artifact.
+  - Why: The source data is large and changes independently of code. Recommendation: publish it as a versioned release or object-store artifact and record its version (for example, `DATASET_VERSION`) so imports are traceable. **This proposal still needs team approval.**
