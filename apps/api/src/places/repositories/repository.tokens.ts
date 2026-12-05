@@ -1,0 +1,5 @@
+export const PLACE_REPOSITORY = Symbol('PLACE_REPOSITORY');
+
+export const MENU_ITEM_REPOSITORY = Symbol('MENU_ITEM_REPOSITORY');
+
+export const PRISMA_CLIENT = Symbol('PRISMA_CLIENT');
