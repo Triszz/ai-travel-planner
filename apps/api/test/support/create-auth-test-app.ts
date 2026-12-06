@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose';
 
 import { AppModule } from '../../src/app.module.js';
+import { InMemoryUserRepository } from '../../src/auth/users/in-memory-user.repository.js';
+import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
 import { configureApp } from '../../src/configure-app.js';
 
 const JWT_ENV_NAMES = [
@@ -36,9 +38,14 @@ export async function createAuthTestApp() {
   process.env.JWT_AUDIENCE = TEST_JWT_AUDIENCE;
   delete process.env.JWT_ACCESS_TTL_SECONDS;
 
+  // The HTTP tests need no database: users live in memory. The PostgreSQL
+  // repository has its own integration test.
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
-  }).compile();
+  })
+    .overrideProvider(USER_REPOSITORY)
+    .useValue(new InMemoryUserRepository())
+    .compile();
 
   const app = moduleFixture.createNestApplication({ rawBody: true });
 
