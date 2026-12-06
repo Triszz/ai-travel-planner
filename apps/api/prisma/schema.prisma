@@ -18,7 +18,7 @@ datasource db {
 /// A place to visit. `id` is the identifier published by the shared dataset
 /// (for example `p001`) and is preserved as-is by the importer.
 model Place {
-  id                 String  @id
+  id                 String   @id
   name               String
   nameEn             String?
   category           String
@@ -79,4 +79,68 @@ model MenuItem {
   place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
 
   @@index([placeId])
+}
+
+/// A registered account. Created by `POST /auth/register`.
+model User {
+  id           String   @id @default(uuid())
+  /// Trimmed and lower-cased by the application before it is stored.
+  email        String   @unique
+  displayName  String
+  /// `<salt hex>:<scrypt hash hex>`. Never returned by the API.
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  ownedGroups Group[]       @relation("GroupOwner")
+  memberships GroupMember[]
+}
+
+/// A group of travellers with one shared budget.
+model Group {
+  id             String   @id @default(uuid())
+  name           String
+  /// Group total in integer VND, 1..1_000_000_000 (checked by the API).
+  totalBudgetVnd Int
+  ownerId        String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  owner   User          @relation("GroupOwner", fields: [ownerId], references: [id])
+  members GroupMember[]
+  invites GroupInvite[]
+}
+
+/// A user's membership of a group. Leaving a group sets `status` to
+/// `inactive`; the row, the role and the cap are kept.
+model GroupMember {
+  groupId        String
+  userId         String
+  /// `owner` or `member`.
+  role           String
+  /// `active` or `inactive`.
+  status         String
+  /// Integer VND, 0..1_000_000_000, or null when the member set no cap.
+  spendingCapVnd Int?
+  joinedAt       DateTime @default(now())
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+  @@index([userId])
+}
+
+/// A multi-use invite link. Only the SHA-256 hash of the token is stored.
+model GroupInvite {
+  id        String    @id @default(uuid())
+  groupId   String
+  /// SHA-256 of the token, hex. The token itself is never stored.
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@index([groupId])
 }
