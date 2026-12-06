@@ -251,3 +251,39 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitation:** Search does not paginate in the database, so it reads the full candidate set (150 places). This is acceptable at the current dataset size but should be revisited if the dataset grows.
 
 **Live verification:** The backend was started against Docker PostgreSQL and the frontend against the API; both were exercised in a browser. The search page returned "9 địa điểm đang mở cửa mon lúc 10:00" for `weekday=mon&time=10:00&category=museum`. The `p001` detail page rendered its weekly schedule (07:30–17:30) and three ticket items. The `p999` unknown-place page rendered the segment 404 in a production build. Overnight behavior was checked against rows with an end time after `24:00`: `p053` (10:00–25:00 every day) was open Monday at 23:30, closed Monday at 09:59, open Tuesday at 00:30 through Monday's period, and closed Tuesday at 01:00. Monday at 00:30 was covered by Sunday's overnight period. `p144` (19:00–02:00) was closed Sunday at 18:59 and open Sunday at 19:00 and 01:30.
+
+## 2026-12-06 — Milestone 2: Groups, invites and caps contract
+
+**Tool:** Claude (claude.ai chat).
+
+**Asked for:** An audit of the existing repository (PA#2 plus Milestone 1), then a contract for accounts, groups, invite links and per-member spending caps, written before any code. Follow-up requests: cap `totalBudgetVnd` at 1 billion VND, say clearly whether an invite can be accepted by one person or many, add tests for inactive members, an inactive owner and invalid JWTs, and add a "leave group" endpoint.
+
+**Kept:** A contract-first order (contract in its own commit, then tests, then code). A single `404 group-not-found` for every group request from someone who is not an active member, so a group's existence is never revealed. A cap route that names the member (`PATCH /groups/{groupId}/members/{userId}/cap`) and answers `403 cap-forbidden` when `userId` is not the caller, even for the owner, so a request to change another member's cap can be tested. A multi-use invite link (7 days, revocable) because one link is shared with the whole group. Invite tokens are stored only as a hash. `totalBudgetVnd` from 1 to 1,000,000,000. The effective cap is the lowest cap among active members.
+
+**Changed:** The audit found that the repository had no sign-in at all (only a JWT verifier), so the contract adds register and login. Claude first allowed the owner to leave the group and then pointed out the consequence: an owner who leaves with no valid invite would leave the group with nobody able to manage it. We decided that the owner cannot leave (`409 owner-must-transfer`) and that transferring ownership is out of scope for PA#3. After this decision the "inactive owner" state can no longer be created through the API, so its tests seed that state directly and are kept as a safety net. Email addresses are trimmed and lower-cased, so two addresses that differ only in case are one account. Tokens last 12 hours and carry no claim except the standard ones.
+
+**Rejected:** A cap route that only exists for the caller (`/members/me/cap`), because there would be nothing to send when testing "change another member's cap". An owner override of other members' caps. Single-use invites. Letting the owner leave and accepting a group that can no longer be managed. Changing the existing PA#2 plan code or its 56 tests during this milestone (the Save endpoint is connected to real groups in Milestone 5).
+
+**By hand:** Read and edited the contract, made the owner-leave decision, and asked the product owners and lecturer nothing yet because the dev set is published on 7 December and the cap rule in the rubric ("lowest cap in the group") was enough to start.
+
+**Known limitation:** Owners cannot leave or delete a group in this version.
+
+**Evidence:** `docs/contract/groups-contract.md` · contract commit cc5b599. PR https://github.com/Triszz/ai-travel-planner/pull/20.
+
+## 2026-12-06 — Milestone 2: Auth (register, login, token issuing)
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and the code; it ran them in a sandbox with a stubbed Prisma client because the sandbox could not download Prisma engines, so the team re-ran everything on its own machine.
+
+**Asked for:** Tests first for register, login and RS256 token issuing, then the implementation, then a manual check procedure.
+
+**Kept:** Test commit before code commit, with stubs that throw `not implemented` so the new tests failed for the right reason. Passwords hashed with `node:crypto` scrypt and a random salt, and `jose` for signing, so no new dependency. Login returns the same `401 invalid-credentials` body for an unknown email and for a wrong password, and for an unknown email it still runs one password comparison against a well-formed dummy hash so the response time does not reveal which emails exist. Unknown body fields such as `id` or `role` are ignored. Tokens contain only `iss`, `aud`, `iat`, `exp` and `sub`. Authentication tests run on every endpoint listed in `test/support/protected-endpoints.ts` with real keys, so a later endpoint without a guard fails a test.
+
+**Changed:** The first wiring created the real token issuer when `AuthModule` started. That made the existing `plans.module.spec.ts` fail, because it boots the module without a signing key. We did not edit that test (and removed a change Claude had made to `createTestApp`). The issuer is now created on first use (`LazyAccessTokenIssuer`), the same idea we used for the Prisma client in Milestone 1, and `main.ts` calls `warmUp()` so the server refuses to start with a missing or invalid `JWT_PRIVATE_KEY` or `JWT_ACCESS_TTL_SECONDS`. Claude added Unicode (NFKC) normalisation of passwords, which we had not asked for, so that Vietnamese passwords typed in composed or decomposed form match (test `HASH-08` was added in the same commit as the code). When the new tests were first run, 16 JWT tests were already green because the guard and verifier come from PA#2; we kept them as regression tests for the real verifier.
+
+**Rejected:** A fake issuer in the shared test app to make old tests pass; editing or loosening any existing test; storing or logging plain passwords; putting the email or display name in the token; a different message for an unknown email than for a wrong password; refresh tokens (the 12-hour access token is enough for PA#3).
+
+**By hand:** Ran lint, format, type-check and the unit and E2E suites on our machine. Before the code commit the unit suite showed 103 failed and 232 passed, and the E2E suite showed 16 failed, 97 passed and 11 skipped, which matched the expected state (new tests red, existing tests green). Generated an RSA key pair and set `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `JWT_ISSUER` and `JWT_AUDIENCE` in `apps/api/.env` (not committed). Then checked by hand: register (201), login (200), wrong password and unknown email (the same 401), duplicate email in another case (409), a 7-character password (400), a login token accepted by a protected endpoint (404 `plan-not-found`) and the same call without a token (401), and the server stopping at start-up when the private key is missing, malformed, or the token lifetime is invalid.
+
+**Known limitation:** Users are stored in memory until the Prisma repository is added with the database migration, so accounts are lost when the server restarts. `main.ts` has no automated test; it was checked by hand.
+
+**Evidence:** test commit 05bb5bd · code commit 5a79fae · fail-fast commit 14780e3 · PR https://github.com/Triszz/ai-travel-planner/pull/21.

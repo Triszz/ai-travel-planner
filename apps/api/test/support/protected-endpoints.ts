@@ -1,0 +1,23 @@
+/**
+ * Every endpoint that requires a bearer token.
+ *
+ * The authentication tests run against each entry. A commit that adds a
+ * protected endpoint MUST add it here, so a missing `@UseGuards` shows up as a
+ * failing test instead of an open endpoint.
+ *
+ * `path` must be a valid-looking path; the guard answers before any parameter
+ * is checked, so the resource does not need to exist.
+ */
+export interface ProtectedEndpoint {
+  name: string;
+  method: 'get' | 'post' | 'patch' | 'put' | 'delete';
+  path: string;
+}
+
+export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
+  {
+    name: 'POST /plans/:planId/save',
+    method: 'post',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000/save',
+  },
+];

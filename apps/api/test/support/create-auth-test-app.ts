@@ -1,0 +1,70 @@
+import { Test } from '@nestjs/testing';
+import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose';
+
+import { AppModule } from '../../src/app.module.js';
+import { configureApp } from '../../src/configure-app.js';
+
+const JWT_ENV_NAMES = [
+  'JWT_PUBLIC_KEY',
+  'JWT_PRIVATE_KEY',
+  'JWT_ISSUER',
+  'JWT_AUDIENCE',
+  'JWT_ACCESS_TTL_SECONDS',
+] as const;
+
+export const TEST_JWT_ISSUER = 'urn:ai-travel-planner:auth';
+export const TEST_JWT_AUDIENCE = 'ai-travel-planner-api';
+
+/**
+ * Boots the application with the REAL token verifier and the REAL token
+ * issuer, using a fresh RSA key pair that exists only for this test run.
+ *
+ * Unlike `createTestApp`, nothing about authentication is faked here.
+ */
+export async function createAuthTestApp() {
+  const { publicKey, privateKey } = await generateKeyPair('RS256', {
+    extractable: true,
+  });
+
+  const previous = Object.fromEntries(
+    JWT_ENV_NAMES.map((name) => [name, process.env[name]]),
+  );
+
+  process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
+  process.env.JWT_PRIVATE_KEY = await exportPKCS8(privateKey);
+  process.env.JWT_ISSUER = TEST_JWT_ISSUER;
+  process.env.JWT_AUDIENCE = TEST_JWT_AUDIENCE;
+  delete process.env.JWT_ACCESS_TTL_SECONDS;
+
+  const moduleFixture = await Test.createTestingModule({
+    imports: [AppModule],
+  }).compile();
+
+  const app = moduleFixture.createNestApplication({ rawBody: true });
+
+  configureApp(app);
+  await app.init();
+
+  async function close() {
+    await app.close();
+
+    for (const name of JWT_ENV_NAMES) {
+      const value = previous[name];
+
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  }
+
+  return {
+    app,
+    close,
+    publicKey,
+    privateKey,
+    issuer: TEST_JWT_ISSUER,
+    audience: TEST_JWT_AUDIENCE,
+  };
+}
