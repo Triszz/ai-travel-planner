@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { DatabaseModule } from '../database/database.module.js';
 import { PlacesController } from './places.controller.js';
 import { PlacesService } from './places.service.js';
 import {
@@ -21,9 +22,9 @@ import type { PlaceRepository } from './repositories/place.repository.js';
  * an in-memory repository without touching the database.
  */
 @Module({
+  imports: [DatabaseModule],
   controllers: [PlacesController],
   providers: [
-    PrismaClientProvider,
     {
       provide: PRISMA_CLIENT,
       useFactory: (provider: PrismaClientProvider) =>
