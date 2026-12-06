@@ -46,6 +46,15 @@ describe('password hasher (scrypt)', () => {
     );
   });
 
+  it('HASH-08: the same Vietnamese password typed in composed or decomposed form matches', async () => {
+    const composed = 'mật-khẩu-Cần-Thơ'.normalize('NFC');
+    const decomposed = 'mật-khẩu-Cần-Thơ'.normalize('NFD');
+    const stored = await hashPassword(composed);
+
+    expect(composed).not.toBe(decomposed);
+    await expect(verifyPassword(decomposed, stored)).resolves.toBe(true);
+  });
+
   it.each([
     ['an empty string', ''],
     ['no separator', 'abcdef'],

@@ -9,15 +9,27 @@ import type {
  * signing key. `warmUp()` lets `main.ts` fail fast in a real deployment.
  */
 export class LazyAccessTokenIssuer implements AccessTokenIssuer {
+  private loading: Promise<AccessTokenIssuer> | undefined;
+
   constructor(private readonly load: () => Promise<AccessTokenIssuer>) {}
 
   async warmUp(): Promise<void> {
-    void this.load;
-    throw new Error('not implemented');
+    await this.resolve();
   }
 
-  async issue(_userId: string): Promise<IssuedAccessToken> {
-    void this.load;
-    throw new Error('not implemented');
+  async issue(userId: string): Promise<IssuedAccessToken> {
+    return (await this.resolve()).issue(userId);
+  }
+
+  private resolve(): Promise<AccessTokenIssuer> {
+    if (!this.loading) {
+      // A failed load is forgotten, so the next call tries again.
+      this.loading = this.load().catch((error: unknown) => {
+        this.loading = undefined;
+        throw error;
+      });
+    }
+
+    return this.loading;
   }
 }
