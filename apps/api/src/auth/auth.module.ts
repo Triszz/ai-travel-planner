@@ -11,22 +11,29 @@ import {
   type AccessTokenIssuer,
 } from './access-token-issuer.js';
 import { createAccessTokenIssuerFromEnv } from './access-token-issuer.config.js';
+import { DatabaseModule } from '../database/database.module.js';
+import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { AuthController } from './auth.controller.js';
 import { LazyAccessTokenIssuer } from './lazy-access-token.issuer.js';
 import { AuthService } from './auth.service.js';
 import { scryptPasswordHasher } from './password-hasher.js';
-import { InMemoryUserRepository } from './users/in-memory-user.repository.js';
+import { PrismaUserRepository } from './users/prisma-user.repository.js';
 import {
   USER_REPOSITORY,
   type UserRepository,
 } from './users/user.repository.js';
 
 @Module({
+  imports: [DatabaseModule],
   controllers: [AuthController],
   providers: [
     {
       provide: USER_REPOSITORY,
-      useFactory: (): UserRepository => new InMemoryUserRepository(),
+      // Users live in PostgreSQL. The client is created on first use, so the
+      // application boots without DATABASE_URL.
+      useFactory: (provider: PrismaClientProvider): UserRepository =>
+        new PrismaUserRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
     {
       provide: ACCESS_TOKEN_ISSUER,
