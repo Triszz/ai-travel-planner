@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-
+import 'dotenv/config';
 import { parseDataset } from './dataset-parser.js';
 import { importDataset } from './dataset-importer.js';
 import { PrismaImportTarget } from '../repositories/prisma-import-target.js';
