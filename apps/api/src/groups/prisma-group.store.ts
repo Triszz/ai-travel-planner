@@ -1,4 +1,3 @@
-import type { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClientSource } from '../places/repositories/prisma-client.js';
 import type {
   MemberRole,
@@ -17,6 +16,18 @@ interface MemberRow {
   joinedAt: Date;
 }
 
+/** Prisma's error code for a violated unique constraint. */
+const UNIQUE_VIOLATION = 'P2002';
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === UNIQUE_VIOLATION
+  );
+}
+
 interface GroupRow {
   id: string;
   name: string;
@@ -30,7 +41,7 @@ interface GroupRow {
 /** Oldest member first; the owner joins first. Same order as the in-memory store. */
 const WITH_MEMBERS = {
   members: { orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }] },
-} satisfies Prisma.GroupInclude;
+} as const;
 
 function asRole(value: string): MemberRole {
   if (value === 'owner' || value === 'member') {
@@ -129,7 +140,31 @@ export class PrismaGroupStore implements GroupStore {
     });
   }
 
-  async joinGroup(_groupId: string, _userId: string): Promise<StoredMember> {
-    throw new Error('not implemented');
+  async joinGroup(groupId: string, userId: string): Promise<StoredMember> {
+    const join = () =>
+      this.clientSource().groupMember.upsert({
+        where: { groupId_userId: { groupId, userId } },
+        create: {
+          groupId,
+          userId,
+          role: 'member',
+          status: 'active',
+          spendingCapVnd: null,
+        },
+        // A member who left comes back active; role and cap are not touched.
+        update: { status: 'active' },
+      });
+
+    try {
+      return toMember(await join());
+    } catch (error) {
+      // Two joins at the same moment: the other one created the row first,
+      // so this one now only has to reactivate it.
+      if (isUniqueViolation(error)) {
+        return toMember(await join());
+      }
+
+      throw error;
+    }
   }
 }

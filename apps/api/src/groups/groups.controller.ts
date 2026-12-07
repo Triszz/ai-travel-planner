@@ -15,20 +15,9 @@ import {
   AuthenticationGuard,
   type AuthenticatedRequest,
 } from '../auth/authentication.guard.js';
-import { InvalidAccessTokenError } from '../auth/invalid-access-token.error.js';
+import { callerId } from './caller-id.js';
 import { GroupsService } from './groups.service.js';
 import { isEmptyBody, parseCreateGroupBody } from './groups.validation.js';
-
-/** The caller always comes from the verified token, never from the request. */
-function callerId(request: AuthenticatedRequest): string {
-  const userId = request.user?.userId;
-
-  if (!userId) {
-    throw new InvalidAccessTokenError();
-  }
-
-  return userId;
-}
 
 @Controller('groups')
 @UseGuards(AuthenticationGuard)

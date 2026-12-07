@@ -78,8 +78,24 @@ export class InMemoryGroupStore implements GroupStore {
     member.status = status;
   }
 
-  async joinGroup(_groupId: string, _userId: string): Promise<StoredMember> {
-    throw new Error('not implemented');
+  async joinGroup(groupId: string, userId: string): Promise<StoredMember> {
+    const group = this.require(groupId);
+    let member = group.members.find((candidate) => candidate.userId === userId);
+
+    if (member) {
+      member.status = 'active';
+    } else {
+      member = {
+        userId,
+        role: 'member',
+        status: 'active',
+        spendingCapVnd: null,
+        joinedAt: new Date(),
+      };
+      group.members.push(member);
+    }
+
+    return structuredClone(member);
   }
 
   /**
