@@ -341,3 +341,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitations:** The owner cannot leave or delete a group and ownership cannot be transferred. `LEAVE-06`, `LEAVE-07` and `INACT-02`, `05`, `06`, `07` are done with invites, caps and the validator. The small helper that builds the "invalid request body" problem exists twice (`auth.validation.ts` and `groups.validation.ts`) and could be shared later. CI does not run the integration tests.
 
 **Evidence:** commits 56e4642, d23e066, a5649c9 · PR https://github.com/Triszz/ai-travel-planner/pull/26
+
+## 2026-12-08 — Milestone 2: Invites (create, revoke, accept)
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and the code. It could not run PostgreSQL or Prisma in its sandbox, so it ran the unit and HTTP tests with a stub of the generated Prisma client, and the team ran the integration tests on its own machine.
+
+**Asked for:** Tests first, then the code, for invite links: the owner creates and revokes them, and any signed-in user can accept one. Follows `docs/contract/groups-contract.md`, section 4.
+
+**Kept:** A multi-use link (7 days) because one link is shared with the whole group. The token is 32 random bytes in base64url and is shown once; only its SHA-256 hash is stored. An unknown, expired, revoked or malformed token gives exactly the same `404 invite-not-found`, and a malformed token never reaches the database. An invite is valid while the time is before `expiresAt` and expired from that moment on. Accepting twice, even at the same moment, leaves one member (one upsert, retried once on a unique-key collision). A member who left comes back with the same role and cap, and an inactive owner comes back as the owner. Nobody can become the owner through an invite.
+
+**Changed (after CI):** CI failed on the type-check in `prisma-group.store.ts`. The `include` object was declared `as const`, which made its `orderBy` list read-only, but Prisma's type needs a normal list; the group queries then also lost the type of `members`. We changed it to `satisfies Prisma.GroupInclude` (without `as const`). Claude could not see this error because its sandbox used a stand-in for the generated Prisma client; the real types exist only on our machines and in CI. No test was changed.
+
+**Rejected:** Single-use invites. Storing or logging the token. Telling an expired invite apart from a revoked or unknown one. Letting the accept request choose a role or a user. Editing any existing test.
+
+**By hand:** Ran lint, format, type-check, the unit and HTTP tests and the integration tests on our machine. Confirmed the new tests were red before the code and green after it. Looked at the integration test where the same user accepts five times at once and left exactly one member.
+
+**Known limitations:** An owner cannot leave or delete a group, so a group cannot lose its owner; ownership cannot be transferred. There is no limit on how many people can use one link, and no endpoint to list invites. CI does not run the integration tests.
+
+**Evidence:** commits bc3bc41, eb6cc71, 1de988b. PR https://github.com/Triszz/ai-travel-planner/pull/28

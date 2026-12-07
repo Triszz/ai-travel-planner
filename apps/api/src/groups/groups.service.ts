@@ -1,13 +1,13 @@
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
 import type { UserDirectory } from '../auth/users/user-directory.js';
-import type { StoredGroup, StoredMember } from './group.js';
+import type { StoredGroup } from './group.js';
 import type { GroupStore } from './group.store.js';
 import {
   invalidBody,
-  isGroupId,
   parseUpdateGroupBody,
   type CreateGroupInput,
 } from './groups.validation.js';
+import { requireActiveMember } from './membership.js';
 
 export interface GroupView {
   id: string;
@@ -29,16 +29,6 @@ export interface GroupsServiceDependencies {
 }
 
 const UNKNOWN_DISPLAY_NAME = 'Unknown user';
-
-export function groupNotFound(): ProblemDetailsException {
-  return new ProblemDetailsException({
-    status: 404,
-    type: 'group-not-found',
-    code: 'GROUP_NOT_FOUND',
-    title: 'Not Found',
-    detail: 'The group does not exist or you are not an active member of it.',
-  });
-}
 
 function ownerOnly(): ProblemDetailsException {
   return new ProblemDetailsException({
@@ -75,7 +65,11 @@ export class GroupsService {
   }
 
   async get(userId: string, groupId: string): Promise<GroupView> {
-    const { group } = await this.requireActiveMember(userId, groupId);
+    const { group } = await requireActiveMember(
+      this.dependencies.groups,
+      userId,
+      groupId,
+    );
 
     return this.toView(group);
   }
@@ -86,7 +80,11 @@ export class GroupsService {
     groupId: string,
     body: unknown,
   ): Promise<GroupView> {
-    const { member } = await this.requireActiveMember(userId, groupId);
+    const { member } = await requireActiveMember(
+      this.dependencies.groups,
+      userId,
+      groupId,
+    );
 
     if (member.role !== 'owner') {
       throw ownerOnly();
@@ -105,7 +103,11 @@ export class GroupsService {
     groupId: string,
     options: { hasBody: boolean },
   ): Promise<void> {
-    const { member } = await this.requireActiveMember(userId, groupId);
+    const { member } = await requireActiveMember(
+      this.dependencies.groups,
+      userId,
+      groupId,
+    );
 
     if (options.hasBody) {
       throw invalidBody('This request must not have a body.');
@@ -116,28 +118,6 @@ export class GroupsService {
     }
 
     await this.dependencies.groups.setMemberStatus(groupId, userId, 'inactive');
-  }
-
-  /** Anyone who is not an active member learns nothing: always the same 404. */
-  private async requireActiveMember(
-    userId: string,
-    groupId: string,
-  ): Promise<{ group: StoredGroup; member: StoredMember }> {
-    if (!isGroupId(groupId)) {
-      throw groupNotFound();
-    }
-
-    const group = await this.dependencies.groups.findById(groupId);
-    const member = group?.members.find(
-      (candidate) =>
-        candidate.userId === userId && candidate.status === 'active',
-    );
-
-    if (!group || !member) {
-      throw groupNotFound();
-    }
-
-    return { group, member };
   }
 
   private async toView(group: StoredGroup): Promise<GroupView> {

@@ -5,6 +5,7 @@ import type {
   MemberStatus,
   NewGroup,
   StoredGroup,
+  StoredMember,
 } from './group.js';
 import type { GroupStore } from './group.store.js';
 
@@ -75,6 +76,26 @@ export class InMemoryGroupStore implements GroupStore {
     }
 
     member.status = status;
+  }
+
+  async joinGroup(groupId: string, userId: string): Promise<StoredMember> {
+    const group = this.require(groupId);
+    let member = group.members.find((candidate) => candidate.userId === userId);
+
+    if (member) {
+      member.status = 'active';
+    } else {
+      member = {
+        userId,
+        role: 'member',
+        status: 'active',
+        spendingCapVnd: null,
+        joinedAt: new Date(),
+      };
+      group.members.push(member);
+    }
+
+    return structuredClone(member);
   }
 
   /**

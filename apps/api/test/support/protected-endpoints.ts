@@ -36,4 +36,19 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     method: 'post',
     path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/leave',
   },
+  {
+    name: 'POST /groups/:groupId/invites',
+    method: 'post',
+    path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/invites',
+  },
+  {
+    name: 'DELETE /groups/:groupId/invites/:inviteId',
+    method: 'delete',
+    path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/invites/550e8400-e29b-41d4-a716-446655440001',
+  },
+  {
+    name: 'POST /invites/:token/accept',
+    method: 'post',
+    path: '/api/v1/invites/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/accept',
+  },
 ];

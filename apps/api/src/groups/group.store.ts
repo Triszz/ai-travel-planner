@@ -1,4 +1,9 @@
-import type { MemberStatus, NewGroup, StoredGroup } from './group.js';
+import type {
+  MemberStatus,
+  NewGroup,
+  StoredGroup,
+  StoredMember,
+} from './group.js';
 
 export const GROUP_STORE = Symbol('GROUP_STORE');
 
@@ -23,4 +28,12 @@ export interface GroupStore {
     userId: string,
     status: MemberStatus,
   ): Promise<void>;
+
+  /**
+   * Makes the user an active member of the group: a new member (role
+   * `member`, no cap), or a member who left becomes active again with the
+   * same role and cap. An active member is returned unchanged, so doing this
+   * twice, even at the same time, leaves one member. The group must exist.
+   */
+  joinGroup(groupId: string, userId: string): Promise<StoredMember>;
 }
