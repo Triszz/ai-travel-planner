@@ -61,8 +61,17 @@ export class PrismaUserRepository implements UserRepository, UserDirectory {
     return row ? toUser(row) : null;
   }
 
-  async findByIds(_ids: string[]): Promise<User[]> {
-    void this.clientSource;
-    throw new Error('not implemented');
+  async findByIds(ids: string[]): Promise<User[]> {
+    const unique = [...new Set(ids)];
+
+    if (unique.length === 0) {
+      return [];
+    }
+
+    const rows = await this.clientSource().user.findMany({
+      where: { id: { in: unique } },
+    });
+
+    return rows.map(toUser);
   }
 }

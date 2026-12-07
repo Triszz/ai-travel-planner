@@ -34,7 +34,11 @@ export class InMemoryUserRepository implements UserRepository, UserDirectory {
     return user ? { ...user } : null;
   }
 
-  async findByIds(_ids: string[]): Promise<User[]> {
-    throw new Error('not implemented');
+  async findByIds(ids: string[]): Promise<User[]> {
+    const wanted = new Set(ids);
+
+    return [...this.usersByEmail.values()]
+      .filter((user) => wanted.has(user.id))
+      .map((user) => ({ ...user }));
   }
 }

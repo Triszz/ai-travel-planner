@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type {
   MemberRole,
   MemberStatus,
@@ -14,36 +16,93 @@ export interface SeedMember {
 }
 
 export class InMemoryGroupStore implements GroupStore {
-  async create(_input: NewGroup): Promise<StoredGroup> {
-    throw new Error('not implemented');
+  private readonly groups = new Map<string, StoredGroup>();
+
+  async create(input: NewGroup): Promise<StoredGroup> {
+    const now = new Date();
+    const group: StoredGroup = {
+      id: randomUUID(),
+      name: input.name,
+      totalBudgetVnd: input.totalBudgetVnd,
+      ownerId: input.ownerId,
+      createdAt: now,
+      updatedAt: now,
+      members: [
+        {
+          userId: input.ownerId,
+          role: 'owner',
+          status: 'active',
+          spendingCapVnd: null,
+          joinedAt: now,
+        },
+      ],
+    };
+
+    this.groups.set(group.id, group);
+
+    return structuredClone(group);
   }
 
-  async findById(_groupId: string): Promise<StoredGroup | null> {
-    throw new Error('not implemented');
+  async findById(groupId: string): Promise<StoredGroup | null> {
+    const group = this.groups.get(groupId);
+
+    return group ? structuredClone(group) : null;
   }
 
   async updateTotal(
-    _groupId: string,
-    _totalBudgetVnd: number,
+    groupId: string,
+    totalBudgetVnd: number,
   ): Promise<StoredGroup> {
-    throw new Error('not implemented');
+    const group = this.require(groupId);
+
+    group.totalBudgetVnd = totalBudgetVnd;
+    group.updatedAt = new Date();
+
+    return structuredClone(group);
   }
 
   async setMemberStatus(
-    _groupId: string,
-    _userId: string,
-    _status: MemberStatus,
+    groupId: string,
+    userId: string,
+    status: MemberStatus,
   ): Promise<void> {
-    throw new Error('not implemented');
+    const member = this.require(groupId).members.find(
+      (candidate) => candidate.userId === userId,
+    );
+
+    if (!member) {
+      throw new Error(`Member ${userId} is not in group ${groupId}`);
+    }
+
+    member.status = status;
   }
 
-  /** FOR TESTS ONLY. Adds a member directly, so tests can build groups with several members. */
-  seedMember(_groupId: string, _member: SeedMember): void {
-    throw new Error('not implemented');
+  /**
+   * FOR TESTS ONLY. Adds a member directly, the way a later "join" step will,
+   * so tests can build groups with several members and inactive members.
+   */
+  seedMember(groupId: string, member: SeedMember): void {
+    this.require(groupId).members.push({
+      userId: member.userId,
+      role: member.role ?? 'member',
+      status: member.status ?? 'active',
+      spendingCapVnd: member.spendingCapVnd ?? null,
+      joinedAt: new Date(),
+    });
   }
 
   /** FOR TESTS ONLY. How many groups exist. */
   get size(): number {
-    throw new Error('not implemented');
+    return this.groups.size;
+  }
+
+  private require(groupId: string): StoredGroup {
+    const group = this.groups.get(groupId);
+
+    if (!group) {
+      throw new Error(`Group ${groupId} does not exist`);
+    }
+
+    return group;
   }
 }

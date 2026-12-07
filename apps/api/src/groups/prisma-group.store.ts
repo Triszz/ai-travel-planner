@@ -1,34 +1,124 @@
+import type { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClientSource } from '../places/repositories/prisma-client.js';
-import type { MemberStatus, NewGroup, StoredGroup } from './group.js';
+import type {
+  MemberRole,
+  MemberStatus,
+  NewGroup,
+  StoredGroup,
+} from './group.js';
 import type { GroupStore } from './group.store.js';
+
+interface GroupRow {
+  id: string;
+  name: string;
+  totalBudgetVnd: number;
+  ownerId: string;
+  createdAt: Date;
+  updatedAt: Date;
+  members: Array<{
+    userId: string;
+    role: string;
+    status: string;
+    spendingCapVnd: number | null;
+    joinedAt: Date;
+  }>;
+}
+
+/** Oldest member first; the owner joins first. Same order as the in-memory store. */
+const WITH_MEMBERS = {
+  members: { orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }] },
+} satisfies Prisma.GroupInclude;
+
+function asRole(value: string): MemberRole {
+  if (value === 'owner' || value === 'member') {
+    return value;
+  }
+
+  throw new Error('Unexpected member role in the database');
+}
+
+function asStatus(value: string): MemberStatus {
+  if (value === 'active' || value === 'inactive') {
+    return value;
+  }
+
+  throw new Error('Unexpected member status in the database');
+}
+
+function toGroup(row: GroupRow): StoredGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    totalBudgetVnd: row.totalBudgetVnd,
+    ownerId: row.ownerId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    members: row.members.map((member) => ({
+      userId: member.userId,
+      role: asRole(member.role),
+      status: asStatus(member.status),
+      spendingCapVnd: member.spendingCapVnd,
+      joinedAt: member.joinedAt,
+    })),
+  };
+}
 
 export class PrismaGroupStore implements GroupStore {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
-  async create(_input: NewGroup): Promise<StoredGroup> {
-    void this.clientSource;
-    throw new Error('not implemented');
+  async create(input: NewGroup): Promise<StoredGroup> {
+    // One nested write: the group and its owner member are created together
+    // or not at all.
+    const row = await this.clientSource().group.create({
+      data: {
+        name: input.name,
+        totalBudgetVnd: input.totalBudgetVnd,
+        ownerId: input.ownerId,
+        members: {
+          create: {
+            userId: input.ownerId,
+            role: 'owner',
+            status: 'active',
+            spendingCapVnd: null,
+          },
+        },
+      },
+      include: WITH_MEMBERS,
+    });
+
+    return toGroup(row);
   }
 
-  async findById(_groupId: string): Promise<StoredGroup | null> {
-    void this.clientSource;
-    throw new Error('not implemented');
+  async findById(groupId: string): Promise<StoredGroup | null> {
+    const row = await this.clientSource().group.findUnique({
+      where: { id: groupId },
+      include: WITH_MEMBERS,
+    });
+
+    return row ? toGroup(row) : null;
   }
 
   async updateTotal(
-    _groupId: string,
-    _totalBudgetVnd: number,
+    groupId: string,
+    totalBudgetVnd: number,
   ): Promise<StoredGroup> {
-    void this.clientSource;
-    throw new Error('not implemented');
+    const row = await this.clientSource().group.update({
+      where: { id: groupId },
+      data: { totalBudgetVnd },
+      include: WITH_MEMBERS,
+    });
+
+    return toGroup(row);
   }
 
   async setMemberStatus(
-    _groupId: string,
-    _userId: string,
-    _status: MemberStatus,
+    groupId: string,
+    userId: string,
+    status: MemberStatus,
   ): Promise<void> {
-    void this.clientSource;
-    throw new Error('not implemented');
+    await this.clientSource().groupMember.update({
+      where: { groupId_userId: { groupId, userId } },
+      data: { status },
+    });
   }
 }

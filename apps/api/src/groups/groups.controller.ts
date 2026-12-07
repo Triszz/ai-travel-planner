@@ -15,7 +15,20 @@ import {
   AuthenticationGuard,
   type AuthenticatedRequest,
 } from '../auth/authentication.guard.js';
+import { InvalidAccessTokenError } from '../auth/invalid-access-token.error.js';
 import { GroupsService } from './groups.service.js';
+import { isEmptyBody, parseCreateGroupBody } from './groups.validation.js';
+
+/** The caller always comes from the verified token, never from the request. */
+function callerId(request: AuthenticatedRequest): string {
+  const userId = request.user?.userId;
+
+  if (!userId) {
+    throw new InvalidAccessTokenError();
+  }
+
+  return userId;
+}
 
 @Controller('groups')
 @UseGuards(AuthenticationGuard)
@@ -25,38 +38,36 @@ export class GroupsController {
   ) {}
 
   @Post()
-  create(@Req() _request: AuthenticatedRequest, @Body() _body: unknown) {
-    void this.groupsService;
-    throw new Error('not implemented');
+  create(@Req() request: AuthenticatedRequest, @Body() body: unknown) {
+    return this.groupsService.create(
+      callerId(request),
+      parseCreateGroupBody(body),
+    );
   }
 
   @Get(':groupId')
-  get(
-    @Req() _request: AuthenticatedRequest,
-    @Param('groupId') _groupId: string,
-  ) {
-    void this.groupsService;
-    throw new Error('not implemented');
+  get(@Req() request: AuthenticatedRequest, @Param('groupId') groupId: string) {
+    return this.groupsService.get(callerId(request), groupId);
   }
 
   @Patch(':groupId')
   update(
-    @Req() _request: AuthenticatedRequest,
-    @Param('groupId') _groupId: string,
-    @Body() _body: unknown,
+    @Req() request: AuthenticatedRequest,
+    @Param('groupId') groupId: string,
+    @Body() body: unknown,
   ) {
-    void this.groupsService;
-    throw new Error('not implemented');
+    return this.groupsService.updateTotal(callerId(request), groupId, body);
   }
 
   @Post(':groupId/leave')
   @HttpCode(204)
   async leave(
-    @Req() _request: AuthenticatedRequest,
-    @Param('groupId') _groupId: string,
-    @Body() _body: unknown,
+    @Req() request: AuthenticatedRequest,
+    @Param('groupId') groupId: string,
+    @Body() body: unknown,
   ): Promise<void> {
-    void this.groupsService;
-    throw new Error('not implemented');
+    await this.groupsService.leave(callerId(request), groupId, {
+      hasBody: !isEmptyBody(body),
+    });
   }
 }
