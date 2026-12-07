@@ -340,4 +340,4 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 
 **Known limitations:** The owner cannot leave or delete a group and ownership cannot be transferred. `LEAVE-06`, `LEAVE-07` and `INACT-02`, `05`, `06`, `07` are done with invites, caps and the validator. The small helper that builds the "invalid request body" problem exists twice (`auth.validation.ts` and `groups.validation.ts`) and could be shared later. CI does not run the integration tests.
 
-**Evidence:** commits 56e4642, d23e066, a5649c9 · PR https://github.com/Triszz/ai-travel-planner/pull/26.
+**Evidence:** commits 56e4642, d23e066, a5649c9 · PR https://github.com/Triszz/ai-travel-planner/pull/26
