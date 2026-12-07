@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
 import type { NewUser, User } from './user.js';
+import type { UserDirectory } from './user-directory.js';
 import {
   EmailAlreadyExistsError,
   type UserRepository,
 } from './user.repository.js';
 
-export class InMemoryUserRepository implements UserRepository {
+export class InMemoryUserRepository implements UserRepository, UserDirectory {
   private readonly usersByEmail = new Map<string, User>();
 
   async create(input: NewUser): Promise<User> {
@@ -31,5 +32,13 @@ export class InMemoryUserRepository implements UserRepository {
     const user = this.usersByEmail.get(email);
 
     return user ? { ...user } : null;
+  }
+
+  async findByIds(ids: string[]): Promise<User[]> {
+    const wanted = new Set(ids);
+
+    return [...this.usersByEmail.values()]
+      .filter((user) => wanted.has(user.id))
+      .map((user) => ({ ...user }));
   }
 }

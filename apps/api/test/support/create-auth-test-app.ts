@@ -4,6 +4,8 @@ import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose';
 import { AppModule } from '../../src/app.module.js';
 import { InMemoryUserRepository } from '../../src/auth/users/in-memory-user.repository.js';
 import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { configureApp } from '../../src/configure-app.js';
 
 const JWT_ENV_NAMES = [
@@ -38,13 +40,16 @@ export async function createAuthTestApp() {
   process.env.JWT_AUDIENCE = TEST_JWT_AUDIENCE;
   delete process.env.JWT_ACCESS_TTL_SECONDS;
 
-  // The HTTP tests need no database: users live in memory. The PostgreSQL
-  // repository has its own integration test.
+  // The HTTP tests need no database: users and groups live in memory. The
+  // PostgreSQL repositories have their own integration tests.
+  const groupStore = new InMemoryGroupStore();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(USER_REPOSITORY)
     .useValue(new InMemoryUserRepository())
+    .overrideProvider(GROUP_STORE)
+    .useValue(groupStore)
     .compile();
 
   const app = moduleFixture.createNestApplication({ rawBody: true });
@@ -69,6 +74,7 @@ export async function createAuthTestApp() {
   return {
     app,
     close,
+    groupStore,
     publicKey,
     privateKey,
     issuer: TEST_JWT_ISSUER,

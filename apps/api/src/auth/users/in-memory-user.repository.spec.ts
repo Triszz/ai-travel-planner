@@ -55,4 +55,28 @@ describe('InMemoryUserRepository', () => {
 
     expect(stored?.displayName).toBe('Linh');
   });
+
+  it('findByIds returns the users with those ids and skips unknown ids', async () => {
+    const repository = new InMemoryUserRepository();
+    const first = await repository.create(newUser);
+    const second = await repository.create({
+      ...newUser,
+      email: 'tuan@example.com',
+      displayName: 'Tuan',
+    });
+    await repository.create({ ...newUser, email: 'other@example.com' });
+
+    const found = await repository.findByIds([second.id, first.id, 'unknown']);
+
+    expect(found.map((user) => user.id).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
+  });
+
+  it('findByIds with no ids returns nothing', async () => {
+    const repository = new InMemoryUserRepository();
+    await repository.create(newUser);
+
+    await expect(repository.findByIds([])).resolves.toEqual([]);
+  });
 });

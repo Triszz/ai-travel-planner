@@ -21,6 +21,7 @@ const newUser = {
 function createRepository(user: {
   create?: ReturnType<typeof vi.fn>;
   findUnique?: ReturnType<typeof vi.fn>;
+  findMany?: ReturnType<typeof vi.fn>;
 }) {
   const clientSource = vi.fn(() => ({ user }) as unknown as PrismaClient);
 
@@ -118,5 +119,25 @@ describe('PrismaUserRepository (without a database)', () => {
     await repository.findByEmail(row.email);
 
     expect(clientSource).toHaveBeenCalledTimes(2);
+  });
+
+  it('PRU-09: findByIds asks for the distinct ids in one query and returns the users', async () => {
+    const findMany = vi.fn().mockResolvedValue([row]);
+    const { repository } = createRepository({ findMany });
+
+    await expect(repository.findByIds([row.id, row.id])).resolves.toEqual([
+      row,
+    ]);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany).toHaveBeenCalledWith({ where: { id: { in: [row.id] } } });
+  });
+
+  it('PRU-10: findByIds with no ids does not query the database', async () => {
+    const findMany = vi.fn();
+    const { repository, clientSource } = createRepository({ findMany });
+
+    await expect(repository.findByIds([])).resolves.toEqual([]);
+    expect(findMany).not.toHaveBeenCalled();
+    expect(clientSource).not.toHaveBeenCalled();
   });
 });
