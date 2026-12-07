@@ -1,3 +1,4 @@
+import type { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClientSource } from '../places/repositories/prisma-client.js';
 import type {
   MemberRole,
@@ -41,7 +42,7 @@ interface GroupRow {
 /** Oldest member first; the owner joins first. Same order as the in-memory store. */
 const WITH_MEMBERS = {
   members: { orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }] },
-} as const;
+} satisfies Prisma.GroupInclude;
 
 function asRole(value: string): MemberRole {
   if (value === 'owner' || value === 'member') {
