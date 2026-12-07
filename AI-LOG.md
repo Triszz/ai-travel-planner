@@ -323,3 +323,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitation:** The integration tests are not run by CI (it has no PostgreSQL), so they must be run on a developer machine. `PrismaClientProvider` still lives under `places/`, although it is now shared.
 
 **Evidence:** commits 7763526, 32907f2, 386d6c8 · PR https://github.com/Triszz/ai-travel-planner/pull/23.
+
+## 2026-12-07 — Milestone 2: Groups (create, read, change total, leave)
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and the code. It could not run PostgreSQL or Prisma in its sandbox, so it ran the unit and HTTP tests with a stub of the generated Prisma client, and the team ran the integration tests on its own machine.
+
+**Asked for:** Tests first, then the code, for creating a group, reading it, changing its total (owner only) and leaving it, following `docs/contract/groups-contract.md`.
+
+**Kept:** A user who is not an active member always gets the same `404 group-not-found`, so a stranger cannot tell a real group from one that does not exist (also for a malformed id, an inactive member and an inactive owner). A fixed order of checks (PATCH: member, owner, body; leave: member, body, owner), with a test for each order. The caller comes only from the verified token; an `ownerId` or `id` in a body is ignored. A group and its owner member are created in one nested write, so a failure leaves nothing behind (integration test `PGI-06`). The owner cannot leave (`409 owner-must-transfer`).
+
+**Changed:** Claude first added `findByIds` (needed to show member names) to `UserRepository`. That broke the fake repositories in the existing `AuthService` tests, which would have meant editing those tests. We kept the interface as it was and added a separate `UserDirectory` interface for this one need. The new store is called `GroupStore` because the PA#2 code already has a read-only `GroupRepository` (used by Save), which we did not touch.
+
+**Rejected:** Editing any existing test. Changing the PA#2 `GroupRepository` or `PlansModule` before Milestone 5. Taking the owner or the user from the request body. Returning emails or password hashes in a group. Checking the body before the membership (it would tell a stranger that a group exists).
+
+**By hand:** Ran lint, format, type-check, the unit and HTTP tests and the integration tests on our machine. Confirmed the new tests were red before the code and green after it. (If the team also ran the places integration test after `npm run import:dataset`, say so here.)
+
+**Known limitations:** The owner cannot leave or delete a group and ownership cannot be transferred. `LEAVE-06`, `LEAVE-07` and `INACT-02`, `05`, `06`, `07` are done with invites, caps and the validator. The small helper that builds the "invalid request body" problem exists twice (`auth.validation.ts` and `groups.validation.ts`) and could be shared later. CI does not run the integration tests.
+
+**Evidence:** commits 56e4642, d23e066, a5649c9 · PR https://github.com/Triszz/ai-travel-planner/pull/26
