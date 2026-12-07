@@ -112,6 +112,21 @@ describe.skipIf(prisma === null)(
       expect(rejected[0].reason).toBeInstanceOf(EmailAlreadyExistsError);
     });
 
+    it('PRI-07: findByIds returns the users with those ids and skips unknown ones', async () => {
+      const first = await repository.create(newUser());
+      const second = await repository.create(newUser());
+
+      const found = await repository.findByIds([
+        first.id,
+        second.id,
+        randomUUID(),
+      ]);
+
+      expect(found.map((user) => user.id).sort()).toEqual(
+        [first.id, second.id].sort(),
+      );
+    });
+
     it('PRI-06: users are kept after the repository object is recreated (they live in the database)', async () => {
       const input = newUser();
       const created = await repository.create(input);

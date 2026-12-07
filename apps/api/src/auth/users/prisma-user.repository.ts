@@ -1,5 +1,6 @@
 import type { PrismaClientSource } from '../../places/repositories/prisma-client.js';
 import type { NewUser, User } from './user.js';
+import type { UserDirectory } from './user-directory.js';
 import {
   EmailAlreadyExistsError,
   type UserRepository,
@@ -28,7 +29,7 @@ function toUser(row: User): User {
   };
 }
 
-export class PrismaUserRepository implements UserRepository {
+export class PrismaUserRepository implements UserRepository, UserDirectory {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
   async create(user: NewUser): Promise<User> {
@@ -58,5 +59,10 @@ export class PrismaUserRepository implements UserRepository {
     const row = await this.clientSource().user.findUnique({ where: { email } });
 
     return row ? toUser(row) : null;
+  }
+
+  async findByIds(_ids: string[]): Promise<User[]> {
+    void this.clientSource;
+    throw new Error('not implemented');
   }
 }

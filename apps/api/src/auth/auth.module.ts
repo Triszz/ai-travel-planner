@@ -76,6 +76,6 @@ import {
       },
     },
   ],
-  exports: [ACCESS_TOKEN_VERIFIER],
+  exports: [ACCESS_TOKEN_VERIFIER, USER_REPOSITORY],
 })
 export class AuthModule {}
