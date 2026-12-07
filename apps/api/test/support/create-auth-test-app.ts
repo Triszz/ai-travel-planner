@@ -4,8 +4,12 @@ import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose';
 import { AppModule } from '../../src/app.module.js';
 import { InMemoryUserRepository } from '../../src/auth/users/in-memory-user.repository.js';
 import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
+import { CLOCK } from '../../src/common/clock.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
+import { InMemoryInviteStore } from '../../src/groups/in-memory-invite.store.js';
+import { INVITE_STORE } from '../../src/groups/invite.store.js';
+import { TestClock } from './test-clock.js';
 import { configureApp } from '../../src/configure-app.js';
 
 const JWT_ENV_NAMES = [
@@ -43,6 +47,8 @@ export async function createAuthTestApp() {
   // The HTTP tests need no database: users and groups live in memory. The
   // PostgreSQL repositories have their own integration tests.
   const groupStore = new InMemoryGroupStore();
+  const inviteStore = new InMemoryInviteStore();
+  const clock = new TestClock();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
@@ -50,6 +56,10 @@ export async function createAuthTestApp() {
     .useValue(new InMemoryUserRepository())
     .overrideProvider(GROUP_STORE)
     .useValue(groupStore)
+    .overrideProvider(INVITE_STORE)
+    .useValue(inviteStore)
+    .overrideProvider(CLOCK)
+    .useValue(clock)
     .compile();
 
   const app = moduleFixture.createNestApplication({ rawBody: true });
@@ -75,6 +85,8 @@ export async function createAuthTestApp() {
     app,
     close,
     groupStore,
+    inviteStore,
+    clock,
     publicKey,
     privateKey,
     issuer: TEST_JWT_ISSUER,

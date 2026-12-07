@@ -6,19 +6,48 @@ import { USER_REPOSITORY } from '../auth/users/user.repository.js';
 import { DatabaseModule } from '../database/database.module.js';
 import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { GROUP_STORE, type GroupStore } from './group.store.js';
+import { CLOCK, systemClock, type Clock } from '../common/clock.js';
 import { GroupsController } from './groups.controller.js';
 import { GroupsService } from './groups.service.js';
+import { INVITE_STORE, type InviteStore } from './invite.store.js';
+import {
+  AcceptInviteController,
+  GroupInvitesController,
+} from './invites.controller.js';
+import { InvitesService } from './invites.service.js';
 import { PrismaGroupStore } from './prisma-group.store.js';
+import { PrismaInviteStore } from './prisma-invite.store.js';
 
 @Module({
   imports: [DatabaseModule, AuthModule],
-  controllers: [GroupsController],
+  controllers: [
+    GroupsController,
+    GroupInvitesController,
+    AcceptInviteController,
+  ],
   providers: [
     {
       provide: GROUP_STORE,
       useFactory: (provider: PrismaClientProvider): GroupStore =>
         new PrismaGroupStore(provider.getClientSource()),
       inject: [PrismaClientProvider],
+    },
+    {
+      provide: INVITE_STORE,
+      useFactory: (provider: PrismaClientProvider): InviteStore =>
+        new PrismaInviteStore(provider.getClientSource()),
+      inject: [PrismaClientProvider],
+    },
+    { provide: CLOCK, useValue: systemClock },
+    {
+      provide: InvitesService,
+      useFactory: (
+        groups: GroupStore,
+        invites: InviteStore,
+        users: UserDirectory,
+        clock: Clock,
+      ) => new InvitesService({ groups, invites, users, clock }),
+      inject: [GROUP_STORE, INVITE_STORE, USER_REPOSITORY, CLOCK],
     },
     {
       provide: GroupsService,

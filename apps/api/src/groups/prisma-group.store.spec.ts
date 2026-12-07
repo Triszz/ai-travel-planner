@@ -168,4 +168,87 @@ describe('PrismaGroupStore (without a database)', () => {
 
     expect(source).toHaveBeenCalledTimes(1);
   });
+
+  it('PGS-10: joinGroup is one upsert: create an active member, or just set an existing one active', async () => {
+    const upsert = vi.fn().mockResolvedValue({
+      userId: 'm1',
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: null,
+      joinedAt: joined,
+    });
+    const { store } = createStore({ groupMember: { upsert } });
+
+    await expect(store.joinGroup('g1', 'm1')).resolves.toEqual({
+      userId: 'm1',
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: null,
+      joinedAt: joined,
+    });
+    expect(upsert).toHaveBeenCalledWith({
+      where: { groupId_userId: { groupId: 'g1', userId: 'm1' } },
+      create: {
+        groupId: 'g1',
+        userId: 'm1',
+        role: 'member',
+        status: 'active',
+        spendingCapVnd: null,
+      },
+      update: { status: 'active' },
+    });
+  });
+
+  it('PGS-11: the update part never changes the role or the cap', async () => {
+    const upsert = vi.fn().mockResolvedValue({
+      userId: 'm1',
+      role: 'owner',
+      status: 'active',
+      spendingCapVnd: 5,
+      joinedAt: joined,
+    });
+    const { store } = createStore({ groupMember: { upsert } });
+
+    await store.joinGroup('g1', 'm1');
+
+    expect(Object.keys(upsert.mock.calls[0][0].update)).toEqual(['status']);
+  });
+
+  it('PGS-12: when two joins collide on the unique key (P2002) it tries once more and succeeds', async () => {
+    const result = {
+      userId: 'm1',
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: null,
+      joinedAt: joined,
+    };
+    const upsert = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Unique'), { code: 'P2002' }),
+      )
+      .mockResolvedValueOnce(result);
+    const { store } = createStore({ groupMember: { upsert } });
+
+    await expect(store.joinGroup('g1', 'm1')).resolves.toMatchObject({
+      userId: 'm1',
+    });
+    expect(upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it('PGS-13: any other error is passed on, and a second P2002 is not retried forever', async () => {
+    const other = Object.assign(new Error('down'), { code: 'P1001' });
+    const first = createStore({
+      groupMember: { upsert: vi.fn().mockRejectedValue(other) },
+    });
+
+    await expect(first.store.joinGroup('g1', 'm1')).rejects.toBe(other);
+
+    const collide = Object.assign(new Error('Unique'), { code: 'P2002' });
+    const upsert = vi.fn().mockRejectedValue(collide);
+    const second = createStore({ groupMember: { upsert } });
+
+    await expect(second.store.joinGroup('g1', 'm1')).rejects.toBe(collide);
+    expect(upsert).toHaveBeenCalledTimes(2);
+  });
 });

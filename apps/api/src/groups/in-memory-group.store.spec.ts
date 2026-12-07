@@ -101,4 +101,71 @@ describe('InMemoryGroupStore', () => {
       'm2',
     ]);
   });
+
+  it('GS-10: joinGroup adds a new active member with the member role and no cap', async () => {
+    const store = new InMemoryGroupStore();
+    const created = await store.create(input);
+
+    const member = await store.joinGroup(created.id, 'newcomer');
+
+    expect(member).toMatchObject({
+      userId: 'newcomer',
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: null,
+    });
+    expect(
+      (await store.findById(created.id))?.members.map((m) => m.userId),
+    ).toEqual(['owner-1', 'newcomer']);
+  });
+
+  it('GS-11: joinGroup brings back a member who left, keeping role and cap', async () => {
+    const store = new InMemoryGroupStore();
+    const created = await store.create(input);
+
+    store.seedMember(created.id, { userId: 'm1', spendingCapVnd: 300_000 });
+    await store.setMemberStatus(created.id, 'm1', 'inactive');
+
+    await expect(store.joinGroup(created.id, 'm1')).resolves.toMatchObject({
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: 300_000,
+    });
+  });
+
+  it('GS-12: joinGroup brings back an inactive OWNER as the owner', async () => {
+    const store = new InMemoryGroupStore();
+    const created = await store.create(input);
+
+    await store.setMemberStatus(created.id, 'owner-1', 'inactive');
+
+    await expect(store.joinGroup(created.id, 'owner-1')).resolves.toMatchObject(
+      {
+        role: 'owner',
+        status: 'active',
+      },
+    );
+  });
+
+  it('GS-13: joining twice leaves one member', async () => {
+    const store = new InMemoryGroupStore();
+    const created = await store.create(input);
+
+    await Promise.all([
+      store.joinGroup(created.id, 'm1'),
+      store.joinGroup(created.id, 'm1'),
+    ]);
+
+    const members = (await store.findById(created.id))?.members.filter(
+      (m) => m.userId === 'm1',
+    );
+
+    expect(members).toHaveLength(1);
+  });
+
+  it('GS-14: joinGroup on an unknown group is an error', async () => {
+    await expect(
+      new InMemoryGroupStore().joinGroup('nope', 'm1'),
+    ).rejects.toThrow();
+  });
 });

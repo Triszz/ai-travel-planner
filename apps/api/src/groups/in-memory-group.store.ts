@@ -5,6 +5,7 @@ import type {
   MemberStatus,
   NewGroup,
   StoredGroup,
+  StoredMember,
 } from './group.js';
 import type { GroupStore } from './group.store.js';
 
@@ -75,6 +76,10 @@ export class InMemoryGroupStore implements GroupStore {
     }
 
     member.status = status;
+  }
+
+  async joinGroup(_groupId: string, _userId: string): Promise<StoredMember> {
+    throw new Error('not implemented');
   }
 
   /**

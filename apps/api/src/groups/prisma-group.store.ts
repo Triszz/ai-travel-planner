@@ -5,8 +5,17 @@ import type {
   MemberStatus,
   NewGroup,
   StoredGroup,
+  StoredMember,
 } from './group.js';
 import type { GroupStore } from './group.store.js';
+
+interface MemberRow {
+  userId: string;
+  role: string;
+  status: string;
+  spendingCapVnd: number | null;
+  joinedAt: Date;
+}
 
 interface GroupRow {
   id: string;
@@ -15,13 +24,7 @@ interface GroupRow {
   ownerId: string;
   createdAt: Date;
   updatedAt: Date;
-  members: Array<{
-    userId: string;
-    role: string;
-    status: string;
-    spendingCapVnd: number | null;
-    joinedAt: Date;
-  }>;
+  members: MemberRow[];
 }
 
 /** Oldest member first; the owner joins first. Same order as the in-memory store. */
@@ -45,6 +48,16 @@ function asStatus(value: string): MemberStatus {
   throw new Error('Unexpected member status in the database');
 }
 
+function toMember(member: MemberRow): StoredMember {
+  return {
+    userId: member.userId,
+    role: asRole(member.role),
+    status: asStatus(member.status),
+    spendingCapVnd: member.spendingCapVnd,
+    joinedAt: member.joinedAt,
+  };
+}
+
 function toGroup(row: GroupRow): StoredGroup {
   return {
     id: row.id,
@@ -53,13 +66,7 @@ function toGroup(row: GroupRow): StoredGroup {
     ownerId: row.ownerId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
-    members: row.members.map((member) => ({
-      userId: member.userId,
-      role: asRole(member.role),
-      status: asStatus(member.status),
-      spendingCapVnd: member.spendingCapVnd,
-      joinedAt: member.joinedAt,
-    })),
+    members: row.members.map(toMember),
   };
 }
 
@@ -120,5 +127,9 @@ export class PrismaGroupStore implements GroupStore {
       where: { groupId_userId: { groupId, userId } },
       data: { status },
     });
+  }
+
+  async joinGroup(_groupId: string, _userId: string): Promise<StoredMember> {
+    throw new Error('not implemented');
   }
 }
