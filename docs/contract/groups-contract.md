@@ -23,7 +23,7 @@
 
 All endpoints except `POST /auth/register` and `POST /auth/login` require `Authorization: Bearer <access-token>`. A missing, expired or invalid token returns `401 unauthenticated`.
 
-Access tokens are RS256 JWTs with `sub` = user id. The signing key exists only in the backend.
+Access tokens are RS256 JWTs with `sub` = user id. They carry no other claim than `iss`, `aud`, `iat`, `exp` and `sub` (no email, no name). They are valid for 12 hours (`expiresIn` = 43200 seconds). The signing key exists only in the backend.
 
 A token is invalid, and the response is `401 unauthenticated` with header `WWW-Authenticate: Bearer`, when it is: missing; not a `Bearer` scheme; not a well-formed JWT; signed with another key; signed with another algorithm (including `none` and `HS256`); expired; issued by another issuer; or issued for another audience. The response is the same in every case and does not say which check failed. A rejected request has no side effect: no group, invite or member is created or changed.
 
@@ -31,13 +31,13 @@ A token is invalid, and the response is `401 unauthenticated` with header `WWW-A
 
 ### 2.1 POST /auth/register
 
-| Field         | Rules               |
-| ------------- | ------------------- |
-| `email`       | valid email, unique |
-| `password`    | 8 to 128 characters |
-| `displayName` | 1 to 50 characters  |
+| Field         | Rules                                                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `email`       | valid email, at most 254 characters; trimmed and lower-cased before use, so two addresses that differ only in case or surrounding spaces are the same account |
+| `password`    | 8 to 128 characters                                                                                                                                           |
+| `displayName` | 1 to 50 characters                                                                                                                                            |
 
-- `201` `{ user: { id, displayName }, accessToken, expiresIn }`
+- `201` `{ user: { id, displayName }, accessToken, expiresIn }`. `expiresIn` is in seconds. The response never contains the email, the password or its hash. Unknown body fields (such as `id` or `role`) are ignored; the server always chooses the user id.
 - `400 invalid-request-body`
 - `409 email-taken`
 
@@ -47,7 +47,7 @@ The password is stored as a scrypt hash with a per-user salt. It is never logged
 
 Body: `{ email, password }`.
 
-- `200` `{ accessToken, expiresIn }`
+- `200` `{ accessToken, expiresIn }`. The email is trimmed and lower-cased as in 2.1. A password longer than 128 characters is `400`; there is no minimum length on login.
 - `400 invalid-request-body`
 - `401 invalid-credentials`: the same response for an unknown email and for a wrong password.
 
@@ -77,6 +77,8 @@ Owner only. Body: `{ totalBudgetVnd }` (integer from 1 to 1_000_000_000).
 - `400 invalid-request-body`
 - `403 owner-only`: the caller is an active member but not the owner.
 - `404 group-not-found`
+
+Order of checks: authentication (`401`), then group membership (`404`), then owner (`403`), then the body (`400`).
 
 ### 3.4 POST /groups/{groupId}/leave
 
@@ -144,61 +146,69 @@ Order of checks: authentication, then group membership (`404`), then `{userId}` 
 
 ## 6. Test matrix (to be implemented test-first)
 
-| ID       | Case                                                                   | Expected                                                                |
-| -------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| AUTH-01  | register with valid body                                               | 201, token verifies                                                     |
-| AUTH-02  | register with an email already used                                    | 409 email-taken                                                         |
-| AUTH-03  | login with a wrong password                                            | 401 invalid-credentials                                                 |
-| AUTH-04  | login with an unknown email                                            | 401, same body as AUTH-03                                               |
-| GRP-01   | create a group                                                         | 201, caller is owner                                                    |
-| GRP-02   | non-member reads a group                                               | 404 group-not-found                                                     |
-| GRP-03   | member (not owner) patches the group total                             | 403 owner-only                                                          |
-| GRP-04   | create with total 0, negative, decimal, a string or 1_000_000_001      | 400                                                                     |
-| GRP-05   | create with total 1_000_000_000 (the limit)                            | 201                                                                     |
-| GRP-06   | owner patches the total to 1_000_000_001                               | 400                                                                     |
-| GRP-07   | owner patches the total to 1_000_000_000                               | 200                                                                     |
-| INV-01   | owner creates an invite                                                | 201, token returned                                                     |
-| INV-02   | member (not owner) creates an invite                                   | 403 owner-only                                                          |
-| INV-03   | accept a valid invite                                                  | 200, member is active                                                   |
-| INV-04   | accept the same invite twice                                           | 200, one member only                                                    |
-| INV-05   | accept an expired invite                                               | 404 invite-not-found                                                    |
-| INV-06   | accept a revoked invite                                                | 404 invite-not-found                                                    |
-| INV-07   | two different users accept the same invite                             | 200 for both, both active                                               |
-| INV-08   | owner revokes after one user joined                                    | later accept 404; the earlier member stays active                       |
-| INV-09   | inactive member accepts a valid invite                                 | 200, active again, same role and cap                                    |
-| CAP-01   | member sets their own cap                                              | 200                                                                     |
-| CAP-02   | member sets another member's cap                                       | 403 cap-forbidden                                                       |
-| CAP-03   | owner sets another member's cap                                        | 403 cap-forbidden                                                       |
-| CAP-04   | non-member sets any cap                                                | 404 group-not-found                                                     |
-| CAP-05   | cap is negative, decimal or above the limit                            | 400                                                                     |
-| CAP-06   | member clears their cap with `null`                                    | 200, cap is null                                                        |
-| CAP-07   | inactive member sets their own cap                                     | 404 group-not-found                                                     |
-| INACT-01 | inactive member reads the group                                        | 404 group-not-found                                                     |
-| INACT-02 | inactive member creates an invite                                      | 404 group-not-found                                                     |
-| INACT-03 | inactive owner reads the group                                         | 404 group-not-found                                                     |
-| INACT-04 | inactive owner patches the total                                       | 404 group-not-found (not 403)                                           |
-| INACT-05 | inactive owner creates or revokes an invite                            | 404 group-not-found                                                     |
-| INACT-06 | inactive owner sets their own cap                                      | 404 group-not-found                                                     |
-| INACT-07 | inactive owner accepts a valid invite                                  | 200, active owner again                                                 |
-| LEAVE-01 | member leaves                                                          | 204, member's own GET now 404                                           |
-| LEAVE-02 | owner leaves                                                           | 409 owner-must-transfer, owner still active and still owner             |
-| LEAVE-03 | non-member calls leave                                                 | 404 group-not-found                                                     |
-| LEAVE-04 | leave twice                                                            | first 204, second 404                                                   |
-| LEAVE-05 | after a member leaves, another member reads the group                  | 200, member listed as `inactive` with the cap kept                      |
-| LEAVE-06 | member with the lowest cap leaves                                      | effective cap becomes the lowest cap among the remaining active members |
-| LEAVE-07 | member leaves, then accepts a valid invite                             | 200, `active`, same role and cap                                        |
-| LEAVE-08 | owner is the only member and leaves                                    | 409 owner-must-transfer                                                 |
-| LEAVE-09 | owner leaves (409), then creates an invite and patches the total       | both 201 / 200: owner rights are intact                                 |
-| LEAVE-10 | leave with a non-empty body                                            | 400 invalid-request-body                                                |
-| LEAVE-11 | leave with a malformed `groupId`                                       | 404 group-not-found                                                     |
-| LEAVE-12 | owner leaves with a non-empty body                                     | 400 invalid-request-body (body is checked before the owner rule)        |
-| JWT-01   | no Authorization header, on every protected endpoint (including leave) | 401, WWW-Authenticate: Bearer                                           |
-| JWT-02   | `Basic` scheme, or `Bearer` with no token                              | 401                                                                     |
-| JWT-03   | a string that is not a JWT                                             | 401                                                                     |
-| JWT-04   | valid JWT signed with another RSA key                                  | 401                                                                     |
-| JWT-05   | token with `alg: none`, or HS256 using the public key as secret        | 401                                                                     |
-| JWT-06   | expired token                                                          | 401                                                                     |
-| JWT-07   | wrong issuer, or wrong audience                                        | 401                                                                     |
-| JWT-08   | invalid token on POST /groups                                          | 401 and no group created                                                |
-| JWT-09   | invalid token on POST /invites/{token}/accept                          | 401 and no member created                                               |
-| JWT-10   | invalid token on register / login                                      | ignored, the request is handled normally                                |
+| ID       | Case                                                                     | Expected                                                                |
+| -------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| AUTH-01  | register with valid body                                                 | 201, token verifies                                                     |
+| AUTH-02  | register with an email already used                                      | 409 email-taken                                                         |
+| AUTH-03  | login with a wrong password                                              | 401 invalid-credentials                                                 |
+| AUTH-04  | login with an unknown email                                              | 401, same body as AUTH-03                                               |
+| AUTH-05  | register again with the same email in another case, or with spaces       | 409 email-taken                                                         |
+| AUTH-06  | register with extra fields `id` and `role`                               | 201, id chosen by the server                                            |
+| GRP-01   | create a group                                                           | 201, caller is owner                                                    |
+| GRP-02   | non-member reads a group                                                 | 404 group-not-found                                                     |
+| GRP-03   | member (not owner) patches the group total                               | 403 owner-only                                                          |
+| GRP-04   | create with total 0, negative, decimal, a string or 1_000_000_001        | 400                                                                     |
+| GRP-05   | create with total 1_000_000_000 (the limit)                              | 201                                                                     |
+| GRP-06   | owner patches the total to 1_000_000_001                                 | 400                                                                     |
+| GRP-07   | owner patches the total to 1_000_000_000                                 | 200                                                                     |
+| GRP-09   | owner changes the total; a member reads it; name and owner are unchanged | 200                                                                     |
+| GRP-10   | patch with an invalid body as stranger / member / owner                  | 404 / 403 / 400 (in that order)                                         |
+| GRP-11   | GET, PATCH or leave with a malformed `groupId`                           | 404 group-not-found                                                     |
+| INV-01   | owner creates an invite                                                  | 201, token returned                                                     |
+| INV-02   | member (not owner) creates an invite                                     | 403 owner-only                                                          |
+| INV-03   | accept a valid invite                                                    | 200, member is active                                                   |
+| INV-04   | accept the same invite twice                                             | 200, one member only                                                    |
+| INV-05   | accept an expired invite                                                 | 404 invite-not-found                                                    |
+| INV-06   | accept a revoked invite                                                  | 404 invite-not-found                                                    |
+| INV-07   | two different users accept the same invite                               | 200 for both, both active                                               |
+| INV-08   | owner revokes after one user joined                                      | later accept 404; the earlier member stays active                       |
+| INV-09   | inactive member accepts a valid invite                                   | 200, active again, same role and cap                                    |
+| CAP-01   | member sets their own cap                                                | 200                                                                     |
+| CAP-02   | member sets another member's cap                                         | 403 cap-forbidden                                                       |
+| CAP-03   | owner sets another member's cap                                          | 403 cap-forbidden                                                       |
+| CAP-04   | non-member sets any cap                                                  | 404 group-not-found                                                     |
+| CAP-05   | cap is negative, decimal or above the limit                              | 400                                                                     |
+| CAP-06   | member clears their cap with `null`                                      | 200, cap is null                                                        |
+| CAP-07   | inactive member sets their own cap                                       | 404 group-not-found                                                     |
+| INACT-01 | inactive member reads the group                                          | 404 group-not-found                                                     |
+| INACT-02 | inactive member creates an invite                                        | 404 group-not-found                                                     |
+| INACT-03 | inactive owner reads the group                                           | 404 group-not-found                                                     |
+| INACT-04 | inactive owner patches the total                                         | 404 group-not-found (not 403)                                           |
+| INACT-05 | inactive owner creates or revokes an invite                              | 404 group-not-found                                                     |
+| INACT-06 | inactive owner sets their own cap                                        | 404 group-not-found                                                     |
+| INACT-07 | inactive owner accepts a valid invite                                    | 200, active owner again                                                 |
+| INACT-08 | inactive owner leaves                                                    | 404 group-not-found                                                     |
+| LEAVE-01 | member leaves                                                            | 204, member's own GET now 404                                           |
+| LEAVE-02 | owner leaves                                                             | 409 owner-must-transfer, owner still active and still owner             |
+| LEAVE-03 | non-member calls leave                                                   | 404 group-not-found                                                     |
+| LEAVE-04 | leave twice                                                              | first 204, second 404                                                   |
+| LEAVE-05 | after a member leaves, another member reads the group                    | 200, member listed as `inactive` with the cap kept                      |
+| LEAVE-06 | member with the lowest cap leaves                                        | effective cap becomes the lowest cap among the remaining active members |
+| LEAVE-07 | member leaves, then accepts a valid invite                               | 200, `active`, same role and cap                                        |
+| LEAVE-08 | owner is the only member and leaves                                      | 409 owner-must-transfer                                                 |
+| LEAVE-09 | owner leaves (409), then creates an invite and patches the total         | both 201 / 200: owner rights are intact                                 |
+| LEAVE-10 | leave with a non-empty body                                              | 400 invalid-request-body                                                |
+| LEAVE-11 | leave with a malformed `groupId`                                         | 404 group-not-found                                                     |
+| LEAVE-12 | owner leaves with a non-empty body                                       | 400 invalid-request-body (body is checked before the owner rule)        |
+| LEAVE-13 | stranger leaves with a non-empty body                                    | 404 group-not-found (membership is checked first)                       |
+| JWT-01   | no Authorization header, on every protected endpoint (including leave)   | 401, WWW-Authenticate: Bearer                                           |
+| JWT-02   | `Basic` scheme, or `Bearer` with no token                                | 401                                                                     |
+| JWT-03   | a string that is not a JWT                                               | 401                                                                     |
+| JWT-04   | valid JWT signed with another RSA key                                    | 401                                                                     |
+| JWT-05   | token with `alg: none`, or HS256 using the public key as secret          | 401                                                                     |
+| JWT-06   | expired token                                                            | 401                                                                     |
+| JWT-07   | wrong issuer, or wrong audience                                          | 401                                                                     |
+| JWT-08   | invalid token on POST /groups                                            | 401 and no group created                                                |
+| JWT-09   | invalid token on POST /invites/{token}/accept                            | 401 and no member created                                               |
+| JWT-10   | invalid token on register / login                                        | ignored, the request is handled normally                                |
+| JWT-11   | every invalid token kind, on one endpoint                                | the same response body (no hint which check failed)                     |
