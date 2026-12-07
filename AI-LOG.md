@@ -305,3 +305,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitation:** The database does not enforce the value ranges or the `role` and `status` values. Only the API does, so a row written outside the API (for example, by hand in SQL) can break those rules. Also, `id` and `updatedAt` have no database default (Prisma fills them in the application), so hand-written SQL must supply them.
 
 **Evidence:** migration commit d619427 · PR https://github.com/Triszz/ai-travel-planner/pull/22.
+
+## 2026-12-07 — Milestone 2: Users stored in PostgreSQL
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and the code; it could not run PostgreSQL or Prisma in its sandbox, so it ran the unit and HTTP tests with a stub of the generated Prisma client, and the team ran the integration tests on its own machine.
+
+**Asked for:** Replace the in-memory user repository with a PostgreSQL one, tests first, without changing existing tests.
+
+**Kept:** Three commits: a shared `DatabaseModule`, then tests, then code. A unit test with a fake client (`PRU-*`, runs in CI) and a separate integration test with the real database (`PRI-*`, skipped when no database is reachable). The unique index on `email` is the final guard against two registrations of one address, and Prisma's `P2002` error becomes `EmailAlreadyExistsError`. The user id and date are never taken from the caller. HTTP tests keep the in-memory repository, so CI needs no database.
+
+**Changed:** The first idea was to let `AuthModule` create its own Prisma client; this would have opened a second connection pool next to the one in `PlacesModule`, so both now import `DatabaseModule`. We kept the client provider where it already was (`places/repositories/`) instead of moving it, so the existing places tests did not have to change their imports.
+
+**Rejected:** Editing any existing test or its imports; creating a second Prisma client; running `prisma migrate reset` to fix the places integration test; detecting a duplicate with "find, then create" (two simultaneous requests could both pass the check).
+
+**By hand:** Confirmed the new tests were red before the code (`PRI-01` to `PRI-06` failed with `not implemented`) and green after. Registered an account, restarted the server and logged in again; looked in the table to confirm the email is stored in lower case and the password hash is hex; registered one email three times at once (one 201, two 409).
+
+**Known limitation:** The integration tests are not run by CI (it has no PostgreSQL), so they must be run on a developer machine. `PrismaClientProvider` still lives under `places/`, although it is now shared.
+
+**Evidence:** commits 7763526, 32907f2, 386d6c8 · PR https://github.com/Triszz/ai-travel-planner/pull/23.
