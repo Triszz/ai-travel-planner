@@ -109,16 +109,21 @@ Owner only. No body.
 An invite is a **multi-use link**: any number of different users can accept the same invite until it expires or the owner revokes it. There is no use limit. Revoking an invite stops further accepts; it does not remove members who already joined.
 
 - `201` `{ inviteId, token, expiresAt }`. `token` is 32 random bytes, URL-safe, returned only in this response. An invite expires 7 days after creation.
+- `400 invalid-request-body`: the request has a non-empty body.
 - `403 owner-only`
 - `404 group-not-found`
+
+Order of checks: authentication (`401`), then group membership (`404`), then owner (`403`), then body (`400`).
 
 ### 4.2 DELETE /groups/{groupId}/invites/{inviteId}
 
 Owner only. Revokes the invite.
 
-- `204`
+- `204`. Revoking an invite that is already revoked is also `204` and changes nothing.
 - `403 owner-only`
-- `404 group-not-found`, or `404 invite-not-found` when the invite does not belong to the group.
+- `404 group-not-found`, or `404 invite-not-found` when the invite does not belong to the group, does not exist, or its id is not a well-formed UUID.
+
+Order of checks: authentication (`401`), then group membership (`404`), then owner (`403`), then the invite (`404`).
 
 ### 4.3 POST /invites/{token}/accept
 
@@ -127,7 +132,12 @@ Any authenticated user. No body. The same token can be accepted by many differen
 - `200` `{ groupId, member }`
 - A user who is already an active member gets `200` and no duplicate member is created.
 - A member who was `inactive` becomes `active` again and keeps their `role` and their `spendingCapVnd`. This applies to an inactive owner too: accepting a valid invite makes them an active owner again.
-- `404 invite-not-found`: an unknown, expired or revoked token. The three cases are indistinguishable.
+- `400 invalid-request-body`: the request has a non-empty body.
+- `404 invite-not-found`: an unknown, expired, revoked or malformed token. The cases are indistinguishable.
+
+An invite is valid while it is not revoked and the current time is **before** `expiresAt`; from the moment `expiresAt` is reached it is expired. A token is 43 URL-safe characters; any other shape is `404` without a lookup.
+
+Order of checks: authentication (`401`), then the invite (`404`), then the body (`400`).
 
 ## 5. Member cap
 
@@ -173,6 +183,17 @@ Order of checks: authentication, then group membership (`404`), then `{userId}` 
 | INV-07   | two different users accept the same invite                               | 200 for both, both active                                               |
 | INV-08   | owner revokes after one user joined                                      | later accept 404; the earlier member stays active                       |
 | INV-09   | inactive member accepts a valid invite                                   | 200, active again, same role and cap                                    |
+| INV-10   | stranger creates an invite                                               | 404 group-not-found                                                     |
+| INV-11   | owner creates an invite with a body                                      | 400 invalid-request-body                                                |
+| INV-12   | create with a malformed `groupId`                                        | 404 group-not-found                                                     |
+| INV-13   | an active member accepts                                                 | 200, role and cap unchanged                                             |
+| INV-14   | unknown / expired / revoked / malformed token                            | 404 invite-not-found, same body                                         |
+| INV-15   | accept with a body                                                       | 400, nobody added                                                       |
+| INV-16   | accepting never gives the owner role                                     | joiner is `member`                                                      |
+| INV-17   | revoke twice                                                             | 204 both times                                                          |
+| INV-18   | member (not owner) revokes                                               | 403 owner-only                                                          |
+| INV-19   | stranger revokes                                                         | 404 group-not-found                                                     |
+| INV-20   | revoke an invite of another group / unknown / malformed id               | 404 invite-not-found                                                    |
 | CAP-01   | member sets their own cap                                                | 200                                                                     |
 | CAP-02   | member sets another member's cap                                         | 403 cap-forbidden                                                       |
 | CAP-03   | owner sets another member's cap                                          | 403 cap-forbidden                                                       |
