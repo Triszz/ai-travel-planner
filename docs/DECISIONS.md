@@ -26,5 +26,6 @@
   - Why: Re-running the importer must not duplicate records, and changed records must be updated in place.
 - **Prisma client lifecycle:** Repositories receive a client source (a function), not a client instance.
   - Why: The client is created only on the first query. Eager resolution in the DI factory prevented applications importing the module from booting without `DATABASE_URL`, including tests.
-- **Proposed dataset policy:** Do not track `atp-data-export/` in Git; treat it as a separately versioned Product Owner artifact.
-  - Why: The source data is large and changes independently of code. Recommendation: publish it as a versioned release or object-store artifact and record its version (for example, `DATASET_VERSION`) so imports are traceable. **This proposal still needs team approval.**
+- **Dataset and evaluator in the repository:** Track the shared data in `data/` and the lecturer's evaluator in `travel-eval/`, both byte for byte as published.
+  - Why: PA#3 criterion 5 compares `eval.mjs` and the data in our repository with the published copies. The data is `places.json`, `menu_items.json` and `travel_time_matrix.json` from the product owners' repository (`DuyITLOR/ai-travel-planner`, `data/` at commit `50d277c`), plus `weather.json` from the lecturer's dev set (version of 2026-12-10). The earlier `atp-data-export` (3 December) is not the published version: it lacks `checked_at`, so `node travel-eval/eval.mjs --data data --check-data` rejects it. This replaces the earlier proposal not to track the data.
+  - Rule: never edit, reformat or re-save these files. `format:check` and `lint` only cover `apps/`. To verify, compare with the published SHA-256 values in `data/VERSION.md`.
