@@ -359,3 +359,19 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitations:** An owner cannot leave or delete a group, so a group cannot lose its owner; ownership cannot be transferred. There is no limit on how many people can use one link, and no endpoint to list invites. CI does not run the integration tests.
 
 **Evidence:** commits bc3bc41, eb6cc71, 1de988b. PR https://github.com/Triszz/ai-travel-planner/pull/28
+
+## 2026-12-09 — Shared data and evaluator in the repository
+
+**Tool:** Claude (claude.ai chat).
+
+**Asked for:** Read the lecturer's evaluation package (version of 2026-12-10) and check our data against it.
+
+**Kept:** `eval.mjs` and the dev-set files exactly as published; SHA-256 values recorded in `docs/DATA-VERSION.md`.
+
+**Changed:** Our dataset came from an earlier export (3 December), and `eval.mjs --check-data` rejected it with 150 errors (`checked_at` missing). Claude downloaded the product owners' repository at commit `50d277c`, compared the two versions (same hours, prices, menu and travel times; only extra fields and three descriptions differ) and ran our importer's parser on the published data (150 places, 602 items). We replaced the data with the published one. We also reversed the earlier decision not to track the data in Git, because the rubric compares the files in our repository.
+
+**Rejected:** Editing `eval.mjs` or the data to make a check pass; keeping the old export; changing the importer before we need to.
+
+**By hand:** Copied the files, compared the SHA-256 values and ran `eval.mjs --check-data`.
+
+**Evidence:** commit `69be004` · PR https://github.com/Triszz/ai-travel-planner/pull/29.
