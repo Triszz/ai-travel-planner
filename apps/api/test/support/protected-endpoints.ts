@@ -32,6 +32,11 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000',
   },
   {
+    name: 'PATCH /groups/:groupId/members/:userId/cap',
+    method: 'patch',
+    path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/members/550e8400-e29b-41d4-a716-446655440001/cap',
+  },
+  {
     name: 'POST /groups/:groupId/leave',
     method: 'post',
     path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/leave',

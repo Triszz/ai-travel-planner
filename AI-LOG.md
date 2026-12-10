@@ -375,3 +375,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** Copied the files, compared the SHA-256 values and ran `eval.mjs --check-data`.
 
 **Evidence:** commit `69be004` · PR https://github.com/Triszz/ai-travel-planner/pull/29.
+
+## 2026-12-10 — Milestone 2: Member caps (own cap only) and authorization tests
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and then the code. Its sandbox had no `node_modules` and no network, so it **did not run any test, lint or type-check**; the team ran them on its own machine (fill in the result below before submitting).
+
+**Asked for:** Tests first, then the code, for `PATCH /groups/{groupId}/members/{userId}/cap` (`docs/contract/groups-contract.md`, section 5), the effective-cap rule (invariant 5, `LEAVE-06`), and API tests for authorization: nobody sets another member's cap, a stranger or inactive member gets 404, identity only from the token.
+
+**Kept:** The caller is taken only from the verified token. The path `{userId}` must equal the caller, so the owner has no override (`403 cap-forbidden`). Order of checks: member (404), path user is the caller (403), body (400). A cap is an integer from 0 to 1_000_000_000 or `null`; 0 is a real cap. `effectiveCapVnd` is a pure function (lowest non-null cap among active members) that the validator will use in Milestone 5. The new endpoint is added to `PROTECTED_ENDPOINTS`, so the existing JWT matrix (`JWT-01` to `JWT-07`, `JWT-11`) now runs against it too.
+
+**Changed:** Prettier reported formatting problems in three of the new test files (`effective-cap.spec.ts`, `member-cap.service.spec.ts`, `caps.e2e-spec.ts`); we ran Prettier on those files only and committed it separately (`style(api)`). The e2e test `CAP-04b` then failed: it compared the whole 404 body, including `instance`, which is the request path and so differs for each group id. The test was wrong and the API was right, so we removed `instance` from the comparison (as `traceId` already was) in its own commit. The 404 `type`, `status`, `detail` and `code` are still compared exactly. The commits were created with the author `dev`; we rewrote the author to our own names before pushing, since no branch had been pushed yet.
+
+**Rejected:** Editing any existing test. Letting the owner change another member's cap. Reading a user id from the body. Answering a stranger with `403` (it would reveal that the group exists). Putting the effective-cap rule inside the controller.
+
+**By hand:** Ran `format:check`, `lint`, `typecheck`, `npm test` and `npm run test:e2e --workspace=api` on our machine; all passed after the two fixes above. Read `git diff` after Prettier to confirm that only line breaks and indentation changed.
+
+**Known limitations:** The Prisma store for `setMemberCap` is tested only with a stub client; there is no integration test against PostgreSQL yet. The cap is not yet used by a validator (Milestone 5).
+
+**Evidence:** commits `6268a5b`, `92df32b`, `06849d8`, `e3570e8` · PR https://github.com/Triszz/ai-travel-planner/pull/30

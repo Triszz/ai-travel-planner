@@ -48,6 +48,21 @@ export class GroupsController {
     return this.groupsService.updateTotal(callerId(request), groupId, body);
   }
 
+  @Patch(':groupId/members/:userId/cap')
+  setCap(
+    @Req() request: AuthenticatedRequest,
+    @Param('groupId') groupId: string,
+    @Param('userId') userId: string,
+    @Body() body: unknown,
+  ) {
+    return this.groupsService.setMemberCap(
+      callerId(request),
+      groupId,
+      userId,
+      body,
+    );
+  }
+
   @Post(':groupId/leave')
   @HttpCode(204)
   async leave(

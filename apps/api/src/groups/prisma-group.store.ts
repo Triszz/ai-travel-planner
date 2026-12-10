@@ -141,6 +141,19 @@ export class PrismaGroupStore implements GroupStore {
     });
   }
 
+  async setMemberCap(
+    groupId: string,
+    userId: string,
+    spendingCapVnd: number | null,
+  ): Promise<StoredMember> {
+    const row = await this.clientSource().groupMember.update({
+      where: { groupId_userId: { groupId, userId } },
+      data: { spendingCapVnd },
+    });
+
+    return toMember(row);
+  }
+
   async joinGroup(groupId: string, userId: string): Promise<StoredMember> {
     const join = () =>
       this.clientSource().groupMember.upsert({
