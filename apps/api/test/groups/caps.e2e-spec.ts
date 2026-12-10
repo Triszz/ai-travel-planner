@@ -66,7 +66,9 @@ describe('member caps', () => {
     http().get(`/api/v1/groups/${groupId}`).set('Authorization', user.bearer);
 
   const capOf = (
-    group: { members: Array<{ userId: string; spendingCapVnd: number | null }> },
+    group: {
+      members: Array<{ userId: string; spendingCapVnd: number | null }>;
+    },
     userId: string,
   ) => group.members.find((entry) => entry.userId === userId)?.spendingCapVnd;
 
@@ -163,8 +165,8 @@ describe('member caps', () => {
     });
   });
 
-  describe('nobody sets another member\'s cap', () => {
-    it('CAP-02: a member sets another member\'s cap: 403 cap-forbidden, nothing changes', async () => {
+  describe("nobody sets another member's cap", () => {
+    it("CAP-02: a member sets another member's cap: 403 cap-forbidden, nothing changes", async () => {
       const { member, friend, owner, id } = await scene();
 
       const response = await setCap(friend, id, member.userId, {
@@ -177,7 +179,7 @@ describe('member caps', () => {
       );
     });
 
-    it('CAP-03: the owner sets another member\'s cap: 403 cap-forbidden, nothing changes', async () => {
+    it("CAP-03: the owner sets another member's cap: 403 cap-forbidden, nothing changes", async () => {
       const { owner, member, id } = await scene();
 
       const response = await setCap(owner, id, member.userId, {
@@ -190,7 +192,7 @@ describe('member caps', () => {
       );
     });
 
-    it('CAP-03b: the owner cannot clear a member\'s cap either', async () => {
+    it("CAP-03b: the owner cannot clear a member's cap either", async () => {
       const { owner, member, id } = await scene();
 
       const response = await setCap(owner, id, member.userId, {
@@ -302,7 +304,7 @@ describe('member caps', () => {
       }
 
       const strip = (body: Record<string, unknown>) => {
-        const { traceId: _traceId, ...rest } = body;
+        const { traceId: _traceId, instance: _instance, ...rest } = body;
 
         return JSON.stringify(rest);
       };
@@ -354,18 +356,21 @@ describe('member caps', () => {
       ['a string', { spendingCapVnd: '100000' }],
       ['a missing field', {}],
       ['an array', [100_000]],
-    ])('CAP-05: %s is 400 invalid-request-body and nothing changes', async (_n, body) => {
-      const { member, owner, id } = await scene();
+    ])(
+      'CAP-05: %s is 400 invalid-request-body and nothing changes',
+      async (_n, body) => {
+        const { member, owner, id } = await scene();
 
-      expectProblem(
-        await setCap(member, id, member.userId, body),
-        400,
-        'invalid-request-body',
-      );
-      expect(capOf((await readGroup(owner, id)).body, member.userId)).toBe(
-        250_000,
-      );
-    });
+        expectProblem(
+          await setCap(member, id, member.userId, body),
+          400,
+          'invalid-request-body',
+        );
+        expect(capOf((await readGroup(owner, id)).body, member.userId)).toBe(
+          250_000,
+        );
+      },
+    );
 
     it('CAP-12: order of checks: stranger 404, then another member 403, then an invalid body 400', async () => {
       const { stranger, member, friend, id } = await scene();
