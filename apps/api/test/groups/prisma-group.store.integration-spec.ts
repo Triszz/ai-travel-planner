@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaUserRepository } from '../../src/auth/users/prisma-user.repository.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { PrismaGroupStore } from '../../src/groups/prisma-group.store.js';
+import { effectiveCapVnd } from '../../src/groups/effective-cap.js';
 
 /**
  * The group store against a real PostgreSQL database.
@@ -174,6 +175,125 @@ describe.skipIf(prisma === null)(
       ).rejects.toThrow();
 
       await expect(client().group.count()).resolves.toBe(before);
+    });
+
+    describe('setMemberCap', () => {
+      /** A group with an owner and one joined member, both active. */
+      async function groupWithMember() {
+        const owner = await newUser();
+        const member = await newUser();
+        const created = await store.create({
+          name: 'Trip',
+          totalBudgetVnd: 4_000_000,
+          ownerId: owner.id,
+        });
+
+        await store.joinGroup(created.id, member.id);
+
+        return { owner, member, groupId: created.id };
+      }
+
+      it('PGI-07: a positive cap is stored exactly', async () => {
+        const { member, groupId } = await groupWithMember();
+
+        await store.setMemberCap(groupId, member.id, 250_000);
+
+        const group = await store.findById(groupId);
+        const stored = group?.members.find(
+          (entry) => entry.userId === member.id,
+        );
+
+        expect(stored?.spendingCapVnd).toBe(250_000);
+      });
+
+      it('PGI-08: a cap of 0 is stored as 0, not as null', async () => {
+        const { member, groupId } = await groupWithMember();
+
+        await store.setMemberCap(groupId, member.id, 0);
+
+        const row = await client().groupMember.findUnique({
+          where: { groupId_userId: { groupId, userId: member.id } },
+        });
+
+        expect(row?.spendingCapVnd).toBe(0);
+        expect(row?.spendingCapVnd).not.toBeNull();
+      });
+
+      it('PGI-09: null clears an existing cap', async () => {
+        const { member, groupId } = await groupWithMember();
+
+        await store.setMemberCap(groupId, member.id, 150_000);
+        await store.setMemberCap(groupId, member.id, null);
+
+        const row = await client().groupMember.findUnique({
+          where: { groupId_userId: { groupId, userId: member.id } },
+        });
+
+        expect(row?.spendingCapVnd).toBeNull();
+      });
+
+      it("PGI-10: one member's cap does not change another member's cap", async () => {
+        const { owner, member, groupId } = await groupWithMember();
+
+        await store.setMemberCap(groupId, owner.id, 100_000);
+        await store.setMemberCap(groupId, member.id, 900_000);
+
+        const group = await store.findById(groupId);
+        const byUser = new Map(
+          group?.members.map((entry) => [entry.userId, entry.spendingCapVnd]),
+        );
+
+        expect(byUser.get(owner.id)).toBe(100_000);
+        expect(byUser.get(member.id)).toBe(900_000);
+      });
+
+      it('PGI-11: changing a cap leaves the role and the status untouched', async () => {
+        const { member, groupId } = await groupWithMember();
+
+        await store.setMemberCap(groupId, member.id, 42_000);
+
+        const row = await client().groupMember.findUnique({
+          where: { groupId_userId: { groupId, userId: member.id } },
+        });
+
+        expect(row).toMatchObject({ role: 'member', status: 'active' });
+      });
+
+      it('PGI-12: the effective cap uses active members only', async () => {
+        const { owner, member, groupId } = await groupWithMember();
+        const left = await newUser();
+
+        await store.joinGroup(groupId, left.id);
+        await store.setMemberCap(groupId, owner.id, 300_000);
+        await store.setMemberCap(groupId, member.id, 200_000);
+        await store.setMemberCap(groupId, left.id, 50_000);
+        await store.setMemberStatus(groupId, left.id, 'inactive');
+
+        const group = await store.findById(groupId);
+
+        expect(effectiveCapVnd(group?.members ?? [])).toBe(200_000);
+      });
+
+      it('PGI-13: the lowest non-null cap wins among a mixture of null and set caps', async () => {
+        const { owner, member, groupId } = await groupWithMember();
+        const third = await newUser();
+
+        await store.joinGroup(groupId, third.id);
+        await store.setMemberCap(groupId, owner.id, null);
+        await store.setMemberCap(groupId, member.id, 700_000);
+        await store.setMemberCap(groupId, third.id, 120_000);
+
+        const group = await store.findById(groupId);
+
+        expect(effectiveCapVnd(group?.members ?? [])).toBe(120_000);
+      });
+
+      it('PGI-14: no cap anywhere means the effective cap is null', async () => {
+        const { groupId } = await groupWithMember();
+        const group = await store.findById(groupId);
+
+        expect(effectiveCapVnd(group?.members ?? [])).toBeNull();
+      });
     });
   },
 );
