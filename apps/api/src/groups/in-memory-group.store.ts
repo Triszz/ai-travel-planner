@@ -78,6 +78,24 @@ export class InMemoryGroupStore implements GroupStore {
     member.status = status;
   }
 
+  async setMemberCap(
+    groupId: string,
+    userId: string,
+    spendingCapVnd: number | null,
+  ): Promise<StoredMember> {
+    const member = this.require(groupId).members.find(
+      (candidate) => candidate.userId === userId,
+    );
+
+    if (!member) {
+      throw new Error(`Member ${userId} is not in group ${groupId}`);
+    }
+
+    member.spendingCapVnd = spendingCapVnd;
+
+    return structuredClone(member);
+  }
+
   async joinGroup(groupId: string, userId: string): Promise<StoredMember> {
     const group = this.require(groupId);
     let member = group.members.find((candidate) => candidate.userId === userId);

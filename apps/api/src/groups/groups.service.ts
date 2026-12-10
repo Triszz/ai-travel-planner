@@ -4,6 +4,7 @@ import type { StoredGroup } from './group.js';
 import type { GroupStore } from './group.store.js';
 import {
   invalidBody,
+  parseCapBody,
   parseUpdateGroupBody,
   type CreateGroupInput,
 } from './groups.validation.js';
@@ -23,6 +24,8 @@ export interface GroupView {
   }>;
 }
 
+export type MemberView = GroupView['members'][number];
+
 export interface GroupsServiceDependencies {
   groups: GroupStore;
   users: UserDirectory;
@@ -37,6 +40,16 @@ function ownerOnly(): ProblemDetailsException {
     code: 'OWNER_ONLY',
     title: 'Forbidden',
     detail: 'Only the owner of the group can do this.',
+  });
+}
+
+function capForbidden(): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 403,
+    type: 'cap-forbidden',
+    code: 'CAP_FORBIDDEN',
+    title: 'Forbidden',
+    detail: 'A spending cap can only be changed by the member it belongs to.',
   });
 }
 
@@ -95,6 +108,40 @@ export class GroupsService {
     return this.toView(
       await this.dependencies.groups.updateTotal(groupId, totalBudgetVnd),
     );
+  }
+
+  /**
+   * A member sets their OWN cap. Order of checks: member (404), the path user
+   * is the caller (403), then the body (400). Nobody, the owner included, can
+   * set another member's cap.
+   */
+  async setMemberCap(
+    callerUserId: string,
+    groupId: string,
+    targetUserId: string,
+    body: unknown,
+  ): Promise<MemberView> {
+    await requireActiveMember(this.dependencies.groups, callerUserId, groupId);
+
+    if (targetUserId !== callerUserId) {
+      throw capForbidden();
+    }
+
+    const { spendingCapVnd } = parseCapBody(body);
+    const member = await this.dependencies.groups.setMemberCap(
+      groupId,
+      callerUserId,
+      spendingCapVnd,
+    );
+    const [user] = await this.dependencies.users.findByIds([member.userId]);
+
+    return {
+      userId: member.userId,
+      displayName: user?.displayName ?? UNKNOWN_DISPLAY_NAME,
+      role: member.role,
+      status: member.status,
+      spendingCapVnd: member.spendingCapVnd,
+    };
   }
 
   /** Order of checks: member (404), body (400), owner (409). */

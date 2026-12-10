@@ -10,6 +10,10 @@ export interface UpdateGroupInput {
   totalBudgetVnd: number;
 }
 
+export interface MemberCapInput {
+  spendingCapVnd: number | null;
+}
+
 const MAX_NAME_LENGTH = 80;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -86,4 +90,26 @@ export function parseCreateGroupBody(body: unknown): CreateGroupInput {
 
 export function parseUpdateGroupBody(body: unknown): UpdateGroupInput {
   return { totalBudgetVnd: parseTotal(asObject(body).totalBudgetVnd) };
+}
+
+/** `{ spendingCapVnd }`: an integer from 0 to the limit, or null to clear it. */
+export function parseCapBody(body: unknown): MemberCapInput {
+  const { spendingCapVnd } = asObject(body);
+
+  if (spendingCapVnd === null) {
+    return { spendingCapVnd: null };
+  }
+
+  if (
+    typeof spendingCapVnd !== 'number' ||
+    !Number.isInteger(spendingCapVnd) ||
+    spendingCapVnd < 0 ||
+    spendingCapVnd > MAX_AMOUNT_VND
+  ) {
+    throw invalidBody(
+      `"spendingCapVnd" must be a whole number of VND from 0 to ${MAX_AMOUNT_VND}, or null.`,
+    );
+  }
+
+  return { spendingCapVnd };
 }

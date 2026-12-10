@@ -30,6 +30,17 @@ export interface GroupStore {
   ): Promise<void>;
 
   /**
+   * Sets (or, with `null`, clears) one member's cap. Role and status are left
+   * untouched. The member must exist. Who may call this is decided by the
+   * service, never by the store.
+   */
+  setMemberCap(
+    groupId: string,
+    userId: string,
+    spendingCapVnd: number | null,
+  ): Promise<StoredMember>;
+
+  /**
    * Makes the user an active member of the group: a new member (role
    * `member`, no cap), or a member who left becomes active again with the
    * same role and cap. An active member is returned unchanged, so doing this
