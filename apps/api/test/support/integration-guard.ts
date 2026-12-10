@@ -20,8 +20,7 @@ export interface IntegrationDatabaseCheck {
 }
 
 export type IntegrationDatabaseResult =
-  | { reachable: true }
-  | { reachable: false; reason: string };
+  { reachable: true } | { reachable: false; reason: string };
 
 /** True when the caller asked for the strict behaviour. */
 export function integrationRequired(

@@ -19,7 +19,10 @@ describe('checkIntegrationDatabase', () => {
       required: false,
     });
 
-    expect(result).toEqual({ reachable: false, reason: 'DATABASE_URL is not set' });
+    expect(result).toEqual({
+      reachable: false,
+      reason: 'DATABASE_URL is not set',
+    });
   });
 
   it('IG-02: with strict mode and no DATABASE_URL, it fails', async () => {
@@ -57,7 +60,9 @@ describe('checkIntegrationDatabase', () => {
     });
 
     expect(result.reachable).toBe(false);
-    expect(result.reason).toMatch(/cannot reach the database/);
+    expect(result.reachable ? '' : result.reason).toMatch(
+      /cannot reach the database/,
+    );
   });
 
   it('IG-06: a reachable database is reported as reachable', async () => {
