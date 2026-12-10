@@ -181,4 +181,55 @@ export class PrismaGroupStore implements GroupStore {
       throw error;
     }
   }
+
+  /**
+   * Joins through an invite in ONE transaction.
+   *
+   * `SELECT ... FOR UPDATE` on the invite row is the serialization point:
+   * a concurrent revoke (`UPDATE`) waits for this transaction, and this
+   * transaction sees any revocation that committed first. The validity check
+   * and the membership write therefore cannot be separated by a revocation,
+   * which is what a check-then-act outside a transaction allowed.
+   */
+  async joinGroupThroughInvite(
+    inviteId: string,
+    groupId: string,
+    userId: string,
+    now: Date,
+  ): Promise<StoredMember | null> {
+    return this.clientSource().$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ groupId: string; revokedAt: Date | null; expiresAt: Date }>
+      >`
+        SELECT "groupId", "revokedAt", "expiresAt"
+        FROM "GroupInvite"
+        WHERE id = ${inviteId}
+        FOR UPDATE
+      `;
+      const invite = locked[0];
+
+      if (
+        !invite ||
+        invite.groupId !== groupId ||
+        invite.revokedAt !== null ||
+        now.getTime() >= invite.expiresAt.getTime()
+      ) {
+        return null;
+      }
+
+      const row = await tx.groupMember.upsert({
+        where: { groupId_userId: { groupId, userId } },
+        create: {
+          groupId,
+          userId,
+          role: 'member',
+          status: 'active',
+          spendingCapVnd: null,
+        },
+        update: { status: 'active' },
+      });
+
+      return toMember(row);
+    });
+  }
 }

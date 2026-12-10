@@ -158,7 +158,22 @@ export class InvitesService {
 
     // Creates the member, or makes a member who left active again with the
     // same role and cap. Accepting twice changes nothing.
-    const member = await groups.joinGroup(invite.groupId, userId);
+    //
+    // The join is conditional on the invite in ONE atomic step (the store
+    // locks the invite row): a revocation that committed first is seen here,
+    // so its `204` really does stop later accepts. A second read of the
+    // invite alone could not give that guarantee, because a revoke could
+    // still slip in between the read and the write.
+    const member = await groups.joinGroupThroughInvite(
+      invite.id,
+      invite.groupId,
+      userId,
+      clock.now(),
+    );
+
+    if (member === null) {
+      throw inviteNotFound();
+    }
 
     return {
       groupId: invite.groupId,

@@ -27,6 +27,7 @@ async function setup() {
   const users = new InMemoryUserRepository();
   const groups = new InMemoryGroupStore();
   const invites = new InMemoryInviteStore();
+  groups.invites = invites;
   let counter = 0;
   const generateToken = vi.fn(
     () => `${String(++counter).padStart(2, '0')}${'x'.repeat(41)}`,

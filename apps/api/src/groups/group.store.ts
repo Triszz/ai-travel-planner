@@ -47,4 +47,21 @@ export interface GroupStore {
    * twice, even at the same time, leaves one member. The group must exist.
    */
   joinGroup(groupId: string, userId: string): Promise<StoredMember>;
+
+  /**
+   * Joins the group through an invite, but only while that invite is still
+   * valid, as one atomic step.
+   *
+   * The invite row is locked for the duration, so a concurrent revocation
+   * either waits for this join or is seen by it: once a revocation has
+   * committed, no join can follow from the same invite. Returns `null` when
+   * the invite is unknown, revoked or expired, or when it belongs to another
+   * group; the caller then answers the uniform `404`.
+   */
+  joinGroupThroughInvite(
+    inviteId: string,
+    groupId: string,
+    userId: string,
+    now: Date,
+  ): Promise<StoredMember | null>;
 }

@@ -8,6 +8,7 @@ import type {
   StoredMember,
 } from './group.js';
 import type { GroupStore } from './group.store.js';
+import type { InMemoryInviteStore } from './in-memory-invite.store.js';
 
 export interface SeedMember {
   userId: string;
@@ -114,6 +115,33 @@ export class InMemoryGroupStore implements GroupStore {
     }
 
     return structuredClone(member);
+  }
+
+  /**
+   * The in-memory twin of the Prisma implementation: the invite check and the
+   * join happen without an `await` in between, so nothing can interleave.
+   * The invite store is shared with this store in the tests.
+   */
+  invites: InMemoryInviteStore | null = null;
+
+  async joinGroupThroughInvite(
+    inviteId: string,
+    groupId: string,
+    userId: string,
+    now: Date,
+  ): Promise<StoredMember | null> {
+    const invite = this.invites?.peek(inviteId) ?? null;
+
+    if (
+      !invite ||
+      invite.groupId !== groupId ||
+      invite.revokedAt !== null ||
+      now.getTime() >= invite.expiresAt.getTime()
+    ) {
+      return null;
+    }
+
+    return this.joinGroup(groupId, userId);
   }
 
   /**
