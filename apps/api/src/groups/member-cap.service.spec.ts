@@ -105,7 +105,7 @@ describe('GroupsService.setMemberCap', () => {
     expect(result).toMatchObject({ role: 'owner', spendingCapVnd: 0 });
   });
 
-  it('CAPS-05: a member cannot set another member\'s cap (403 cap-forbidden) and it stays unchanged', async () => {
+  it("CAPS-05: a member cannot set another member's cap (403 cap-forbidden) and it stays unchanged", async () => {
     const { service, member, other, id } = await setup();
 
     const problem = await problemOf(
@@ -121,7 +121,7 @@ describe('GroupsService.setMemberCap', () => {
     ).toBe(400_000);
   });
 
-  it('CAPS-06: the owner has no override: setting a member\'s cap is 403', async () => {
+  it("CAPS-06: the owner has no override: setting a member's cap is 403", async () => {
     const { service, owner, member, id } = await setup();
 
     const problem = await problemOf(

@@ -16,9 +16,9 @@ function member(
 /** Contract: groups-contract.md, invariant 5 and LEAVE-06. */
 describe('effectiveCapVnd', () => {
   it('ECAP-01: is the lowest cap among the active members', () => {
-    expect(
-      effectiveCapVnd([member('a', 300_000), member('b', 200_000)]),
-    ).toBe(200_000);
+    expect(effectiveCapVnd([member('a', 300_000), member('b', 200_000)])).toBe(
+      200_000,
+    );
   });
 
   it('ECAP-02: ignores members with no cap', () => {
@@ -33,10 +33,7 @@ describe('effectiveCapVnd', () => {
 
   it('ECAP-04: ignores inactive members, even with the lowest cap (LEAVE-06)', () => {
     expect(
-      effectiveCapVnd([
-        member('a', 300_000),
-        member('b', 100_000, 'inactive'),
-      ]),
+      effectiveCapVnd([member('a', 300_000), member('b', 100_000, 'inactive')]),
     ).toBe(300_000);
   });
 
