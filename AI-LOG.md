@@ -393,3 +393,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitations:** The Prisma store for `setMemberCap` is tested only with a stub client; there is no integration test against PostgreSQL yet. The cap is not yet used by a validator (Milestone 5).
 
 **Evidence:** commits `6268a5b`, `92df32b`, `06849d8`, `e3570e8` · PR https://github.com/Triszz/ai-travel-planner/pull/30
+
+## 2026-12-11 - Milestone 2: PostgreSQL integration gate and invite accept/revoke concurrency
+
+**Tool:** Cursor (Grok/Claude). The assistant wrote the tests and the code, ran the PostgreSQL integration suite locally against PostgreSQL 17.12 (Docker, isolated `ai_travel_planner_test` database) and reported the results below. The team reviews and maintains the changes.
+
+**Asked for:** Close the M2 gaps of the Phase 1 audit: run the integration suite against a real database, make it fail instead of silently skipping, add member-cap persistence tests, fix the invite accept/revoke race, and run the integration suite in CI.
+
+**Kept:** The existing architecture (stores behind interfaces, Prisma client source, ProblemDetails errors). `REQUIRE_INTEGRATION=1` is the strict switch: without it, a missing database still skips the suite for developers; with it, a missing or unreachable database fails the run. The fix for the race keeps the token-hash lookup and adds one atomic store operation, `joinGroupThroughInvite`, which locks the invite row (`SELECT ... FOR UPDATE`) inside a single transaction before it checks validity and joins.
+
+**Changed:** The integration suite now runs serially (`fileParallelism: false`): all specs share one database, and `PGI-06` counts rows globally, so parallel files made it flaky. `PGI-06` was observed failing once that way and passing serially.
+
+**Rejected:** An application-level mutex (it does not protect a second API instance). A second read of the invite before joining (a revoke can still slip between the read and the write). Mocking Prisma for persistence evidence. Converting a `null` cap to `0`.
+
+**By hand:** Ran the unit, E2E and integration suites, `format:check` and `typecheck`. Lint is blocked on the Windows host by the `tsgolint` native binary; plain `oxlint` reports no findings (see the Phase 2 report).
+
+**Known limitations:** Remote CI evidence is pending until the branch is pushed. Lint (`oxlint --type-aware`) could not be executed on the Windows host.
+
+**Evidence:** commits `58ab3b6`, `bc632a8`, `5b9870c`, `bbe807f`, `b372d96`, `27fbf23`.
