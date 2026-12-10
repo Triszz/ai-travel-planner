@@ -375,3 +375,21 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** Copied the files, compared the SHA-256 values and ran `eval.mjs --check-data`.
 
 **Evidence:** commit `69be004` · PR https://github.com/Triszz/ai-travel-planner/pull/29.
+
+## 2026-12-10 — Milestone 2: Member caps (own cap only) and authorization tests
+
+**Tool:** Claude (claude.ai chat). Claude wrote the tests and then the code. Its sandbox had no `node_modules` and no network, so it **did not run any test, lint or type-check**; the team ran them on its own machine (fill in the result below before submitting).
+
+**Asked for:** Tests first, then the code, for `PATCH /groups/{groupId}/members/{userId}/cap` (`docs/contract/groups-contract.md`, section 5), the effective-cap rule (invariant 5, `LEAVE-06`), and API tests for authorization: nobody sets another member's cap, a stranger or inactive member gets 404, identity only from the token.
+
+**Kept:** The caller is taken only from the verified token. The path `{userId}` must equal the caller, so the owner has no override (`403 cap-forbidden`). Order of checks: member (404), path user is the caller (403), body (400). A cap is an integer from 0 to 1_000_000_000 or `null`; 0 is a real cap. `effectiveCapVnd` is a pure function (lowest non-null cap among active members) that the validator will use in Milestone 5. The new endpoint is added to `PROTECTED_ENDPOINTS`, so the existing JWT matrix (`JWT-01` to `JWT-07`, `JWT-11`) now runs against it too.
+
+**Changed:** _(write what you changed after running the checks, for example a failing test or a prettier fix)_
+
+**Rejected:** Editing any existing test. Letting the owner change another member's cap. Reading a user id from the body. Answering a stranger with `403` (it would reveal that the group exists). Putting the effective-cap rule inside the controller.
+
+**By hand:** _(write what you did: ran lint, format, type-check, unit and HTTP tests; saw the new tests red before the code; set a cap with two accounts and tried to change the other one's)_
+
+**Known limitations:** The Prisma store for `setMemberCap` is tested only with a stub client; there is no integration test against PostgreSQL yet. The cap is not yet used by a validator (Milestone 5).
+
+**Evidence:** commits _(hashes)_ · PR _(link)_.
