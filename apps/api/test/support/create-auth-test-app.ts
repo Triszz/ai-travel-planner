@@ -48,6 +48,7 @@ export async function createAuthTestApp() {
   // PostgreSQL repositories have their own integration tests.
   const groupStore = new InMemoryGroupStore();
   const inviteStore = new InMemoryInviteStore();
+  groupStore.invites = inviteStore;
   const clock = new TestClock();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],

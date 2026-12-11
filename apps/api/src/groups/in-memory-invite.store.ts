@@ -45,6 +45,11 @@ export class InMemoryInviteStore implements InviteStore {
     }
   }
 
+  /** FOR TESTS ONLY. The stored invite, without copying it into the caller. */
+  peek(inviteId: string): StoredInvite | null {
+    return this.invites.get(inviteId) ?? null;
+  }
+
   /** FOR TESTS ONLY. Everything that is stored, to check what is (not) kept. */
   all(): StoredInvite[] {
     return [...this.invites.values()].map((invite) => structuredClone(invite));

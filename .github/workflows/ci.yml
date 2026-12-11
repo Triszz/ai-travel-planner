@@ -13,6 +13,26 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # The same major version as docker-compose.yml. Test-only credentials.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: ai_travel_planner_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d ai_travel_planner_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Test-only credentials, matching the service above. Never a real secret.
+      DATABASE_URL: postgresql://test:test@localhost:5432/ai_travel_planner_test?schema=public
+      # A skipped integration suite must fail, not pass silently.
+      REQUIRE_INTEGRATION: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -31,3 +51,17 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      - name: Migrate the test database
+        run: npm run prisma:migrate --workspace=api
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+      - name: Import the published dataset
+        # npm runs the script inside apps/api, so the dataset is ../../data.
+        run: npm run import:dataset --workspace=api -- ../../data
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+      - name: Integration tests (PostgreSQL)
+        run: npm run test:integration --workspace=api
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+          REQUIRE_INTEGRATION: '1'

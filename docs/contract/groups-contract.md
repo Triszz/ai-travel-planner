@@ -108,6 +108,8 @@ Owner only. No body.
 
 An invite is a **multi-use link**: any number of different users can accept the same invite until it expires or the owner revokes it. There is no use limit. Revoking an invite stops further accepts; it does not remove members who already joined.
 
+**Revocation is final for later accepts, also under concurrency.** Once `DELETE /groups/{groupId}/invites/{inviteId}` has answered `204`, no accept of that token can create or reactivate a membership. An accept that is still in flight when the revocation commits is answered `404 invite-not-found`. An accept that has already passed the point where it reserves the invite may still succeed, and the revocation then does not undo the membership it created. Accepting and revoking therefore see each other in one order, never in both.
+
 - `201` `{ inviteId, token, expiresAt }`. `token` is 32 random bytes, URL-safe, returned only in this response. An invite expires 7 days after creation.
 - `400 invalid-request-body`: the request has a non-empty body.
 - `403 owner-only`
@@ -191,6 +193,7 @@ Order of checks: authentication, then group membership (`404`), then `{userId}` 
 | INV-15   | accept with a body                                                       | 400, nobody added                                                       |
 | INV-16   | accepting never gives the owner role                                     | joiner is `member`                                                      |
 | INV-17   | revoke twice                                                             | 204 both times                                                          |
+| INV-21   | an accept in flight while the owner revokes (PostgreSQL)                 | revoke 204; accept 404 invite-not-found; no membership created          |
 | INV-18   | member (not owner) revokes                                               | 403 owner-only                                                          |
 | INV-19   | stranger revokes                                                         | 404 group-not-found                                                     |
 | INV-20   | revoke an invite of another group / unknown / malformed id               | 404 invite-not-found                                                    |
