@@ -263,6 +263,32 @@ describe('InMemoryBudgetDataProvider', () => {
     expect(result.members).toEqual([]);
   });
 
+  it('keeps a null cap as null and a zero cap as zero', async () => {
+    const { provider, findGroupMembers } = createProvider();
+
+    findGroupMembers.mockResolvedValue([
+      {
+        groupId: 'group-1',
+        userId: 'user-1',
+        status: 'active',
+        spendingCapVnd: null,
+      },
+      {
+        groupId: 'group-1',
+        userId: 'user-2',
+        status: 'active',
+        spendingCapVnd: 0,
+      },
+    ]);
+
+    const result = await provider.loadBudgetInput(schedule, context);
+
+    expect(result.members).toEqual([
+      { memberId: 'user-1', spendingCapVnd: null },
+      { memberId: 'user-2', spendingCapVnd: 0 },
+    ]);
+  });
+
   it('throws when the plan does not exist', async () => {
     const {
       provider,

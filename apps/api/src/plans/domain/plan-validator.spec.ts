@@ -158,7 +158,17 @@ describe('DefaultPlanValidator', () => {
       }),
     );
     expect(result.budget?.withinMemberCaps).toBe(false);
-    expect(result.budget?.withinGroupBudget).toBe(true);
+    // Corrected in M3-R5 (D-1): two members pay the full 1,600,000 each, so
+    // the group spends 3,200,000. The group budget above is 2,000,000 and is
+    // therefore also exceeded; this test is about the member cap, and both
+    // flags now report the same corrected sum (eval.mjs:531).
+    expect(result.budget?.groupTotal).toBe(3_200_000);
+    expect(
+      result.budget?.memberSpending.reduce(
+        (total, member) => total + member.amount,
+        0,
+      ),
+    ).toBe(result.budget?.groupTotal);
   });
 
   it('VAL-005: propagates provider failures', async () => {

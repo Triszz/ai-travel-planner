@@ -1,8 +1,11 @@
+import { effectiveCapVnd } from '../../groups/effective-cap.js';
+import type { StoredMember } from '../../groups/group.js';
 import type { Schedule } from './schedule.js';
 
 export interface ActiveGroupMember {
   memberId: string;
-  spendingCapVnd: number;
+  /** Integer VND, or null when the member has not set a cap. */
+  spendingCapVnd: number | null;
 }
 
 export interface PricedScheduleItem {
@@ -28,7 +31,8 @@ export interface BudgetResult {
   currency: 'VND';
   groupTotal: number;
   groupBudget: number;
-  lowestMemberSpendingCap: number;
+  /** The lowest non-null cap among the members, or null when nobody has one. */
+  lowestMemberSpendingCap: number | null;
   memberSpending: MemberSpending[];
   withinGroupBudget: boolean;
   withinMemberCaps: boolean;
@@ -66,7 +70,12 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
       throw new BudgetCalculationError('invalid-group-members');
     }
 
-    assertNonNegativeSafeInteger(member.spendingCapVnd, 'member-spending-cap');
+    if (member.spendingCapVnd !== null) {
+      assertNonNegativeSafeInteger(
+        member.spendingCapVnd,
+        'member-spending-cap',
+      );
+    }
 
     memberIds.add(member.memberId);
   }
@@ -127,24 +136,26 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
           throw new BudgetCalculationError('no-assigned-members');
         }
 
-        const baseShare = Math.floor(itemCost / assignedMembers.length);
-
-        const remainder = itemCost % assignedMembers.length;
-
-        assignedMembers.forEach((memberId, index) => {
-          const extraVnd = index < remainder ? 1 : 0;
-          const share = baseShare + extraVnd;
-
-          const updatedSpending = (spending.get(memberId) ?? 0) + share;
+        // eval.mjs addCost: every member in `for` pays the whole item cost.
+        // The price is never divided between them.
+        for (const memberId of assignedMembers) {
+          const updatedSpending = (spending.get(memberId) ?? 0) + itemCost;
 
           if (!Number.isSafeInteger(updatedSpending)) {
             throw new BudgetCalculationError('member-cost-overflow');
           }
 
           spending.set(memberId, updatedSpending);
-        });
+        }
 
-        groupTotal += itemCost;
+        // D-1 (M3-R4 audit): the group total is the sum of what the members are
+        // charged, not the sum of the item prices. `eval.mjs:485` charges the
+        // full price to each member in `for`, and `eval.mjs:531` compares
+        // `sum` of the per-member spending against the group total
+        // (`[...spent.values()].reduce(...)`). Adding `itemCost` once per item
+        // under-reported a shared item by a factor of its member count and let
+        // an over-budget plan read as passing.
+        groupTotal += itemCost * assignedMembers.length;
 
         if (!Number.isSafeInteger(groupTotal)) {
           throw new BudgetCalculationError('group-cost-overflow');
@@ -153,8 +164,16 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
     }
   }
 
-  const lowestMemberSpendingCap = Math.min(
-    ...input.members.map((member) => member.spendingCapVnd),
+  // One cap rule for the whole product: the M2 effective-cap contract.
+  // null means nobody set a cap; 0 is a real cap.
+  const lowestMemberSpendingCap = effectiveCapVnd(
+    input.members.map((member): StoredMember => ({
+      userId: member.memberId,
+      role: 'member',
+      status: 'active',
+      spendingCapVnd: member.spendingCapVnd,
+      joinedAt: new Date(0),
+    })),
   );
 
   const memberSpending = input.members
@@ -164,7 +183,8 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
       return {
         memberId: member.memberId,
         amount,
-        withinCap: amount <= lowestMemberSpendingCap,
+        withinCap:
+          lowestMemberSpendingCap === null || amount <= lowestMemberSpendingCap,
       };
     })
     .sort((a, b) =>
