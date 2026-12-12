@@ -1,0 +1,366 @@
+import { GoogleGenAI } from '@google/genai';
+
+import type {
+  ModelMessage,
+  ModelProvider,
+  ModelRequest,
+  ModelResponse,
+  ToolDefinitionForModel,
+} from './model-provider.js';
+
+/**
+ * The Gemini adapter.
+ *
+ * It implements the provider-independent `ModelProvider` port, so the Agent
+ * loop never imports a Gemini type. It only translates:
+ *
+ * - `ModelRequest` -> `models.generateContent` params;
+ * - the SDK result -> the `ModelResponse` union.
+ *
+ * Tool execution is not its job: the loop and the registry own that.
+ *
+ * The SDK is reached through the small `GeminiClientPort` below, so tests can
+ * script it without a network call or a key.
+ */
+
+/** The environment variable that holds the key. Its value is never printed. */
+export const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
+
+/** The environment variable that overrides the model id. */
+export const GEMINI_MODEL_ENV = 'GEMINI_MODEL';
+
+/**
+ * The verified Free Tier model (docs/models, docs/pricing, checked 2026-12-11).
+ *
+ * It is a stable Flash model, free of charge on the Free Tier, with function
+ * calling. Preview models are avoided: they may have billing enabled.
+ */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+
+/** Thrown when the key is absent. It names the variable, never a value. */
+export class MissingGeminiApiKeyError extends Error {
+  constructor() {
+    super(
+      `${GEMINI_API_KEY_ENV} is not set. Add it to the API .env file; see the README setup section.`,
+    );
+    this.name = 'MissingGeminiApiKeyError';
+  }
+}
+
+/** Removes a secret from a string before it can reach a log or a response. */
+export function redactSecret(text: string, secret: string | undefined): string {
+  if (!secret) {
+    return text;
+  }
+
+  return text.split(secret).join('[REDACTED]');
+}
+
+// ---------------------------------------------------------------------------
+// The narrow SDK port (mirrors only what the adapter uses).
+// ---------------------------------------------------------------------------
+
+export interface GeminiFunctionDeclaration {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+}
+
+export interface GeminiPart {
+  readonly text?: string;
+  readonly functionCall?: {
+    readonly id?: string;
+    readonly name?: string;
+    readonly args?: Record<string, unknown>;
+  };
+  readonly functionResponse?: {
+    readonly id?: string;
+    readonly name?: string;
+    readonly response?: Record<string, unknown>;
+  };
+}
+
+export interface GeminiContent {
+  readonly role?: string;
+  readonly parts?: readonly GeminiPart[];
+}
+
+export interface GeminiGenerateParams {
+  readonly model: string;
+  readonly contents: readonly GeminiContent[];
+  readonly config: {
+    readonly systemInstruction: string;
+    readonly tools: readonly [
+      { readonly functionDeclarations: readonly GeminiFunctionDeclaration[] },
+    ];
+    readonly abortSignal: AbortSignal;
+    readonly httpOptions: { readonly timeout: number };
+  };
+}
+
+export interface GeminiGenerateResult {
+  readonly candidates?: readonly {
+    readonly content?: GeminiContent;
+  }[];
+}
+
+export interface GeminiClientPort {
+  readonly models: {
+    generateContent(
+      params: GeminiGenerateParams,
+    ): Promise<GeminiGenerateResult>;
+  };
+}
+
+export interface GeminiProviderOptions {
+  readonly client: GeminiClientPort;
+  readonly model: string;
+  /** Only used for redaction in error messages. Never sent anywhere. */
+  readonly apiKey?: string;
+}
+
+/** Builds the real SDK client. Only the composition root calls this. */
+export function createGeminiClient(apiKey: string): GeminiClientPort {
+  const sdk = new GoogleGenAI({ apiKey });
+
+  return {
+    models: {
+      generateContent: (params) =>
+        sdk.models.generateContent(
+          params as unknown as Parameters<typeof sdk.models.generateContent>[0],
+        ) as unknown as Promise<GeminiGenerateResult>,
+    },
+  };
+}
+
+/** Reads the configuration, or throws a safe error when the key is missing. */
+export function geminiConfigFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): { apiKey: string; model: string } {
+  const apiKey = env[GEMINI_API_KEY_ENV];
+
+  if (!apiKey) {
+    throw new MissingGeminiApiKeyError();
+  }
+
+  return { apiKey, model: env[GEMINI_MODEL_ENV] ?? DEFAULT_GEMINI_MODEL };
+}
+
+// ---------------------------------------------------------------------------
+// Schema translation: the backend spec is the only source of truth.
+// ---------------------------------------------------------------------------
+
+function toGeminiSchema(
+  schema: ToolDefinitionForModel['argumentSchema'],
+): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+
+  for (const [key, rule] of Object.entries(schema)) {
+    const type =
+      rule.kind === 'integer'
+        ? 'INTEGER'
+        : rule.kind === 'enum'
+          ? 'STRING'
+          : 'STRING';
+
+    properties[key] = {
+      type,
+      ...(rule.values ? { enum: [...rule.values] } : {}),
+      ...(rule.min !== undefined ? { minimum: rule.min } : {}),
+      ...(rule.max !== undefined ? { maximum: rule.max } : {}),
+    };
+
+    if (rule.required) {
+      required.push(key);
+    }
+  }
+
+  return {
+    type: 'OBJECT',
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+  };
+}
+
+function toFunctionDeclarations(
+  tools: readonly ToolDefinitionForModel[],
+): GeminiFunctionDeclaration[] {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: toGeminiSchema(tool.argumentSchema),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Conversation translation.
+// ---------------------------------------------------------------------------
+
+function toContents(messages: readonly ModelMessage[]): GeminiContent[] {
+  const contents: GeminiContent[] = [];
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      contents.push({ role: 'user', parts: [{ text: message.content }] });
+      continue;
+    }
+
+    if (message.role === 'assistant') {
+      const parts: GeminiPart[] = [];
+
+      if (message.content) {
+        parts.push({ text: message.content });
+      }
+
+      for (const call of message.toolCalls ?? []) {
+        parts.push({
+          functionCall: {
+            id: call.id,
+            name: call.name,
+            args: call.arguments as Record<string, unknown>,
+          },
+        });
+      }
+
+      contents.push({ role: 'model', parts });
+      continue;
+    }
+
+    // A tool result must answer a specific call, so it keeps that id.
+    let response: Record<string, unknown>;
+
+    try {
+      response = JSON.parse(message.content) as Record<string, unknown>;
+    } catch {
+      response = { result: message.content };
+    }
+
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: message.toolCallId,
+            name: message.toolName,
+            response,
+          },
+        },
+      ],
+    });
+  }
+
+  return contents;
+}
+
+// ---------------------------------------------------------------------------
+// The adapter.
+// ---------------------------------------------------------------------------
+
+export class GeminiModelProvider implements ModelProvider {
+  readonly id: string;
+  private readonly client: GeminiClientPort;
+  private readonly model: string;
+  private readonly apiKey: string | undefined;
+
+  constructor(options: GeminiProviderOptions) {
+    this.client = options.client;
+    this.model = options.model;
+    this.apiKey = options.apiKey;
+    this.id = `gemini:${options.model}`;
+  }
+
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.max(request.timeoutMs, 1),
+    );
+
+    try {
+      const result = await this.client.models.generateContent({
+        model: this.model,
+        contents: toContents(request.messages),
+        config: {
+          systemInstruction: request.system,
+          tools: [
+            { functionDeclarations: toFunctionDeclarations(request.tools) },
+          ],
+          abortSignal: controller.signal,
+          httpOptions: { timeout: Math.max(request.timeoutMs, 1) },
+        },
+      });
+
+      return this.toResponse(result);
+    } catch (error) {
+      // A raw provider message can echo the key, a URL or an internal detail,
+      // so only a safe classification is surfaced, then redacted as a guard.
+      const status =
+        typeof (error as { status?: unknown })?.status === 'number'
+          ? (error as { status: number }).status
+          : undefined;
+
+      const code =
+        status === 401 || status === 403
+          ? 'UNAUTHENTICATED'
+          : status === 429
+            ? 'RATE_LIMITED'
+            : status !== undefined && status >= 500
+              ? 'UNAVAILABLE'
+              : status === 400
+                ? 'INVALID_REQUEST'
+                : 'UNKNOWN';
+
+      const message = redactSecret(
+        `The Gemini request failed (${code}${status === undefined ? '' : `, status ${status}`}).`,
+        this.apiKey,
+      );
+
+      return { kind: 'error', message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private toResponse(result: GeminiGenerateResult): ModelResponse {
+    const parts = result.candidates?.[0]?.content?.parts ?? [];
+    const calls: { id: string; name: string; arguments: unknown }[] = [];
+    const texts: string[] = [];
+
+    for (const [index, part] of parts.entries()) {
+      if (part.functionCall) {
+        const name = part.functionCall.name;
+
+        if (!name) {
+          return {
+            kind: 'error',
+            message: 'Gemini returned a function call without a name.',
+          };
+        }
+
+        calls.push({
+          // Gemini may omit the id; a stable fallback keeps call/result pairing.
+          id: part.functionCall.id ?? `call-${index}-${name}`,
+          name,
+          arguments: part.functionCall.args ?? {},
+        });
+
+        continue;
+      }
+
+      if (typeof part.text === 'string') {
+        texts.push(part.text);
+      }
+    }
+
+    if (calls.length > 0) {
+      return { kind: 'tool-calls', calls };
+    }
+
+    if (texts.length > 0) {
+      return { kind: 'final', content: texts.join('') };
+    }
+
+    return { kind: 'error', message: 'Gemini returned no usable content.' };
+  }
+}
