@@ -29,7 +29,15 @@ export const TEST_JWT_AUDIENCE = 'ai-travel-planner-api';
  *
  * Unlike `createTestApp`, nothing about authentication is faked here.
  */
-export async function createAuthTestApp() {
+export async function createAuthTestApp(
+  options: {
+    /** Extra provider overrides, e.g. a fake model for the agent endpoint. */
+    readonly overrides?: readonly {
+      readonly token: unknown;
+      readonly value: unknown;
+    }[];
+  } = {},
+) {
   const { publicKey, privateKey } = await generateKeyPair('RS256', {
     extractable: true,
   });
@@ -60,10 +68,15 @@ export async function createAuthTestApp() {
     .overrideProvider(INVITE_STORE)
     .useValue(inviteStore)
     .overrideProvider(CLOCK)
-    .useValue(clock)
-    .compile();
+    .useValue(clock);
 
-  const app = moduleFixture.createNestApplication({ rawBody: true });
+  for (const override of options.overrides ?? []) {
+    moduleFixture.overrideProvider(override.token).useValue(override.value);
+  }
+
+  const compiled = await moduleFixture.compile();
+
+  const app = compiled.createNestApplication({ rawBody: true });
 
   configureApp(app);
   await app.init();
