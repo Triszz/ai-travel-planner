@@ -78,11 +78,37 @@ npm test        # runs API unit tests and E2E tests
 Four env files, all git-ignored; commit only the `.example` templates:
 
 - `.env` — root (Docker Compose variables: `POSTGRES_*`, `REDIS_*`)
-- `apps/api/.env` — NestJS + Prisma (`DATABASE_URL`, `JWT_PUBLIC_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `PORT`, …)
+- `apps/api/.env` — NestJS + Prisma (`DATABASE_URL`, `JWT_PUBLIC_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `PORT`, `GEMINI_API_KEY`, …)
 - `apps/web/.env` — Next.js (`NEXT_PUBLIC_*` only; no secrets)
-- `apps/ai-agent/.env` — Python agent (`AI_PROVIDER_*`, `BACKEND_INTERNAL_URL`, …) — sole owner of model credentials in PA#3
+- `apps/ai-agent/.env` — Python agent (`AI_PROVIDER_*`, `BACKEND_INTERNAL_URL`, …) when the Python agent is used
 
 Real values live only in the `.env` files (git-ignored). Only `NEXT_PUBLIC_*` values may reach the browser, and they must not be secrets.
+
+### Gemini API key setup (agent model)
+
+The backend agent calls the Google Gemini Developer API. The key is read by the
+NestJS API from **`apps/api/.env`** (the API loads it with `dotenv/config`), and
+it never leaves the server.
+
+1. Open [Google AI Studio](https://aistudio.google.com/).
+2. Go to the API keys page.
+3. Create a Gemini API key.
+4. Copy it locally.
+5. Open `apps/api/.env` (create it from `apps/api/.env.example` if missing).
+6. Set `GEMINI_API_KEY` to your key.
+7. Optionally set `GEMINI_MODEL` (the default is the verified Free Tier model `gemini-3.6-flash`).
+8. Restart the API server.
+9. Run the smoke test from `apps/api`: `npx tsx src/agent/port/gemini-smoke-test.ts`.
+
+```dotenv
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+GEMINI_MODEL=gemini-3.6-flash
+```
+
+`YOUR_GEMINI_API_KEY` is a placeholder: replace it locally with your real key.
+Never paste the key into a chat, a terminal you will screenshot, GitHub, or any
+project report. If the key is missing, the API reports that `GEMINI_API_KEY` is
+not set and never prints a value.
 
 ## AI assistants
 
@@ -92,9 +118,12 @@ Permissions are written there in three tiers: allowed, ask first, never.
 ## Model and cost
 
 - PA#2 status: No model provider or API key is configured. No model calls are made.
-- Provider / model: To be configured in `apps/ai-agent/.env` (`AI_PROVIDER_*`) in PA#3. Sole owner of model credentials.
-- Cost per plan: To be estimated after selecting provider and model in PA#3.
-- Spending cap: Must be set at the provider level and documented with an exact figure before any key is activated.
+- Agent run endpoint: `POST /api/v1/planning-runs` (authenticated) starts one private agent run and returns its draft. See `docs/contract/POST-planning-runs-contract.md`. It is synchronous and persists nothing: there is no Save, no sharing, and no retrieval route in this phase.
+- Provider / model: **Google Gemini Developer API, Free Tier**, with `@google/genai`. The default model is `gemini-3.6-flash` (stable Flash, verified Free Tier on 2026-12-11 at [models](https://ai.google.dev/gemini-api/docs/models) and [pricing](https://ai.google.dev/gemini-api/docs/pricing)), overridable with `GEMINI_MODEL`. The backend adapter is `apps/api/src/agent/port/gemini-model-provider.ts`; the key lives in `apps/api/.env`.
+- Free Tier limits: input and output are free of charge, rate-limited. Grounding with Google Search and Maps is **not** available on the Free Tier, and the agent does not use it.
+- **Privacy:** on the Free Tier, "Used to improve our products" is **Yes** in Google's pricing table, so submitted content may be used to improve Google's products. Send only places and interests, never a name or an email (the tools never return them).
+- Cost per plan: Free Tier, so $0 while the quota lasts; no token price is invented here.
+- Spending cap: The Free Tier has no charge. Before any paid key is activated, set a spending cap at the provider and document the exact figure.
 
 ## Data credits
 

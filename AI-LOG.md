@@ -411,3 +411,204 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Known limitations:** Remote CI evidence is pending until the branch is pushed. Lint (`oxlint --type-aware`) could not be executed on the Windows host.
 
 **Evidence:** commits `58ab3b6`, `bc632a8`, `5b9870c`, `bbe807f`, `b372d96`, `27fbf23`.
+
+## 2026-12-11 - Phase 3: M2 handoff review and M3 design
+
+**Tool:** Cursor (Grok/Claude). The assistant reviewed the M2 code and tests, re-ran the verification commands, and wrote the M3 design documents. The team reviews and owns the design.
+
+**Asked for:** Independently verify the Phase 2 M2 remediation, prepare the work for review on a feature branch, and design the seven M3 tools with their contracts, security boundaries, cost semantics and test plan, without implementing them.
+
+**Kept:** The M2 architecture and the Phase 2 fixes. The branch `fix/m2-remediation` was created at the existing HEAD without moving any commit. The existing domain modules are reused in the M3 design (`opening-hours.ts`, `place-eligibility.ts`, `effective-cap.ts`, `membership.ts`, `budget-calculator.ts`).
+
+**Changed:** `docs/DECISIONS.md` records three M3 decisions (cost allocation, identity in tools, effective cap). `docs/contract/agent-tools-contract.md` and `M3_DESIGN.md` are new. `M2_PHASE3_HANDOFF_REPORT.md` records the handoff verdict. The `groups-contract.md` stays Draft.
+
+**Rejected:** An application-level mutex for the invite race (already rejected in Phase 2). Treating a `null` cap as zero. Letting a model-supplied member id act as identity. Replacing type-aware lint with plain Oxlint (they are not equivalent).
+
+**By hand:** The team must still push the branch, open the pull request and read the CI result. Lint could not run on the Windows host (the `tsgolint` native binary fails), so type-aware lint remains unverified until Linux CI runs it.
+
+**Known limitations:** Remote CI has not run on the Phase 2 commits. The M3 design has open questions (request object model, cost allocation conflict with the evaluator, whether M3 exposes HTTP endpoints).
+
+**Evidence:** branch `fix/m2-remediation` at `f3f5019`.
+
+## 2026-12-11 - Phase 5: cost allocation and nullable caps (E-01, E-02)
+
+**Tool:** Cursor (Grok/Claude). The assistant wrote the failing tests first, then the smallest implementation change. The team reviews and owns the result.
+
+**Asked for:** Implement only the M3 components that are unblocked by the Phase 4G design closure, test-first, without touching pending decisions (E-13, E-20, E-22, E-23, E-24, E-04).
+
+**Kept:** The existing `calculateBudget` structure, its overflow and duplicate guards, and the one cap rule `effectiveCapVnd()` in `apps/api/src/groups/effective-cap.ts`. The plans domain now delegates to it instead of computing `Math.min` of its own.
+
+**Changed:**
+
+- `apps/api/src/plans/domain/budget-calculator.ts`: an item is charged in full to every assigned member (`for (const memberId of assignedMembers) ... + itemCost`), matching `eval.mjs` `addCost`. `lowestMemberSpendingCap` is now `number | null`, computed by `effectiveCapVnd()`. `ActiveGroupMember.spendingCapVnd` is `number | null`.
+- `apps/api/src/plans/domain/group-member.ts`: `spendingCapVnd: number | null` (the null was lost here; Prisma `Int?` and `StoredMember` already had it).
+- Tests: BUDGET-001 and BUDGET-003 now assert the full charge (they encoded the superseded even split). New BUDGET-016..022 cover full charge, quantity, all-null caps, zero cap, null beside a positive cap, mixed caps, and the group total enforced independently of a null cap. A data-provider test asserts `null` stays `null` and `0` stays `0` through the in-memory mapping.
+
+**Rejected:** Keeping the even split with a remainder (it produces `COST_MISMATCH` against the evaluator). Treating a `null` cap as 0. `Math.min(...caps)` (it turns `null` into 0 through coercion and ignores the active-only rule). A second cap implementation inside the plans domain.
+
+**By hand:** The team must review the diff and commit it (no commit was made here).
+
+**Known limitations:** E-03 (the five validator rules) is not implemented: the place, travel and weather rule data are not available to the validator yet, so it needs a larger unit with new providers. E-01's `compute_cost` tool does not exist yet (the agent module is not created).
+
+**Evidence:** `npm test` 551 unit + 331 E2E passed; `npm run format:check` clean; `tsc --noEmit` clean; plain `oxlint` exit 0. Type-aware lint (`oxlint --type-aware`) still fails on the Windows host with the `tsgolint` native binary error.
+
+## 2026-12-11 - Phase 5: pure agent domain foundations (M3_DESIGN §9 rows 1-5)
+
+**Tool:** Cursor (Grok/Claude). The assistant wrote each component's tests first (except the travel matrix, see below), then the smallest implementation. The team reviews and owns the result.
+
+**Asked for:** Continue Phase 5 with the pure domain unit (rows 1-5 and 10-11), test-first, without touching the pending decisions (E-13, E-20, E-22, E-23, E-24, E-04).
+
+**Kept:** The existing `isEligiblePlace` / `isValidMenuItem` rules (`places/domain/place-eligibility.ts`) and `parseClockTime` (`places/domain/opening-hours.ts`). Candidate eligibility and clock parsing are delegated, not copied. `opening-hours.ts`, the evaluator and the dataset are unchanged.
+
+**Changed:** New `apps/api/src/agent/domain/`:
+
+- `tool-arguments.ts`: closed argument spec; unknown keys rejected (so a model-sent `userId` cannot slip through), own properties only, required/optional, string, bounded integer and enum rules.
+- `plan-stop.ts`: the evaluator stop shape; schema only, before any business rule; `qty` defaults to 1, `for` is `null` when omitted; unknown keys rejected.
+- `travel-matrix.ts`: indexed by the published `place_ids` order, direction preserved (asymmetric), `null` entry is `no-data` (never 0), unknown node is `not-found`.
+- `weather.ts`: 7-day window with `asOf` as day 1; a missing date, hour or `null` rain is `no-data`, never 0; holiday returned as data.
+- `candidate.ts`: `isCandidatePlace` delegates to `isEligiblePlace`; `menuOf` returns every valid item in `itemId` order.
+
+**Rejected:** Re-implementing candidate eligibility. Treating a missing rain value as 0. A symmetric travel lookup. Accepting unknown argument keys. Returning an invalid menu item with its price.
+
+**Test-first evidence:** `weather.spec.ts`, `tool-arguments.spec.ts`, `plan-stop.spec.ts` and `candidate.spec.ts` each failed first with "Cannot find module" before their implementation existed. `travel-matrix.spec.ts` was written after its implementation (the only component out of order) and passed immediately; this is recorded rather than hidden.
+
+**By hand:** The team must review and commit (no commit was made).
+
+**Known limitations:** Rows 10-11 (`get_travel_time`, `get_weather` tools) are not implemented: they need the tool envelope, which is not in this unit. Type-aware lint (`oxlint --type-aware`) still fails on the Windows host with the `tsgolint` binary error, even though `@oxlint-tsgolint/win32-x64` is installed.
+
+**Evidence:** `npm test` 609 unit + 331 E2E passed; agent domain 58 tests; `npm run format:check` clean; `tsc --noEmit` clean; plain `oxlint` exit 0; `git diff --check` clean.
+
+## 2026-12-11 - Phase 6: tool envelope and four data-backed tools
+
+**Tool:** Cursor (Grok/Claude). Tests were written first for every new behaviour; the team reviews and owns the result.
+
+**Asked for:** Audit the previous domain unit, fix confirmed defects, then implement `get_travel_time`, `get_weather`, `get_menu` and `search_places` without touching pending decisions.
+
+**Audit findings:**
+
+- **Confirmed defect: weather length.** `eval.mjs:258` and `travel-eval/README.md:150` require exactly 24 hourly rain values; `buildWeather` accepted any length. Fixed with `RAIN_HOURS = 24`, plus WX-13 (0/23/24/25 entries) and WX-14 (null stays missing, never 0). Existing weather fixtures were updated to real 24-hour days.
+- **Menu minimum: no defect.** The brief says 3-8, but the evaluator only warns and exempts sights (`eval.mjs:562-563`); 46 sight places have fewer than 3 items and none is a food/drink/shop type. There is no Product Owner decision record changing the brief, so this is a documented conflict, not an invented decision: `get_menu` returns every stored item (1-8) and eligibility is "at least one item" (P4). Recorded in `docs/DECISIONS.md` G3.
+- **`isPlainObject`:** the only call path is a JSON-parsed tool call, so there is no demonstrated need to reject class instances. ARG-13 and ARG-14 document the actual behaviour (own properties only; a custom prototype cannot inject an argument) instead of adding speculative strictness.
+
+**Changed:** New `apps/api/src/agent/tools/`: `tool.ts` (the envelope: `ToolResult`, `ToolContext`, `ok`/`fail`), and `get-travel-time.tool.ts`, `get-weather.tool.ts`, `get-menu.tool.ts`, `search-places.tool.ts`, each with its spec. `agent/domain/weather.ts` gained the 24-hour rule.
+
+**Kept:** No second data-access path. `search_places` delegates to `PlacesService` (which owns eligibility and opening status), `get_menu` to `isCandidatePlace`/`menuOf`, `get_travel_time` to `travelMatrix`, `get_weather` to `forecastDay`/`rainAt`. Identity comes from `ToolContext`, never from arguments.
+
+**Rejected:** A menu-item minimum of 3 (it would break 46 places without inventing items). Treating a missing rain value as 0. A second place query inside `search_places`. Rejecting non-plain objects at the tool boundary (no evidence of a need).
+
+**Test-first:** the four tool specs failed first with "Cannot find module". (Previous unit: `travel-matrix.spec.ts` was written after its implementation; that deviation stands and was not rewritten.)
+
+**By hand:** The team must review and commit (no commit was made).
+
+**Known limitations:** `get_profile`, the tool registry, the agent loop, the limits, both confirmations, the CLI, the real run and the deployment remain. Type-aware lint still fails on the Windows host (`tsgolint` binary).
+
+**Evidence:** `npm test` 643 unit + 331 E2E passed; agent suite 90 tests; `format:check` clean; `tsc --noEmit` clean; plain `oxlint` exit 0.
+
+## 2026-12-11 - Phase 7: identity-aware tools, registry and agent loop
+
+**Tool:** Cursor (Grok/Claude). Tests were written first for every new behaviour; the team reviews and owns the result.
+
+**Asked for:** `get_profile`, the exact seven-tool registry, a real provider adapter, the agent loop and the three runtime limits with fake-model tests.
+
+**Blocked (reported, not worked around):** No model provider or model is selected. `README.md` says the provider is "To be configured in `apps/ai-agent/.env` (`AI_PROVIDER_*`) in PA#3", and no provider SDK is installed. Adding one would be an unapproved dependency and a product decision, so the **real provider adapter is not implemented**. The loop talks to a `ModelProvider` port instead, which a real adapter can implement once the team chooses a provider.
+
+**Kept:** `calculateBudget` for money, `effectiveCapVnd` for caps, the existing `PlanValidator` contract, `PlacesService` for search, and `parseStops`/`parseSchedule` for the schema gate. No second data-access path.
+
+**Changed:** New `apps/api/src/agent/`:
+
+- `tools/get-profile.tool.ts`: identity is `ToolContext.userId` only; it takes no arguments at all, so `userId`/`groupId`/`email`/`member` are rejected as unknown keys. Returns memberId, budget kind, group total, own cap, effective cap, interests and visited place ids. Never reads a name, an email or a password hash.
+- `tools/compute-cost.tool.ts`: backend money only; prices come from the database; an unknown item is `NOT_FOUND`; a non-member is `NOT_AUTHORIZED`.
+- `tools/validate-plan.tool.ts`: schema before rules, stable rule names.
+- `domain/stops-arguments.ts`: one shared argument rule for the two stops-only tools.
+- `tools/registry.ts`: exactly the seven names; a duplicate, a missing tool or an eighth name throws at startup; dispatch validates before running.
+- `port/model-provider.ts`: the model port (no provider SDK).
+- `loop/agent-loop.ts`: the loop and `AGENT_LIMITS` (2 repairs, 12 calls, 90 s).
+
+**Limits, all enforced in code:** repair rounds checked before sending a third repair; the tool budget checked before each dispatch (a failed call still counts, and the count is shared by generation and repair); the deadline from an injected monotonic clock checked before every model call, after every model call and before every dispatch.
+
+**Rejected:** Inventing `interests` persistence (the `User` model has none, so the tool returns an empty array). Adding a provider SDK without a selected provider. Trusting a model's "structured output" claim (the draft is parsed and schema-checked first). Letting the loop hold a repository.
+
+**By hand:** The team must choose a provider/model, add the adapter, and review and commit (no commit was made).
+
+**Known limitations:** No real model path yet. There is no HTTP endpoint for the loop, and no logging module (the contract's log fields are not yet implemented). Type-aware lint still fails on the Windows host (`tsgolint`).
+
+**Evidence:** `npm test` 685 unit + 331 E2E passed; agent suite 132 tests; `format:check` clean; `tsc --noEmit` clean; plain `oxlint` exit 0.
+
+## 2026-12-11 - Phase 8: agent core hardening
+
+**Tool:** Cursor (Grok/Claude). Regression tests were written alongside each fix; the team reviews and owns the result.
+
+**Scope:** Harden the agent core before any provider integration. No endpoint, persistence, Save, UI, provider or dependency was added.
+
+**Confirmed defects (each with a regression test):**
+
+1. **Double parse.** `compute_cost` and `validate_plan` called `this.parse(raw)` inside `run`, but the registry had already parsed and passed `PlanStop[]`. Through `dispatch` the tools always failed. Fixed by splitting the contract: `parse` runs once at the registry boundary and `execute` receives the parsed value (`defineTool` in `tools/tool.ts`). Proven by `dispatch.spec.ts` DP-01..DP-08 (these fail on the old code).
+2. **Silent-success validator.** `AgentLoop` defaulted `validateDraft` to `{ validate: async () => [] }`, so a schema-valid but business-invalid plan could be reported as completed. The fallback is removed and `validateDraft` is now a required option. Proven by AL-13..AL-16.
+3. **Fake deadline.** The clock was only checked around `await`, so a model or tool promise that never resolved hung the run. `withinDeadline` now races the work against the deadline, a late answer cannot complete the run, and abandoned promises cannot become unhandled rejections. Proven by AL-17..AL-22 (AL-17/18 use fake timers and finish in milliseconds).
+4. **Zero group budget.** `compute_cost` used `group?.budgetVnd ?? 0`; a missing group is now `NOT_AUTHORIZED`. Proven by DP-05.
+5. **Thin tool metadata.** `argumentKeys: []` and "Backend tool X" descriptions were useless to a real tool-calling model. Metadata now comes from each tool's own argument spec (`registry.metadata()`), with real descriptions. Proven by AL-25 and RG-10.
+6. **Incomplete conversation.** Only tool messages were appended, so a provider could not associate calls with results. `ModelMessage` now has an `assistant` turn with `toolCalls` (ids, names, arguments), and tool messages carry `toolCallId`/`toolName`. Duplicate ids reject the batch. Proven by AL-23 and AL-24.
+
+**Implementation decisions:**
+
+- The tool interface is `parse` + `execute`; `run` remains a convenience that parses first, so a direct caller cannot skip validation.
+- `ToolRegistry.dispatch` is the only parse boundary, and it catches a throwing tool.
+- The deadline uses an injected monotonic clock plus `setTimeout`, so tests never sleep for 90 seconds.
+- The validator exception path produces a violation, never a success.
+
+**Rejected:** Weakening any existing assertion. Replacing the real validator with an empty one. Treating a late promise as a result. Adding a provider adapter without a selected provider.
+
+**By hand:** The team must review and commit (nothing was staged or committed).
+
+**Remaining limitations:** Type-aware lint still fails on this Windows host (`tsgolint.exe UNKNOWN`), reported UNVERIFIED. No real model adapter, HTTP endpoint, run logging, confirmation screens, Save, CLI or deployment exist yet. G3 (menu minimum) is still unresolved and untouched.
+
+**Evidence:** `npx vitest run src/agent` 158 passed; `npm test` 709 unit + 331 E2E passed; `format:check` clean; `tsc --noEmit` clean; `oxlint` exit 0; `git diff --check` clean.
+
+## 2026-12-11 - Phase 9: Gemini Free Tier adapter
+
+**Tool:** Cursor (Grok/Claude). Adapter tests were written first; the team reviews and owns the result.
+
+**Provider decision (made by the team):** Google Gemini Developer API, Free Tier, official SDK `@google/genai@3.9.0`, key server-side in `apps/api/.env`.
+
+**Model decision:** `gemini-3.6-flash`, verified 2026-12-11. It is a stable Flash model (`docs/models`), and the pricing table lists it with Free Tier input/output "Free of charge" (`docs/pricing`). Preview models were avoided because they may have billing enabled. The id is configurable with `GEMINI_MODEL` and defaults in one place (`DEFAULT_GEMINI_MODEL`).
+
+**Free Tier findings:** Grounding with Google Search and Maps is not available on the Free Tier, and the agent does not request it (its data comes from the seven backend tools). The pricing table says "Used to improve our products: Yes" for the Free Tier, so the README states the privacy limitation.
+
+**Changed:**
+
+- `apps/api/package.json`: added `@google/genai@^3.9.0`.
+- `agent/port/gemini-model-provider.ts`: the adapter behind `ModelProvider`. It translates `ModelRequest` to `generateContent` params (system instruction, function declarations from `registry.metadata()`, abort signal, timeout) and maps the result to the `ModelResponse` union (text, one or many function calls, malformed -> error). Missing call ids get a deterministic `call-<index>-<name>`. `MissingGeminiApiKeyError` names the variable, never a value.
+- `agent/tools/registry.ts`: a parser exception no longer escapes `dispatch` (RG-11).
+- `agent/port/gemini-smoke-test.ts`: a real smoke test, separate from `npm test`.
+- `apps/api/.env.example`, `README.md`: key setup, model, privacy, cost.
+- Tests: `gemini-model-provider.spec.ts` (16 cases) and RG-11.
+
+**Verification:** `npx vitest run src/agent` 176 passed; `npm test` 727 unit + 331 E2E; `format:check` clean; `tsc --noEmit` clean; `oxlint` exit 0; `git diff --check` clean.
+
+**Real smoke test: BLOCKED - API KEY NOT CONFIGURED.** `apps/api/.env` exists but has no `GEMINI_API_KEY`, so no real model call was made and none is claimed.
+
+**Timeout semantics:** The 90-second run deadline is enforced by the loop. The adapter also passes `abortSignal` and `httpOptions.timeout`. The SDK documents that `AbortSignal` is client-only: the request is not cancelled in the service and may still be billed. So the run stops on time, but the remote request is abandoned, not cancelled.
+
+**Rejected:** Verbose provider error text (it could leak the key or an internal URL; only a safe classification is surfaced). Guessing Free Tier eligibility. Adding grounding tools.
+
+**Remaining limitations:** The real smoke test is unverified without a key. The HTTP endpoint of the agent, run logging, confirmation screens, Save, CLI and deployment do not exist yet. Type-aware lint still fails on this Windows host (`tsgolint.exe UNKNOWN`). G3 (menu minimum) is untouched.
+
+## 2026-12-11 - Phase 10: real Gemini verification and agent HTTP endpoint
+
+**Changed:**
+
+- `agent/port/gemini-smoke-test.ts`: added `import 'dotenv/config'`. `main.ts` already loads `.env` at startup, but a script run directly with `tsx` did not, which is why Phase 9 could not find the key. The API's own loading is unchanged; nothing is loaded twice.
+- `agent/http/planning-run.request.ts`: strict body parsing (`prompt`, `date`, optional `groupId`). Unknown fields are rejected, so `userId` or a budget cannot be smuggled into a run.
+- `agent/http/agent.composition.ts`: the composition root. It builds the seven tools from the existing `PlaceRepository`, `GroupStore` and `DefaultPlanValidator`, plus the stop/schedule mapping used by `validate_plan`.
+- `agent/http/planning-run.service.ts`, `planning-runs.controller.ts`, `agent.module.ts`: `POST /api/v1/planning-runs`. The user comes from the verified token; a body `groupId` must be a group the caller is an active member of (uniform 404 otherwise).
+- `groups.module.ts`, `places.module.ts`, `plans.module.ts`: exported the store, the place repository and the validator so the agent reuses them instead of duplicating data access.
+- `docs/contract/POST-planning-runs-contract.md`, `README.md`: the endpoint contract, including the synchronous and non-persistent design.
+- Tests: `test/agent/planning-runs.e2e-spec.ts` (10 endpoint cases with a fake `ModelProvider`), `http/agent.composition.spec.ts` (3 mapping cases).
+
+**Real smoke test: CONFIGURED, REAL REQUEST SUCCEEDED.** `gemini-3.6-flash` answered in 1012 ms (text response). The first attempt failed with a transient `UNAVAILABLE` (HTTP 504) after 29 s; the retry succeeded. No key, prefix, length or masked value was printed.
+
+**Verification:** `npx vitest run src/agent` 179 passed; `npm test` 730 unit + 341 E2E; `format:check` clean; `npm run typecheck` clean; `oxlint` exit 0; `git diff --check` clean. The real smoke test is not part of `npm test`.
+
+**Rejected:** Putting the key in the web app or a `NEXT_PUBLIC_*` variable. A per-tool-call Gemini client (the SDK client is created once and reused). Failing module import when the key is missing (the client is built on first use). Silently falling back to a fake model or another provider. Returning a success status when the agent failed. Persisting the draft (that would create the group-exposure risk before Save exists).
+
+**Remaining limitations:** The endpoint is synchronous and persists nothing, so a draft is returned only to the caller and cannot be retrieved later. Business validation cannot fully pass yet: `DefaultPlanValidator` loads budget data from a persisted plan (open decision U1), so a run usually reports `incomplete` with a warning rather than `completed`. Confirmation 1 and 2, Save, the CLI run, a committed real run and the eval evidence are not implemented. Type-aware lint remains unverified on this Windows host (`tsgolint.exe UNKNOWN`).
