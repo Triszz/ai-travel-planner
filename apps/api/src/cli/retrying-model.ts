@@ -15,6 +15,12 @@ import type {
  *
  * Only `RATE_LIMITED` is retried. Any other error is returned immediately, so
  * a real provider failure is never hidden behind a retry loop.
+ *
+ * The retry loop observes the run's cancellation (`request.signal`), not just
+ * an outer race: once the run is over, a pending delay is cut short and no
+ * further request is sent. A cancellation is reported as `cancelled`, never
+ * as an ordinary provider error, so the loop ends the run as a timeout rather
+ * than treating it as a failure to repair.
  */
 export interface RetryingModelOptions {
   readonly inner: ModelProvider;
@@ -22,13 +28,43 @@ export interface RetryingModelOptions {
   readonly retries?: number;
   /** The first wait; each further attempt doubles it. */
   readonly baseDelayMs?: number;
-  /** Injected so a test never sleeps. */
-  readonly sleep?: (ms: number) => Promise<void>;
+  /**
+   * Injected so a test never sleeps.
+   *
+   * It receives the signal, so a fake delay can resolve early on abort
+   * exactly as the default one does.
+   */
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly onRetry?: (attempt: number, delayMs: number) => void;
 }
 
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Waits `ms`, or less if the signal aborts first.
+ *
+ * The timer and the listener are both released on either path, so a finished
+ * run leaves nothing behind.
+ */
+const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+
+    timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 
 function isRateLimited(response: ModelResponse): boolean {
   return response.kind === 'error' && response.message.includes('RATE_LIMITED');
@@ -45,17 +81,29 @@ export function retryingModel(options: RetryingModelOptions): ModelProvider {
       let attempt = 0;
 
       for (;;) {
+        // Checked before every attempt, including the first: a run that is
+        // already over must not send another request.
+        if (request.signal?.aborted) {
+          return { kind: 'cancelled' };
+        }
+
         const response = await options.inner.complete(request);
 
         if (!isRateLimited(response) || attempt >= retries) {
           return response;
         }
 
+        // A rate-limited answer that arrives after cancellation is not a
+        // reason to wait or to retry.
+        if (request.signal?.aborted) {
+          return { kind: 'cancelled' };
+        }
+
         const delayMs = baseDelayMs * 2 ** attempt;
 
         attempt += 1;
         options.onRetry?.(attempt, delayMs);
-        await sleep(delayMs);
+        await sleep(delayMs, request.signal);
       }
     },
   };

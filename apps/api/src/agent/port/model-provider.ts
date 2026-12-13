@@ -84,12 +84,29 @@ export interface ModelRequest {
   readonly tools: readonly ToolDefinitionForModel[];
   /** Remaining milliseconds before the run deadline. */
   readonly timeoutMs: number;
+  /**
+   * The run's cancellation signal.
+   *
+   * The loop aborts it when the run's deadline expires or the run ends, so a
+   * provider (and a retrying wrapper around one) can stop a retry delay or a
+   * request that the loop has already stopped waiting for. A provider that
+   * ignores it stays correct, because the loop still races the deadline: the
+   * signal is the way to stop work, not the way to detect it.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export type ModelResponse =
   | { readonly kind: 'tool-calls'; readonly calls: readonly ModelToolCall[] }
   | { readonly kind: 'final'; readonly content: string }
-  | { readonly kind: 'error'; readonly message: string };
+  | { readonly kind: 'error'; readonly message: string }
+  /**
+   * The run was cancelled before an answer existed.
+   *
+   * It is deliberately not an `error`: a cancellation is not a provider
+   * failure, so the loop must end the run as a timeout rather than repair it.
+   */
+  | { readonly kind: 'cancelled' };
 
 export interface ModelProvider {
   readonly id: string;

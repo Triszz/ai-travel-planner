@@ -1,4 +1,7 @@
-import type { ObservedToolCall } from '../agent/loop/agent-loop.js';
+import type {
+  ObservedToolCall,
+  ToolCallOutcome,
+} from '../agent/loop/agent-loop.js';
 
 /**
  * One line of `tool-log.jsonl`.
@@ -9,7 +12,9 @@ import type { ObservedToolCall } from '../agent/loop/agent-loop.js';
  * is repaired or normalised on the way to the log.
  *
  * The extra fields are correlation and outcome evidence. They are additive, so
- * the evaluator reads the same line it would read without them.
+ * the evaluator reads the same line it would read without them. `outcome`
+ * distinguishes a success, a tool error and a timeout, which `ok` alone cannot
+ * express: a timeout is not a successful call.
  */
 export interface ToolLogLine {
   readonly requestId: string;
@@ -20,6 +25,7 @@ export interface ToolLogLine {
   readonly callId: string;
   readonly ok: boolean;
   readonly code: string | null;
+  readonly outcome: ToolCallOutcome;
 }
 
 export function toolLogLine(input: {
@@ -36,5 +42,6 @@ export function toolLogLine(input: {
     callId: input.call.id,
     ok: input.call.ok,
     code: input.call.code,
+    outcome: input.call.outcome,
   };
 }

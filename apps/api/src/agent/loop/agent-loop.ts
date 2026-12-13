@@ -20,7 +20,8 @@ import type {
  * never through a prompt:
  *
  * - `repairRounds` (2): the initial generation is not a repair.
- * - `toolCalls` (12): every dispatch counts, including a failed one.
+ * - `toolCalls` (12): every dispatch counts, including a failed one and one
+ *   that never answers before the deadline.
  * - `timeoutMs` (90 s): wall clock, covering model calls and tool execution.
  *
  * The deadline is a real race, not a clock check around an await: when it
@@ -57,12 +58,25 @@ export interface DraftValidator {
 }
 
 /**
+ * How one dispatched call ended.
+ *
+ * `ok`: the tool returned a successful result.
+ * `error`: the tool returned a structured error (a bad argument, no data, ...).
+ * `timeout`: the call was dispatched but did not answer before the deadline.
+ */
+export type ToolCallOutcome = 'ok' | 'error' | 'timeout';
+
+/**
  * One dispatched tool call, as it happened.
  *
  * `arguments` is exactly what the model sent, before the registry parsed it:
  * a log built from this callback therefore records the call the model really
  * made, never a reconstruction from the final plan. `ok`/`code` are the
  * registry's own outcome, so a failed call can never be logged as a success.
+ *
+ * The observer is called exactly once per dispatched call, including a call
+ * that never answers: that one is reported with `outcome: 'timeout'`, after
+ * the deadline, never when it happens to settle later.
  */
 export interface ObservedToolCall {
   /** 1-based position in this run, counting every dispatch. */
@@ -73,6 +87,8 @@ export interface ObservedToolCall {
   readonly ok: boolean;
   /** The tool result's error code when `ok` is false, else null. */
   readonly code: string | null;
+  /** Distinguishes a success, a tool error and a timeout. */
+  readonly outcome: ToolCallOutcome;
 }
 
 export interface AgentLoopOptions {
@@ -91,10 +107,12 @@ export interface AgentLoopOptions {
   /**
    * Optional observer of every dispatched tool call, in order.
    *
-   * It is called at the point the call happens, with the model's raw
-   * arguments and the registry's outcome, so a caller can record the real
-   * execution sequence instead of inferring it afterwards. A throwing
-   * observer never fails the run: the log is evidence, never a reason.
+   * It is called exactly once per dispatch, at the point the call happens,
+   * with the model's raw arguments and the registry's outcome, so a caller can
+   * record the real execution sequence instead of inferring it afterwards. A
+   * call that times out is reported too, with `outcome: 'timeout'`, so the log
+   * and the call count agree. A throwing observer never fails the run: the log
+   * is evidence, never a reason.
    */
   readonly onToolCall?: (call: ObservedToolCall) => void;
   /** Identity written to the run log. Defaults keep a direct caller quiet. */
@@ -201,16 +219,20 @@ export class AgentLoop {
    * Races `work` against the deadline.
    *
    * The abandoned promise is already observed by the race, so a late
-   * rejection cannot become an unhandled rejection.
+   * rejection cannot become an unhandled rejection. When the deadline wins,
+   * the run's controller is aborted so the abandoned work is asked to stop
+   * instead of continuing in the background.
    */
   private async withinDeadline<T>(
     work: Promise<T>,
     deadline: number,
+    controller: AbortController,
   ): Promise<T | typeof TIMED_OUT> {
     const remaining = deadline - this.now();
 
     if (remaining <= 0) {
       work.catch(() => undefined);
+      controller.abort();
 
       return TIMED_OUT;
     }
@@ -222,11 +244,32 @@ export class AgentLoop {
         timer = setTimeout(() => resolve(TIMED_OUT), remaining);
       });
 
-      return await Promise.race([work, timeout]);
+      const raced = await Promise.race([work, timeout]);
+
+      if (raced === TIMED_OUT) {
+        controller.abort();
+      }
+
+      return raced;
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);
       }
+    }
+  }
+
+  /**
+   * Reports one dispatched call to the observer, exactly once.
+   *
+   * A throwing observer never fails the run: the log is evidence, never a
+   * reason. The call object is frozen, so an observer that keeps a reference
+   * cannot see it change after the fact.
+   */
+  private observe(call: ObservedToolCall): void {
+    try {
+      this.onToolCall?.(Object.freeze({ ...call }));
+    } catch {
+      // The log is evidence, never a reason for a run to fail.
     }
   }
 
@@ -239,12 +282,33 @@ export class AgentLoop {
     const messages: ModelMessage[] = [{ role: 'user', content: userRequest }];
     const tools = toolDefinitions(this.registry);
     const toolCalls: { name: string; ok: boolean }[] = [];
+    /**
+     * How many calls were actually dispatched.
+     *
+     * It is incremented before the dispatch starts, never after it resolves,
+     * so a call that times out still counts against the 12-call limit and
+     * still appears in the record.
+     */
+    let dispatchedCount = 0;
     const warnings: string[] = [];
+    /**
+     * One controller for the whole run.
+     *
+     * It is aborted when the deadline expires and when the run ends, so the
+     * model provider, a retrying wrapper and an in-flight tool all learn that
+     * nobody is waiting for their answer any more.
+     */
+    const runController = new AbortController();
 
     let draft: Record<string, unknown> | null = null;
     let repairRounds = 0;
 
     const logged = (result: AgentRunResult): AgentRunResult => {
+      // The run is over: anything still in flight is asked to stop. A normal
+      // completion aborts nothing that matters, and a timeout aborts the very
+      // work the run stopped waiting for.
+      runController.abort();
+
       // One entry per run, on every exit path, built by the safe builder.
       try {
         this.onRunLogged?.(
@@ -307,12 +371,20 @@ export class AgentLoop {
           messages: [...messages],
           tools,
           timeoutMs: deadline - this.now(),
+          signal: runController.signal,
         }),
         deadline,
+        runController,
       );
 
       // A late answer cannot turn an expired run into a completed one.
       if (response === TIMED_OUT || this.now() >= deadline) {
+        return finish('TIMEOUT');
+      }
+
+      // A cancellation is not a provider failure: it ends the run as a
+      // timeout, never as an error and never as a repair round.
+      if (response.kind === 'cancelled') {
         return finish('TIMEOUT');
       }
 
@@ -363,7 +435,10 @@ export class AgentLoop {
         });
 
         for (const call of response.calls) {
-          if (toolCalls.length >= AGENT_LIMITS.toolCalls) {
+          // The limit counts dispatches, not answers: a call that times out
+          // was still dispatched. Checked before the dispatch, so a 13th call
+          // is never sent.
+          if (dispatchedCount >= AGENT_LIMITS.toolCalls) {
             return finish('TOOL_CALLS');
           }
 
@@ -371,32 +446,58 @@ export class AgentLoop {
             return finish('TIMEOUT');
           }
 
+          // Counted the moment dispatch starts. The entry is created only
+          // once the outcome is known and is frozen, so a late settlement of
+          // an abandoned dispatch cannot mutate the finished run's record.
+          dispatchedCount += 1;
+
+          const seq = dispatchedCount;
+
           const dispatched = await this.withinDeadline(
             this.registry.dispatch(call.name, call.arguments, context),
             deadline,
+            runController,
           );
 
-          if (dispatched === TIMED_OUT || this.now() >= deadline) {
+          if (dispatched === TIMED_OUT) {
+            // Observed exactly once, as a timeout: the dispatch happened, but
+            // its answer never arrived before the deadline. The entry is
+            // frozen, so a late settlement cannot mutate it afterwards.
+            toolCalls.push(Object.freeze({ name: call.name, ok: false }));
+            this.observe({
+              seq,
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              ok: false,
+              code: null,
+              outcome: 'timeout',
+            });
+
             return finish('TIMEOUT');
           }
 
           const result: ToolResult<unknown> = dispatched;
 
-          toolCalls.push({ name: call.name, ok: result.ok });
+          toolCalls.push(Object.freeze({ name: call.name, ok: result.ok }));
 
           // Observed where the call happens: a caller can log the real
           // sequence, never a reconstruction from the final plan.
-          try {
-            this.onToolCall?.({
-              seq: toolCalls.length,
-              id: call.id,
-              name: call.name,
-              arguments: call.arguments,
-              ok: result.ok,
-              code: result.ok ? null : result.code,
-            });
-          } catch {
-            // The log is evidence, never a reason for a run to fail.
+          this.observe({
+            seq,
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            ok: result.ok,
+            code: result.ok ? null : result.code,
+            outcome: result.ok ? 'ok' : 'error',
+          });
+
+          // The call answered, but too late: the result is recorded as what
+          // it was, and the run still ends as a timeout rather than feeding
+          // a post-deadline answer back to the model.
+          if (this.now() >= deadline) {
+            return finish('TIMEOUT');
           }
 
           messages.push({
@@ -436,6 +537,7 @@ export class AgentLoop {
           const validated = await this.withinDeadline(
             this.validateDraft.validate(draft, context),
             deadline,
+            runController,
           );
 
           if (validated === TIMED_OUT) {

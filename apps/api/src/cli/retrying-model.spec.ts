@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type {
   ModelProvider,
@@ -125,5 +125,138 @@ describe('retrying model', () => {
     await model.complete(request);
 
     expect(inner.calls()).toBe(1);
+  });
+
+  it('RM-06: an already-cancelled run sends no request at all', async () => {
+    const inner = scripted([{ kind: 'final', content: '{}' }]);
+    const controller = new AbortController();
+
+    controller.abort();
+
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async () => undefined,
+    });
+
+    const response = await model.complete({
+      ...request,
+      signal: controller.signal,
+    });
+
+    expect(response).toEqual({ kind: 'cancelled' });
+    expect(inner.calls()).toBe(0);
+  });
+
+  it('RM-07: cancellation during the retry delay stops the delay and the next request', async () => {
+    const controller = new AbortController();
+    const waits: number[] = [];
+    const inner = scripted([
+      { kind: 'error', message: 'RATE_LIMITED' },
+      { kind: 'final', content: '{}' },
+    ]);
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async (ms, signal) => {
+        waits.push(ms);
+        // A fake delay that observes the signal exactly as the real one does.
+        controller.abort();
+        expect(signal?.aborted).toBe(true);
+      },
+    });
+
+    const response = await model.complete({
+      ...request,
+      signal: controller.signal,
+    });
+
+    expect(response).toEqual({ kind: 'cancelled' });
+    expect(waits).toEqual([5000]);
+    // The second scripted answer is never requested.
+    expect(inner.calls()).toBe(1);
+  });
+
+  it('RM-08: a rate-limited answer that arrives after cancellation is not retried', async () => {
+    const controller = new AbortController();
+    const waits: number[] = [];
+    const inner: ModelProvider = {
+      id: 'late-429',
+      complete: async () => {
+        controller.abort();
+
+        return { kind: 'error', message: 'RATE_LIMITED' };
+      },
+    };
+    const model = retryingModel({
+      inner,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+
+    const response = await model.complete({
+      ...request,
+      signal: controller.signal,
+    });
+
+    expect(response).toEqual({ kind: 'cancelled' });
+    expect(waits).toEqual([]);
+  });
+
+  it('RM-09: the default delay ends early on abort and clears its timer', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const controller = new AbortController();
+      const inner = scripted([
+        { kind: 'error', message: 'RATE_LIMITED' },
+        { kind: 'final', content: '{}' },
+      ]);
+      const model = retryingModel({
+        inner: inner.provider,
+        baseDelayMs: 60_000,
+      });
+
+      const pending = model.complete({
+        ...request,
+        signal: controller.signal,
+      });
+
+      // Let the first request answer and the 60-second delay start.
+      await vi.advanceTimersByTimeAsync(0);
+
+      controller.abort();
+
+      // No 60-second wait: the abort resolves the delay at once.
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(await pending).toEqual({ kind: 'cancelled' });
+      expect(inner.calls()).toBe(1);
+      // The delay timer is gone, so nothing else is waiting to fire.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('RM-10: a cancelled run is not reported as a provider error', async () => {
+    const controller = new AbortController();
+    const inner = scripted([
+      { kind: 'error', message: 'RATE_LIMITED' },
+      { kind: 'final', content: '{}' },
+    ]);
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async () => {
+        controller.abort();
+      },
+    });
+
+    const response = await model.complete({
+      ...request,
+      signal: controller.signal,
+    });
+
+    expect(response.kind).toBe('cancelled');
+    expect(response.kind).not.toBe('error');
   });
 });

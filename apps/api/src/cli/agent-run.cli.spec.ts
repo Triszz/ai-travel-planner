@@ -290,6 +290,7 @@ describe('agent:run', () => {
     ]);
     expect(log.every((line) => line.requestId === 'r01')).toBe(true);
     expect(log.every((line) => line.ok === true)).toBe(true);
+    expect(log.map((line) => line.outcome)).toEqual(['ok', 'ok']);
   });
 
   it('RN-05: a tool the model never called never appears in the log', async () => {
@@ -321,6 +322,7 @@ describe('agent:run', () => {
       tool: 'get_menu',
       ok: false,
       code: 'NOT_FOUND',
+      outcome: 'error',
     });
   });
 
@@ -546,5 +548,23 @@ describe('agent:run', () => {
     await runCli({ argv: argv(paths), model: model.provider });
 
     expect(await readLines(join(paths.out, 'plans.jsonl'))).toEqual([]);
+  });
+
+  it('RN-18: every model request of a CLI run carries the run signal', async () => {
+    const paths = await workspace([request, groupRequest]);
+    const model = fakeModel([
+      { kind: 'final', content: draft },
+      { kind: 'final', content: draft },
+    ]);
+
+    await runCli({ argv: argv(paths), model: model.provider });
+
+    // At least one request per input request (a repair adds more).
+    expect(model.requests.length).toBeGreaterThanOrEqual(2);
+    expect(
+      model.requests.every((entry) => entry.signal instanceof AbortSignal),
+    ).toBe(true);
+    // A finished request leaves nothing in flight.
+    expect(model.requests.every((entry) => entry.signal?.aborted)).toBe(true);
   });
 });
