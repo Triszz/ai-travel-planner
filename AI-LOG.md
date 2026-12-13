@@ -612,3 +612,27 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Rejected:** Putting the key in the web app or a `NEXT_PUBLIC_*` variable. A per-tool-call Gemini client (the SDK client is created once and reused). Failing module import when the key is missing (the client is built on first use). Silently falling back to a fake model or another provider. Returning a success status when the agent failed. Persisting the draft (that would create the group-exposure risk before Save exists).
 
 **Remaining limitations:** The endpoint is synchronous and persists nothing, so a draft is returned only to the caller and cannot be retrieved later. Business validation cannot fully pass yet: `DefaultPlanValidator` loads budget data from a persisted plan (open decision U1), so a run usually reports `incomplete` with a warning rather than `completed`. Confirmation 1 and 2, Save, the CLI run, a committed real run and the eval evidence are not implemented. Type-aware lint remains unverified on this Windows host (`tsgolint.exe UNKNOWN`).
+
+## 2026-12-13 - Milestone 4: agent orchestration (run log, one run id, cost arithmetic)
+
+**Tool:** Cursor (Grok).
+
+**Asked for:** Do M4 ("Agent orchestration": real model in the backend, tool calling, schema validation, repair loop and the three limits, fake-model tests) on a new branch, reading the PA#3 rubric first.
+
+**Audit before writing code:** Most of M4 already existed from the M3 work: the real Gemini adapter behind `ModelProvider`, the tool-calling loop, the schema gate (`parseSchedule` before the validator), the repair loop and the three limits (2 repairs, 12 calls, 90 s), each with fake-model tests. The gaps the rubric still names were: **no run log** (criterion 2: "no run log" caps the score), and the cost arithmetic was only "$0, no token price invented". The rubric asks for the model and the cost of one plan **with the arithmetic**, in README and AI-LOG.
+
+**Kept:** The loop's structure and its limits. The log is an optional sink on the loop, so a direct caller (and every existing test) is unaffected. The `runId` is still a `randomUUID` in the service, now created once and used both as the response id and as the log's `requestId`.
+
+**Changed:** `agent/loop/run-log.ts` is the one place that decides what a logged run may say (ids, outcome, tool names and ok flags, repair rounds, duration; never a prompt, a model output or a tool result). A tool name the model invented is logged as `UNKNOWN_TOOL`, not echoed, and the call list is capped at the loop's own 12. `agent-loop.ts` emits exactly one entry on **every** exit path (completed, limit hit, provider error, duplicate ids), and a throwing sink never fails the run. `agent/http/run-log.sink.ts` appends the line to `AGENT_RUN_LOG_PATH` (default `apps/api/logs/agent-runs.jsonl`, git-ignored). `planning-run.service.ts` and `agent.module.ts` pass the identity and the sink through.
+
+**Rejected:**
+- Logging the prompt or the tool results. They carry user words and place data, and the rubric reads prompts in the run log for names and emails.
+- Making the sink mandatory or letting a write failure fail the run: the log is evidence, not a dependency.
+- A separate log id from the response id: two ids for one run cannot be matched.
+- Writing the log from the controller instead of the loop: the loop owns the tool-call record and the duration, and the controller cannot see a timeout return.
+
+**Found by running, not by reading:** the first run-log test asserted "no newline anywhere", which is wrong for JSONL (one trailing newline is the format). The test was fixed to state the real rule. The first E2E log test reused the first app's token against a second app; the second app has its own JWT keys, so it answered 401. The test now registers its user on the app under test.
+
+**By hand:** Ran `npm test`, `npm run format:check`, `npm run typecheck` and `npm run lint` at the root; all pass (unit 853+, E2E 342). The README now states the Free Tier quota (5 RPM, 250K input TPM, 20 RPD for `gemini-3.6-flash`, checked 2026-12-13) and the arithmetic: at most 3 model requests per plan, $0 each on the Free Tier, so $0 per plan and about 6 full plans per day.
+
+**Remaining limitations:** The run log is a file, not a queryable store, and it has no rotation. The trace/dashboard of PA#4 is not built. Type-aware lint still reports pre-existing warnings on this Windows host.

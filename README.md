@@ -96,13 +96,13 @@ it never leaves the server.
 4. Copy it locally.
 5. Open `apps/api/.env` (create it from `apps/api/.env.example` if missing).
 6. Set `GEMINI_API_KEY` to your key.
-7. Optionally set `GEMINI_MODEL` (the default is the verified Free Tier model `gemini-3.6-flash`).
+7. Optionally set `GEMINI_MODEL` (the default is the Free Tier model `gemini-3.5-flash-lite`).
 8. Restart the API server.
 9. Run the smoke test from `apps/api`: `npx tsx src/agent/port/gemini-smoke-test.ts`.
 
 ```dotenv
 GEMINI_API_KEY=YOUR_GEMINI_API_KEY
-GEMINI_MODEL=gemini-3.6-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 `YOUR_GEMINI_API_KEY` is a placeholder: replace it locally with your real key.
@@ -119,11 +119,13 @@ Permissions are written there in three tiers: allowed, ask first, never.
 
 - PA#2 status: No model provider or API key is configured. No model calls are made.
 - Agent run endpoint: `POST /api/v1/planning-runs` (authenticated) starts one private agent run and returns its draft. See `docs/contract/POST-planning-runs-contract.md`. It is synchronous and persists nothing: there is no Save, no sharing, and no retrieval route in this phase.
-- Provider / model: **Google Gemini Developer API, Free Tier**, with `@google/genai`. The default model is `gemini-3.6-flash` (stable Flash, verified Free Tier on 2026-12-11 at [models](https://ai.google.dev/gemini-api/docs/models) and [pricing](https://ai.google.dev/gemini-api/docs/pricing)), overridable with `GEMINI_MODEL`. The backend adapter is `apps/api/src/agent/port/gemini-model-provider.ts`; the key lives in `apps/api/.env`.
+- Provider / model: **Google Gemini Developer API, Free Tier**, with `@google/genai`. The default model is `gemini-3.5-flash-lite` (stable Flash-Lite, Free Tier verified on 2026-12-13 at [models](https://ai.google.dev/gemini-api/docs/models) and [pricing](https://ai.google.dev/gemini-api/docs/pricing)), overridable with `GEMINI_MODEL`. It is chosen for this agent because the loop calls the model many times and the hard rules (money, plan rules, argument checks) are backend code, so latency and quota matter more than model size; larger `gemini-3.6-flash` / `gemini-3.8-flash` also work, but measured ~24 s per call and intermittently answered 503/504. The backend adapter is `apps/api/src/agent/port/gemini-model-provider.ts`; the key lives in `apps/api/.env`.
 - Free Tier limits: input and output are free of charge, rate-limited. Grounding with Google Search and Maps is **not** available on the Free Tier, and the agent does not use it.
+- Free Tier quota (checked 2026-12-13 at [rate limits](https://ai.google.dev/gemini-api/docs/rate-limits), where Google notes that limits are not guaranteed and are shown per account in AI Studio): for `gemini-3.5-flash-lite`, **10 requests per minute, 250K input tokens per minute, 500 requests per day**, counted per project (not per key). The larger Flash models are limited to 5 RPM and 20 RPD.
 - **Privacy:** on the Free Tier, "Used to improve our products" is **Yes** in Google's pricing table, so submitted content may be used to improve Google's products. Send only places and interests, never a name or an email (the tools never return them).
-- Cost per plan: Free Tier, so $0 while the quota lasts; no token price is invented here.
+- Cost per plan, with the arithmetic: a plan run is at most **1 + 2 = 3 model requests** (one generation plus at most 2 repair rounds, `AGENT_LIMITS`), and each request is bounded by the 12-tool-call budget and the 90-second deadline. One request carries the system prompt, the tool declarations of the seven tools, the conversation so far and at most 12 tool results, all far below 250K tokens. Google's pricing table lists `gemini-3.5-flash-lite` on the Free Tier as **Free of charge** (its paid price is $0.30 per 1M input tokens and $2.50 per 1M output tokens), so `cost per plan = 3 requests × $0 = $0`. The quota, not money, is the limit: at 500 requests per day, `500 ÷ 3 = 166` full plans per day (a plan that needs no repair uses 1 request, so up to 500).
 - Spending cap: The Free Tier has no charge. Before any paid key is activated, set a spending cap at the provider and document the exact figure.
+- Run log (M4): every run appends one JSON line to `AGENT_RUN_LOG_PATH` (default `apps/api/logs/agent-runs.jsonl`). It holds the run id, the request id, the user and group ids, the model, the outcome, the limit reached, the tool names called with an ok flag, the repair rounds and the duration. It never holds the prompt, the model output, a tool result, a name, an email or a token.
 
 ## Data credits
 

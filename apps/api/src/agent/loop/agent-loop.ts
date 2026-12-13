@@ -4,6 +4,9 @@ import {
 } from '../../plans/domain/schedule.js';
 import type { ToolContext, ToolResult } from '../tools/tool.js';
 import type { ToolRegistry } from '../tools/registry.js';
+import type { RunLogEntry } from './run-log.js';
+import { buildRunLogEntry } from './run-log.js';
+import { SEVEN_TOOL_NAMES } from '../tools/registry.js';
 import type {
   ModelMessage,
   ModelProvider,
@@ -60,6 +63,19 @@ export interface AgentLoopOptions {
   readonly now: () => number;
   /** Mandatory: the loop cannot claim success without a real validator. */
   readonly validateDraft: DraftValidator;
+  /**
+   * Optional privacy-safe run log sink. It receives a finished entry, never a
+   * prompt, a model output or a tool result, so a log cannot leak user data.
+   * A sink that throws never fails the run.
+   */
+  readonly onRunLogged?: (entry: RunLogEntry) => void;
+  /** Identity written to the run log. Defaults keep a direct caller quiet. */
+  readonly runLogIdentity?: {
+    readonly runId: string;
+    readonly requestId: string;
+    readonly userId: string;
+    readonly groupId: string | null;
+  };
 }
 
 const SYSTEM_PROMPT = [
@@ -130,12 +146,23 @@ export class AgentLoop {
   private readonly registry: ToolRegistry;
   private readonly now: () => number;
   private readonly validateDraft: DraftValidator;
+  private readonly onRunLogged: ((entry: RunLogEntry) => void) | undefined;
+  private readonly runLogIdentity: NonNullable<
+    AgentLoopOptions['runLogIdentity']
+  >;
 
   constructor(options: AgentLoopOptions) {
     this.model = options.model;
     this.registry = options.registry;
     this.now = options.now;
     this.validateDraft = options.validateDraft;
+    this.onRunLogged = options.onRunLogged;
+    this.runLogIdentity = options.runLogIdentity ?? {
+      runId: '',
+      requestId: '',
+      userId: '',
+      groupId: null,
+    };
   }
 
   /**
@@ -175,7 +202,8 @@ export class AgentLoop {
     userRequest: string,
     context: ToolContext,
   ): Promise<AgentRunResult> {
-    const deadline = this.now() + AGENT_LIMITS.timeoutMs;
+    const startedAt = this.now();
+    const deadline = startedAt + AGENT_LIMITS.timeoutMs;
     const messages: ModelMessage[] = [{ role: 'user', content: userRequest }];
     const tools = toolDefinitions(this.registry);
     const toolCalls: { name: string; ok: boolean }[] = [];
@@ -184,6 +212,36 @@ export class AgentLoop {
     let draft: Record<string, unknown> | null = null;
     let repairRounds = 0;
 
+    const logged = (result: AgentRunResult): AgentRunResult => {
+      // One entry per run, on every exit path, built by the safe builder.
+      try {
+        this.onRunLogged?.(
+          buildRunLogEntry(
+            {
+              runId: this.runLogIdentity.runId,
+              requestId: this.runLogIdentity.requestId,
+              userId: this.runLogIdentity.userId,
+              groupId: this.runLogIdentity.groupId,
+              model: this.model.id,
+              status: result.status,
+              limitReached: result.limitReached,
+              toolCalls: result.toolCalls,
+              repairRounds: result.repairRounds,
+              durationMs: Math.max(0, this.now() - startedAt),
+            },
+            {
+              knownTools: SEVEN_TOOL_NAMES,
+              maxToolCalls: AGENT_LIMITS.toolCalls,
+            },
+          ),
+        );
+      } catch {
+        // The log is evidence, never a reason for a run to fail.
+      }
+
+      return result;
+    };
+
     const finish = (limitReached: AgentLimit): AgentRunResult => {
       if (limitReached !== null) {
         warnings.push(
@@ -191,7 +249,7 @@ export class AgentLoop {
         );
       }
 
-      return {
+      return logged({
         status:
           limitReached === null
             ? 'completed'
@@ -203,7 +261,7 @@ export class AgentLoop {
         limitReached,
         toolCalls,
         repairRounds,
-      };
+      });
     };
 
     for (;;) {
@@ -229,14 +287,14 @@ export class AgentLoop {
       if (response.kind === 'error') {
         warnings.push(`The model provider failed: ${response.message}`);
 
-        return {
+        return logged({
           status: draft === null ? 'failed' : 'incomplete',
           draft,
           warnings,
           limitReached: null,
           toolCalls,
           repairRounds,
-        };
+        });
       }
 
       if (response.kind === 'tool-calls') {
@@ -248,14 +306,14 @@ export class AgentLoop {
             'The model sent duplicate tool-call ids; the batch was rejected.',
           );
 
-          return {
+          return logged({
             status: draft === null ? 'failed' : 'incomplete',
             draft,
             warnings,
             limitReached: null,
             toolCalls,
             repairRounds,
-          };
+          });
         }
 
         messages.push({
