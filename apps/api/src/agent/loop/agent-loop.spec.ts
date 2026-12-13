@@ -799,12 +799,6 @@ describe('AgentLoop', () => {
     );
 
     const model = fakeModel([{ kind: 'final', content: validDraft }]);
-    const agent = new AgentLoop({
-      model: model.provider,
-      registry: r,
-      now: () => 0,
-      validateDraft: { validate: async () => [] },
-    });
 
     const requests: ModelRequest[] = [];
     const recording: ModelProvider = {
@@ -953,5 +947,115 @@ describe('AgentLoop', () => {
     expect(serialized).not.toContain('anna@example.com');
     expect(serialized).not.toContain('secret museum');
     expect(serialized).not.toContain('p001');
+  });
+
+  it('AL-31: onToolCall sees each dispatched call, in order, with the arguments the model sent', async () => {
+    const seen: {
+      seq: number;
+      name: string;
+      args: unknown;
+      ok: boolean;
+      code: string | null;
+    }[] = [];
+    const model = fakeModel([
+      toolCall('get_weather', { date: '2026-12-14' }),
+      toolCall('get_profile', { member: 'me' }),
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onToolCall: (call) =>
+        seen.push({
+          seq: call.seq,
+          name: call.name,
+          args: call.arguments,
+          ok: call.ok,
+          code: call.code,
+        }),
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(seen).toEqual([
+      {
+        seq: 1,
+        name: 'get_weather',
+        args: { date: '2026-12-14' },
+        ok: true,
+        code: null,
+      },
+      {
+        seq: 2,
+        name: 'get_profile',
+        args: { member: 'me' },
+        ok: true,
+        code: null,
+      },
+    ]);
+  });
+
+  it('AL-32: onToolCall records a failed call as failed, never as ok', async () => {
+    const seen: { name: string; ok: boolean; code: string | null }[] = [];
+    const model = fakeModel([
+      toolCall('not_a_tool', { x: 1 }),
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onToolCall: (call) =>
+        seen.push({ name: call.name, ok: call.ok, code: call.code }),
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(seen).toEqual([
+      { name: 'not_a_tool', ok: false, code: 'INVALID_ARGUMENTS' },
+    ]);
+  });
+
+  it('AL-33: onToolCall is never called for a tool the model did not call', async () => {
+    const seen: string[] = [];
+    const model = fakeModel([{ kind: 'final', content: validDraft }]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onToolCall: (call) => seen.push(call.name),
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(seen).toEqual([]);
+  });
+
+  it('AL-34: a throwing onToolCall never fails the run', async () => {
+    const model = fakeModel([
+      toolCall('get_weather'),
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onToolCall: () => {
+        throw new Error('disk full');
+      },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.status).toBe('completed');
   });
 });

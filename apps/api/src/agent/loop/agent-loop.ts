@@ -56,6 +56,25 @@ export interface DraftValidator {
   validate(draft: unknown, context: ToolContext): Promise<string[]>;
 }
 
+/**
+ * One dispatched tool call, as it happened.
+ *
+ * `arguments` is exactly what the model sent, before the registry parsed it:
+ * a log built from this callback therefore records the call the model really
+ * made, never a reconstruction from the final plan. `ok`/`code` are the
+ * registry's own outcome, so a failed call can never be logged as a success.
+ */
+export interface ObservedToolCall {
+  /** 1-based position in this run, counting every dispatch. */
+  readonly seq: number;
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: unknown;
+  readonly ok: boolean;
+  /** The tool result's error code when `ok` is false, else null. */
+  readonly code: string | null;
+}
+
 export interface AgentLoopOptions {
   readonly model: ModelProvider;
   readonly registry: ToolRegistry;
@@ -69,6 +88,15 @@ export interface AgentLoopOptions {
    * A sink that throws never fails the run.
    */
   readonly onRunLogged?: (entry: RunLogEntry) => void;
+  /**
+   * Optional observer of every dispatched tool call, in order.
+   *
+   * It is called at the point the call happens, with the model's raw
+   * arguments and the registry's outcome, so a caller can record the real
+   * execution sequence instead of inferring it afterwards. A throwing
+   * observer never fails the run: the log is evidence, never a reason.
+   */
+  readonly onToolCall?: (call: ObservedToolCall) => void;
   /** Identity written to the run log. Defaults keep a direct caller quiet. */
   readonly runLogIdentity?: {
     readonly runId: string;
@@ -149,6 +177,7 @@ export class AgentLoop {
   private readonly now: () => number;
   private readonly validateDraft: DraftValidator;
   private readonly onRunLogged: ((entry: RunLogEntry) => void) | undefined;
+  private readonly onToolCall: ((call: ObservedToolCall) => void) | undefined;
   private readonly runLogIdentity: NonNullable<
     AgentLoopOptions['runLogIdentity']
   >;
@@ -159,6 +188,7 @@ export class AgentLoop {
     this.now = options.now;
     this.validateDraft = options.validateDraft;
     this.onRunLogged = options.onRunLogged;
+    this.onToolCall = options.onToolCall;
     this.runLogIdentity = options.runLogIdentity ?? {
       runId: '',
       requestId: '',
@@ -353,6 +383,22 @@ export class AgentLoop {
           const result: ToolResult<unknown> = dispatched;
 
           toolCalls.push({ name: call.name, ok: result.ok });
+
+          // Observed where the call happens: a caller can log the real
+          // sequence, never a reconstruction from the final plan.
+          try {
+            this.onToolCall?.({
+              seq: toolCalls.length,
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              ok: result.ok,
+              code: result.ok ? null : result.code,
+            });
+          } catch {
+            // The log is evidence, never a reason for a run to fail.
+          }
+
           messages.push({
             role: 'tool',
             content: JSON.stringify(result),

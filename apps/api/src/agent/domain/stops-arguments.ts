@@ -52,9 +52,9 @@ export function parseStopsArguments(raw: unknown): ParsedStopsArguments {
 
   const stops = (raw as Record<string, unknown>).stops;
 
-  // The model-facing schema declares `stops` as a string, so a model sends
-  // JSON text. A direct caller may pass the array itself. Both are the same
-  // value once parsed, and both go through the one schema check below.
+  // The contract declares `stops` as a list, so a model sends an array. A
+  // direct caller may send the same value as JSON text; both are accepted and
+  // both go through the one schema check below.
   if (typeof stops === 'string') {
     let parsed: unknown;
 

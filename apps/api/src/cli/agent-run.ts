@@ -1,0 +1,61 @@
+import 'dotenv/config';
+
+import {
+  createGeminiClient,
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_MODEL_ENV,
+  GeminiModelProvider,
+  geminiConfigFromEnv,
+} from '../agent/port/gemini-model-provider.js';
+import { runCli } from './agent-run.cli.js';
+import { retryingModel } from './retrying-model.js';
+
+/**
+ * The `agent:run` entry point.
+ *
+ * ```
+ * npm run agent:run --workspace=api -- --data ../../data \
+ *   --requests ../../travel-eval/dev-set/requests.jsonl --out ../../m7-run
+ * ```
+ *
+ * The key is read from the environment and never printed. A missing key stops
+ * the run with a message that names the variable, not a value.
+ */
+async function main(): Promise<void> {
+  let config: { apiKey: string; model: string };
+
+  try {
+    config = geminiConfigFromEnv();
+  } catch (error) {
+    process.stderr.write(
+      `${error instanceof Error ? error.message : 'The model configuration is missing.'}\n`,
+    );
+    process.exitCode = 2;
+
+    return;
+  }
+
+  const model = retryingModel({
+    inner: new GeminiModelProvider({
+      client: createGeminiClient(config.apiKey),
+      model: config.model,
+      apiKey: config.apiKey,
+    }),
+    onRetry: (attempt, delayMs) =>
+      process.stdout.write(
+        `rate limited by the model provider, retry ${attempt} in ${delayMs} ms\n`,
+      ),
+  });
+
+  process.stdout.write(
+    `model: ${model.id} (${GEMINI_MODEL_ENV} overrides ${DEFAULT_GEMINI_MODEL})\n`,
+  );
+
+  process.exitCode = await runCli({
+    argv: process.argv.slice(2),
+    model,
+    log: (line) => process.stdout.write(`${line}\n`),
+  });
+}
+
+await main();

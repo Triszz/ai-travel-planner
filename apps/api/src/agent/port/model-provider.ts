@@ -19,7 +19,7 @@
  * not accept them.
  */
 export interface ModelArgumentSchema {
-  readonly kind?: 'string' | 'integer' | 'enum';
+  readonly kind?: 'string' | 'integer' | 'enum' | 'array';
   readonly required?: boolean;
   readonly min?: number;
   readonly max?: number;

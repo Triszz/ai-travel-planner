@@ -31,6 +31,21 @@ export type ArgumentRule =
       readonly kind: 'enum';
       readonly required: boolean;
       readonly values: readonly string[];
+    }
+  /**
+   * A structured list the model sends as JSON, never as a scalar.
+   *
+   * It is declared to the model as an array (`stops` in `compute_cost` and
+   * `validate_plan`), because that is what the contract says the argument is:
+   * `travel-eval/README.md` documents `stops` as "a list in the same format as
+   * a plan" and `eval.mjs` scores a call with a JSON *string* as a wrong call.
+   * The model's own arguments are then validated by the tool's parser, which
+   * is the only place that knows their inner shape.
+   */
+  | {
+      readonly kind: 'array';
+      readonly required: boolean;
+      readonly items: 'any';
     };
 
 export type ParsedArguments =
@@ -59,6 +74,14 @@ function validateValue(
   if (rule.kind === 'string') {
     if (typeof value !== 'string' || value.trim() === '') {
       return `"${name}" must be a non-empty string`;
+    }
+
+    return null;
+  }
+
+  if (rule.kind === 'array') {
+    if (!Array.isArray(value)) {
+      return `"${name}" must be a list`;
     }
 
     return null;

@@ -169,14 +169,19 @@ function toGeminiSchema(
 
   for (const [key, rule] of Object.entries(schema)) {
     const type =
-      rule.kind === 'integer'
-        ? 'INTEGER'
-        : rule.kind === 'enum'
-          ? 'STRING'
-          : 'STRING';
+      rule.kind === 'array'
+        ? 'ARRAY'
+        : rule.kind === 'integer'
+          ? 'INTEGER'
+          : rule.kind === 'enum'
+            ? 'STRING'
+            : 'STRING';
 
     properties[key] = {
       type,
+      // A structured list is declared as an array of anything: its inner shape
+      // is the tool parser's business, not the model schema's.
+      ...(rule.kind === 'array' ? { items: { type: 'OBJECT' } } : {}),
       ...(rule.values ? { enum: [...rule.values] } : {}),
       ...(rule.min !== undefined ? { minimum: rule.min } : {}),
       ...(rule.max !== undefined ? { maximum: rule.max } : {}),

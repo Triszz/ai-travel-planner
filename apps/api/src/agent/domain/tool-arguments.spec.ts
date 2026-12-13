@@ -138,4 +138,26 @@ describe('parseToolArguments', () => {
       value: { member: 'me' },
     });
   });
+
+  it('ARG-15: an array argument accepts a list and rejects a scalar', () => {
+    const listSpec: ArgumentSpec = {
+      stops: { kind: 'array', required: true, items: 'any' },
+    };
+
+    expect(parseToolArguments({ stops: [] }, listSpec)).toEqual({
+      ok: true,
+      value: { stops: [] },
+    });
+    expect(
+      parseToolArguments({ stops: [{ place: 'p001' }] }, listSpec),
+    ).toEqual({ ok: true, value: { stops: [{ place: 'p001' }] } });
+    expect(parseToolArguments({ stops: 'nope' }, listSpec)).toMatchObject({
+      ok: false,
+      code: 'INVALID_ARGUMENTS',
+    });
+    expect(parseToolArguments({}, listSpec)).toMatchObject({
+      ok: false,
+      code: 'INVALID_ARGUMENTS',
+    });
+  });
 });
