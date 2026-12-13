@@ -1,5 +1,8 @@
 import type { PlanStop } from '../domain/plan-stop.js';
-import { parseStopsArguments } from '../domain/stops-arguments.js';
+import {
+  parseStopsArguments,
+  STOPS_SHAPE_HINT,
+} from '../domain/stops-arguments.js';
 import { IncompleteRequestContextError } from '../domain/request-context.js';
 import {
   defineTool,
@@ -44,8 +47,7 @@ export interface PlanValidatorPort {
 export function validatePlanTool(validator: PlanValidatorPort) {
   return defineTool({
     name: 'validate_plan',
-    description:
-      'Checks a plan against opening hours, travel time, rain, budget and caps, and returns the violations with their rule names. Always call it on a plan you believe is final.',
+    description: `Checks a plan against opening hours, travel time, rain, budget and caps, and returns the violations with their rule names. Always call it on a plan you believe is final. ${STOPS_SHAPE_HINT}`,
     arguments: ARGUMENTS,
     parse(raw: unknown) {
       return parseStopsArguments(raw);

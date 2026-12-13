@@ -12,7 +12,10 @@ import {
   type AliasMember,
   type ParticipantAliases,
 } from '../domain/member-aliases.js';
-import { parseStopsArguments } from '../domain/stops-arguments.js';
+import {
+  parseStopsArguments,
+  STOPS_SHAPE_HINT,
+} from '../domain/stops-arguments.js';
 import type { PlanStop } from '../domain/plan-stop.js';
 import { defineTool, fail, ok, type ToolResult } from './tool.js';
 
@@ -57,8 +60,7 @@ export interface CostSources {
 export function computeCostTool(sources: CostSources) {
   return defineTool({
     name: 'compute_cost',
-    description:
-      'The authoritative cost of a plan: the group total, each member amount and cap check, and the group budget check. Prices come from the database. Always use it instead of doing arithmetic yourself.',
+    description: `The authoritative cost of a plan: the total, each participant's amount and cap check, and the group budget check when the request has a group. Prices come from the database. Always use it instead of doing arithmetic yourself. ${STOPS_SHAPE_HINT}`,
     arguments: ARGUMENTS,
     parse(raw: unknown) {
       return parseStopsArguments(raw);
@@ -68,24 +70,36 @@ export function computeCostTool(sources: CostSources) {
       context,
     ): Promise<ToolResult<CostData>> {
       try {
-        if (context.groupId === null) {
-          return fail(
-            'NOT_AUTHORIZED',
-            'Cost can only be computed for a group request.',
-          );
-        }
-
-        const members = (await sources.findMembers(context.groupId)).filter(
-          (member) => member.status === 'active',
-        );
+        // A group request costs the whole group; an individual request has
+        // exactly one participant, the caller. Either way the authoritative
+        // arithmetic runs here, so the model never has to skip the one tool
+        // that owns the money.
+        const members =
+          context.groupId === null
+            ? [
+                {
+                  groupId: '',
+                  userId: context.userId,
+                  status: 'active',
+                  spendingCapVnd: null,
+                },
+              ]
+            : (await sources.findMembers(context.groupId)).filter(
+                (member) => member.status === 'active',
+              );
 
         if (members.length === 0) {
           return fail('NOT_AUTHORIZED', 'The group has no active member.');
         }
 
-        const group = await sources.findGroup(context.groupId);
+        // An individual request has no group, so it has no group budget to
+        // check against: `null` is that absence, never an invented limit.
+        const group =
+          context.groupId === null
+            ? null
+            : await sources.findGroup(context.groupId);
 
-        if (!group) {
+        if (context.groupId !== null && !group) {
           return fail(
             'NOT_AUTHORIZED',
             'The group of this request does not exist.',
@@ -197,7 +211,7 @@ export function computeCostTool(sources: CostSources) {
             spendingCapVnd: member.spendingCapVnd,
           })),
           pricedItems,
-          groupBudgetVnd: group.budgetVnd,
+          groupBudgetVnd: group?.budgetVnd ?? null,
         });
 
         const effective = effectiveCapVnd(
@@ -213,7 +227,7 @@ export function computeCostTool(sources: CostSources) {
         return ok({
           ...budget,
           effectiveCapVnd: effective,
-          groupBudgetVnd: group.budgetVnd,
+          groupBudgetVnd: group?.budgetVnd ?? null,
           perMember: budget.memberSpending.map((entry) => {
             const own = members.find(
               (member) => member.userId === entry.memberId,
