@@ -1,0 +1,345 @@
+import { randomUUID } from 'node:crypto';
+
+import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
+import {
+  calculateBudget,
+  BudgetCalculationError,
+} from './domain/budget-calculator.js';
+import type { BudgetResult } from './domain/budget-calculator.js';
+import type { BudgetDataProvider } from './domain/budget-data-provider.js';
+import type { Plan } from './domain/plan.js';
+import type { PlanRevision } from './domain/plan-revision.js';
+import type { JsonValue } from './domain/json-value.js';
+import type { Schedule } from './domain/schedule.js';
+import { isPlanId } from './plan-id.js';
+import type { CreatePlanInput, UpdatePlanInput } from './plan-draft.request.js';
+import type { GroupMemberRepository } from './repositories/group-member.repository.js';
+import type { GroupRepository } from './repositories/group.repository.js';
+import type { PlanRepository } from './repositories/plan.repository.js';
+import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
+import type { PublicationRepository } from './repositories/publication.repository.js';
+
+/**
+ * The private draft between the agent run and Save.
+ *
+ * A draft is an ordinary plan revision with `status: 'draft'`. The owner is the
+ * only caller who can read or edit it; a group member, or anyone else, gets the
+ * same `404 plan-not-found` as for a plan that does not exist, so nothing about
+ * another user's draft leaks (see `docs/DECISIONS.md`, M5-A .. M5-C).
+ */
+
+export interface PlanDraftView {
+  readonly planId: string;
+  readonly groupId: string | null;
+  readonly status: Plan['status'];
+  readonly revision: number;
+  readonly etag: string;
+  readonly schedule: Schedule;
+  readonly cost: CostPreview;
+}
+
+export type CostPreview =
+  | ({ readonly status: 'computed' } & BudgetResult)
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+export interface GroupPublicationView {
+  readonly publicationId: string;
+  readonly planId: string;
+  readonly groupId: string;
+  readonly planRevision: number;
+  readonly publishedAt: string;
+  readonly schedule: Schedule | null;
+}
+
+export interface PlanDraftDependencies {
+  readonly plans: PlanRepository;
+  readonly revisions: PlanRevisionRepository;
+  readonly publications: PublicationRepository;
+  readonly groups: GroupRepository;
+  readonly groupMembers: GroupMemberRepository;
+  readonly budgetData: BudgetDataProvider;
+}
+
+function planNotFound(): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 404,
+    type: 'plan-not-found',
+    code: 'PLAN_NOT_FOUND',
+    title: 'Not Found',
+    detail: 'The requested plan was not found.',
+  });
+}
+
+function invalidPlanId(): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 400,
+    type: 'invalid-plan-id',
+    code: 'INVALID_PLAN_ID',
+    title: 'Bad Request',
+    detail: 'The planId must be a valid UUID.',
+  });
+}
+
+function groupNotFound(): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 404,
+    type: 'group-not-found',
+    code: 'GROUP_NOT_FOUND',
+    title: 'Not Found',
+    detail: 'The group does not exist or you are not an active member of it.',
+  });
+}
+
+/**
+ * The strong ETag of a revision.
+ *
+ * The revision id is a UUID and never reused, so the value changes on every
+ * edit and identifies exactly one revision of exactly one plan.
+ */
+function etagOf(revision: PlanRevision): string {
+  return `"revision-${revision.id}"`;
+}
+
+export class PlanDraftService {
+  constructor(private readonly dependencies: PlanDraftDependencies) {}
+
+  async create(userId: string, input: CreatePlanInput): Promise<PlanDraftView> {
+    // A requested group must exist and the caller must be an active member,
+    // otherwise another user's group data could be reached through a draft.
+    if (input.groupId !== null) {
+      await this.requireActiveMember(userId, input.groupId);
+    }
+
+    const planId = randomUUID();
+    const revision: PlanRevision = {
+      id: randomUUID(),
+      planId,
+      revisionNumber: 1,
+      content: input.schedule as unknown as JsonValue,
+      etag: '',
+      createdAt: new Date(),
+    };
+
+    revision.etag = etagOf(revision);
+
+    const plan: Plan = {
+      id: planId,
+      ownerId: userId,
+      groupId: input.groupId,
+      currentRevisionId: revision.id,
+      currentRevisionNumber: revision.revisionNumber,
+      status: 'draft',
+    };
+
+    await this.dependencies.revisions.create(revision);
+    await this.dependencies.plans.create(plan);
+
+    return this.toView(plan, revision);
+  }
+
+  async get(userId: string, planId: string): Promise<PlanDraftView> {
+    const { plan, revision } = await this.requireOwnedPlan(userId, planId);
+
+    return this.toView(plan, revision);
+  }
+
+  /**
+   * Replaces the schedule with a new revision.
+   *
+   * This is both confirmations: pin/remove sends the surviving stops, and the
+   * review step sends whatever the user edited. Save then validates the exact
+   * revision identified by its `If-Match`.
+   */
+  async update(
+    userId: string,
+    planId: string,
+    ifMatch: string,
+    input: UpdatePlanInput,
+  ): Promise<PlanDraftView> {
+    const { plan, revision } = await this.requireOwnedPlan(userId, planId);
+
+    if (revision.etag !== ifMatch) {
+      throw new ProblemDetailsException({
+        status: 412,
+        type: 'plan-revision-conflict',
+        code: 'PLAN_REVISION_CONFLICT',
+        title: 'Precondition Failed',
+        detail: 'The plan has changed since the supplied revision.',
+        headers: { ETag: revision.etag },
+      });
+    }
+
+    if (plan.status !== 'draft') {
+      throw new ProblemDetailsException({
+        status: 409,
+        type: 'plan-state-conflict',
+        code: 'PLAN_STATE_CONFLICT',
+        title: 'Conflict',
+        detail: 'The plan is not in a state that allows editing.',
+        extensions: {
+          state: plan.status === 'archived' ? 'PLAN_ARCHIVED' : 'PLAN_DELETED',
+        },
+      });
+    }
+
+    const nextRevision: PlanRevision = {
+      id: randomUUID(),
+      planId,
+      revisionNumber: revision.revisionNumber + 1,
+      content: input.schedule as unknown as JsonValue,
+      etag: '',
+      createdAt: new Date(),
+    };
+
+    nextRevision.etag = etagOf(nextRevision);
+
+    await this.dependencies.revisions.create(nextRevision);
+
+    const updatedPlan: Plan = {
+      ...plan,
+      currentRevisionId: nextRevision.id,
+      currentRevisionNumber: nextRevision.revisionNumber,
+    };
+
+    await this.dependencies.plans.update(updatedPlan);
+
+    return this.toView(updatedPlan, nextRevision);
+  }
+
+  /** The group's published schedules, for its current active members only. */
+  async listGroupPublications(
+    userId: string,
+    groupId: string,
+  ): Promise<{ items: GroupPublicationView[]; total: number }> {
+    await this.requireActiveMember(userId, groupId);
+
+    const publications =
+      await this.dependencies.publications.findByGroupId(groupId);
+
+    const items = publications.map((publication) => ({
+      publicationId: publication.id,
+      planId: publication.planId,
+      groupId: publication.groupId,
+      planRevision:
+        typeof publication.responseBody === 'object' &&
+        publication.responseBody !== null &&
+        'planRevision' in publication.responseBody &&
+        typeof publication.responseBody.planRevision === 'number'
+          ? publication.responseBody.planRevision
+          : 0,
+      publishedAt: publication.publishedAt.toISOString(),
+      schedule: toScheduleOrNull(publication.snapshot),
+    }));
+
+    return { items, total: items.length };
+  }
+
+  private async requireActiveMember(
+    userId: string,
+    groupId: string,
+  ): Promise<void> {
+    const group = await this.dependencies.groups.findById(groupId);
+    const member = await this.dependencies.groupMembers.findByGroupAndUser(
+      groupId,
+      userId,
+    );
+
+    if (!group || !member || member.status !== 'active') {
+      throw groupNotFound();
+    }
+  }
+
+  /**
+   * The plan and its current revision, or the uniform 404.
+   *
+   * Ownership is checked before anything about the plan is revealed, so a
+   * non-owner learns nothing, not even whether the plan exists.
+   */
+  private async requireOwnedPlan(
+    userId: string,
+    planId: string,
+  ): Promise<{ plan: Plan; revision: PlanRevision }> {
+    if (!isPlanId(planId)) {
+      throw invalidPlanId();
+    }
+
+    const plan = await this.dependencies.plans.findById(planId);
+
+    if (!plan || plan.ownerId !== userId) {
+      throw planNotFound();
+    }
+
+    const revision = await this.dependencies.revisions.findById(
+      plan.currentRevisionId,
+    );
+
+    if (!revision) {
+      throw planNotFound();
+    }
+
+    return { plan, revision };
+  }
+
+  private async toView(
+    plan: Plan,
+    revision: PlanRevision,
+  ): Promise<PlanDraftView> {
+    return {
+      planId: plan.id,
+      groupId: plan.groupId,
+      status: plan.status,
+      revision: revision.revisionNumber,
+      etag: revision.etag,
+      schedule: revision.content as unknown as Schedule,
+      cost: await this.previewCost(revision),
+    };
+  }
+
+  /**
+   * The cost of the draft, computed by plain code.
+   *
+   * A preview never blocks the read: when the data it needs is missing (an
+   * unknown item price, no active member) it says so, and Save still makes the
+   * authoritative decision with the same calculator.
+   */
+  private async previewCost(revision: PlanRevision): Promise<CostPreview> {
+    try {
+      const budgetInput = await this.dependencies.budgetData.loadBudgetInput(
+        revision.content as unknown as Schedule,
+        {
+          planId: revision.planId,
+          revisionId: revision.id,
+          revisionNumber: revision.revisionNumber,
+        },
+      );
+
+      const result = calculateBudget({
+        schedule: revision.content as unknown as Schedule,
+        ...budgetInput,
+      });
+
+      return { status: 'computed', ...result };
+    } catch (error) {
+      if (error instanceof BudgetCalculationError) {
+        return { status: 'unavailable', reason: error.code };
+      }
+
+      // A draft with no group has no group budget to compare against yet.
+      return { status: 'unavailable', reason: 'budget-data-unavailable' };
+    }
+  }
+}
+
+/** The published snapshot as a schedule, or `null` when it is not one. */
+function toScheduleOrNull(snapshot: unknown): Schedule | null {
+  if (
+    typeof snapshot === 'object' &&
+    snapshot !== null &&
+    'days' in snapshot &&
+    Array.isArray(snapshot.days)
+  ) {
+    return snapshot as unknown as Schedule;
+  }
+
+  return null;
+}

@@ -96,3 +96,17 @@ Source: `M3-R4_INDEPENDENT_VERIFICATION_REPORT` and the primary sources it cites
   - Consequence: the tool contract's `rain: number[]` was wrong and is corrected to `Array<number | null>`. A `null` hour is never read as 0% rain and never fabricates `RAIN`. A window with no decidable coverage is a data problem, not a silent pass.
   - Implemented as a request-level gate: `missingRainCoverage` (`agent/domain/weather.ts`) reports the first hour of the request's own `hours` window, on a requested date inside the forecast, that the file cannot decide; the composition raises `IncompleteRequestContextError` and `validate_plan` answers `NO_DATA`. Coverage is a property of the request, not of the places a draft chose, exactly as in the evaluator. Hours outside the requested window need no value.
 - **A member-scoped violation keeps its `memberId`.** `validate_plan` copies `memberId` from the rule layer whenever it is present and omits it otherwise, so the model can always tell which participant a violation is about.
+
+## 2026-12-13 (M5 two-confirmations decisions)
+
+Source: the PA#3 rubric (criterion 3), the milestones document (`Milestone 5 - Two confirmations`) and the existing Save contract (`docs/contract/POST-plans-planId-save-contract.md`).
+
+- **M5-A. The draft is a persisted plan revision, not an in-memory run.**
+  - `POST /api/v1/plans` creates a draft plan (owner = caller, optional group, initial revision 1) from the agent's draft or from a client-supplied schedule.
+  - `GET /api/v1/plans/{planId}` returns the draft with its strong `ETag`; `PATCH /api/v1/plans/{planId}` replaces the schedule and creates a new revision with a new `ETag`.
+  - Why: both confirmations (pin/remove, then review/edit) need a draft that can be read and changed between the agent run and Save, and Save already validates the exact revision identified by `If-Match`. An in-memory draft would need a second, parallel storage model.
+  - Consequence: the existing Save contract is unchanged; M5 adds the missing plan lifecycle around it.
+- **M5-B. Draft privacy is enforced by ownership, not by obscurity.** Only the plan owner can read or edit a draft before Save; every other caller, group member or not, receives the uniform `404 plan-not-found`. The group-visible schedule exists only after Save (publication).
+- **M5-C. A group member may read published schedules.** `GET /api/v1/groups/{groupId}/publications` lists the publications of a group to its current active members only; a non-member gets `404 plan-not-found`.
+- **M5-D. No new contract document for the draft lifecycle.** The team decided (2026-12-13) to implement against the existing Save contract and the test matrix; the endpoint shapes are fixed by the tests in `apps/api/test/plans/draft-lifecycle.e2e-spec.ts`. This note is the shared record for the other member.
+- **M5-E. The web client gets a minimal sign-in page.** The agent screens need the bearer token; it is kept in an http-only cookie set by a Next.js server action, never in `NEXT_PUBLIC_*` and never in the browser bundle.

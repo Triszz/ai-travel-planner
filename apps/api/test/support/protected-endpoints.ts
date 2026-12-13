@@ -20,6 +20,22 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     method: 'post',
     path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000/save',
   },
+  { name: 'POST /plans', method: 'post', path: '/api/v1/plans' },
+  {
+    name: 'GET /plans/:planId',
+    method: 'get',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000',
+  },
+  {
+    name: 'PATCH /plans/:planId',
+    method: 'patch',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000',
+  },
+  {
+    name: 'GET /groups/:groupId/publications',
+    method: 'get',
+    path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/publications',
+  },
   { name: 'POST /groups', method: 'post', path: '/api/v1/groups' },
   {
     name: 'GET /groups/:groupId',
