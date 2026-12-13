@@ -1,0 +1,816 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { ToolRegistry } from '../tools/registry.js';
+import { getWeatherTool } from '../tools/get-weather.tool.js';
+import { buildWeather } from '../domain/weather.js';
+import type {
+  ModelProvider,
+  ModelRequest,
+  ModelResponse,
+} from '../port/model-provider.js';
+import { AgentLoop, AGENT_LIMITS } from './agent-loop.js';
+
+const context = { userId: 'u1', groupId: null };
+
+/** A model that replays a script and records every request it receives. */
+function fakeModel(script: ModelResponse[]) {
+  const requests: ModelRequest[] = [];
+  let index = 0;
+
+  const provider: ModelProvider = {
+    id: 'fake-model',
+    complete: async (request) => {
+      requests.push(request);
+
+      const next = script[index] ?? {
+        kind: 'final',
+        content: '{"draft":null}',
+      };
+
+      index += 1;
+
+      return next;
+    },
+  };
+
+  return { provider, requests, calls: () => index };
+}
+
+/** A clock the test advances explicitly: no real sleeping. */
+function fakeClock(start = 0) {
+  let now = start;
+  const listeners: (() => void)[] = [];
+
+  return {
+    now: () => now,
+    advance: (ms: number) => {
+      now += ms;
+      listeners.forEach((listener) => listener());
+    },
+    onAdvance: (listener: () => void) => listeners.push(listener),
+  };
+}
+
+function registry() {
+  const r = new ToolRegistry();
+  const executed: string[] = [];
+
+  for (const name of [
+    'get_profile',
+    'search_places',
+    'get_menu',
+    'get_travel_time',
+    'get_weather',
+    'compute_cost',
+    'validate_plan',
+  ]) {
+    r.register({
+      name,
+      description: 'test tool',
+      arguments: {},
+      parse: () => ({ ok: true as const, value: {} }),
+      execute: async () => {
+        executed.push(name);
+
+        return { ok: true as const, data: { tool: name } };
+      },
+      run: async () => ({ ok: true as const, data: {} }),
+    });
+  }
+
+  return { registry: r, executed };
+}
+
+function toolCall(
+  name = 'get_weather',
+  args: unknown = { date: '2026-12-14' },
+) {
+  return {
+    kind: 'tool-calls' as const,
+    calls: [{ id: 'c1', name, arguments: args }],
+  };
+}
+
+function loop(
+  script: ModelResponse[],
+  extra: { clock?: ReturnType<typeof fakeClock> } = {},
+) {
+  const model = fakeModel(script);
+  const tools = registry();
+  const clock = extra.clock ?? fakeClock();
+
+  return {
+    ...model,
+    ...tools,
+    clock,
+    agent: new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: clock.now,
+      validateDraft: { validate: async () => [] },
+    }),
+  };
+}
+
+const validDraft = JSON.stringify({
+  days: [
+    {
+      date: '2026-12-14',
+      stops: [
+        {
+          placeId: 'p001',
+          startAt: '2026-12-14T09:00:00+07:00',
+          endAt: '2026-12-14T10:00:00+07:00',
+          selectedItems: [
+            { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+describe('AgentLoop', () => {
+  it('AL-01: a tool call is dispatched and its result returned to the model', async () => {
+    const { agent, executed, requests } = loop([
+      toolCall('get_weather'),
+      { kind: 'final', content: validDraft },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).toEqual(['get_weather']);
+    expect(
+      requests[1]?.messages.some((message) => message.role === 'tool'),
+    ).toBe(true);
+    expect(result.status).toBe('completed');
+  });
+
+  it('AL-02: an unknown tool name is rejected, not executed', async () => {
+    const { agent, executed } = loop([
+      toolCall('delete_everything'),
+      { kind: 'final', content: validDraft },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).toEqual([]);
+    expect(result.toolCalls).toHaveLength(1);
+  });
+
+  it('AL-03: model-supplied identity cannot override the session', async () => {
+    // A tool whose parse rejects unknown keys, as the real get_profile does.
+    let seen: unknown = null;
+    const r = new ToolRegistry();
+
+    for (const name of [
+      'get_profile',
+      'search_places',
+      'get_menu',
+      'get_travel_time',
+      'get_weather',
+      'compute_cost',
+      'validate_plan',
+    ]) {
+      r.register({
+        name,
+        description: 'test tool',
+        arguments: {},
+        parse: (raw: unknown) => {
+          if (typeof raw === 'object' && raw !== null) {
+            for (const key of Object.keys(raw)) {
+              if (key !== 'date') {
+                return {
+                  ok: false as const,
+                  code: 'INVALID_ARGUMENTS' as const,
+                  message: `Unknown argument "${key}"`,
+                };
+              }
+            }
+          }
+
+          return { ok: true as const, value: {} };
+        },
+        execute: async (_parsed, ctx) => {
+          seen = ctx;
+
+          return { ok: true as const, data: {} };
+        },
+        run: async () => ({ ok: true as const, data: {} }),
+      });
+    }
+
+    const model = fakeModel([
+      toolCall('get_profile', { userId: 'u2', groupId: 'g2' }),
+      { kind: 'final', content: validDraft },
+    ]);
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: r,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    // The identity arguments are rejected, so the tool never runs with them.
+    expect(seen).toBeNull();
+    expect(result.toolCalls[0]?.ok).toBe(false);
+  });
+
+  it('AL-04: an invalid final draft never reaches validate_plan', async () => {
+    const { agent, executed } = loop([
+      { kind: 'final', content: '{"nope":true}' },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).not.toContain('validate_plan');
+    expect(result.status).toBe('failed');
+  });
+
+  it('AL-05: at most two repair rounds are sent', async () => {
+    const { agent, calls } = loop([
+      { kind: 'final', content: '{"nope":true}' },
+      { kind: 'final', content: '{"nope":true}' },
+      { kind: 'final', content: '{"nope":true}' },
+      { kind: 'final', content: '{"nope":true}' },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    // 1 initial + 2 repairs = 3 model requests; a 4th is never sent.
+    expect(calls()).toBe(3);
+    expect(result.limitReached).toBe('REPAIR_ROUNDS');
+  });
+
+  it('AL-06: exactly 12 tool calls execute and the 13th is never dispatched', async () => {
+    const many = Array.from({ length: 15 }, () => toolCall('get_weather'));
+    const { agent, executed } = loop([
+      ...many,
+      { kind: 'final', content: validDraft },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).toHaveLength(12);
+    expect(result.toolCalls).toHaveLength(12);
+    expect(result.limitReached).toBe('TOOL_CALLS');
+  });
+
+  it('AL-07: a failed tool call still counts toward the budget', async () => {
+    const r = new ToolRegistry();
+
+    for (const name of [
+      'get_profile',
+      'search_places',
+      'get_menu',
+      'get_travel_time',
+      'get_weather',
+      'compute_cost',
+      'validate_plan',
+    ]) {
+      r.register({
+        name,
+        description: 'test tool',
+        arguments: {},
+        parse: () => ({ ok: true as const, value: {} }),
+        execute: async () => ({
+          ok: false as const,
+          code: 'NO_DATA' as const,
+          message: 'boom',
+        }),
+        run: async () => ({ ok: true as const, data: {} }),
+      });
+    }
+
+    const model = fakeModel(
+      Array.from({ length: 13 }, () => toolCall('get_weather')),
+    );
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: r,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.toolCalls).toHaveLength(12);
+    expect(result.limitReached).toBe('TOOL_CALLS');
+  });
+
+  it('AL-08: a timeout stops further model requests and tool calls', async () => {
+    const clock = fakeClock();
+    let advanced = false;
+
+    const script: ModelResponse[] = [
+      toolCall('get_weather'),
+      toolCall('get_weather'),
+      { kind: 'final', content: validDraft },
+    ];
+
+    // The first model call consumes the whole 90-second budget.
+    const model: ModelProvider = {
+      id: 'slow-model',
+      complete: async () => {
+        if (!advanced) {
+          advanced = true;
+          clock.advance(AGENT_LIMITS.timeoutMs);
+        }
+
+        return script.shift() ?? { kind: 'final', content: validDraft };
+      },
+    };
+    const tools = registry();
+    const agent = new AgentLoop({
+      model,
+      registry: tools.registry,
+      now: clock.now,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.limitReached).toBe('TIMEOUT');
+    expect(tools.executed).toEqual([]);
+  });
+
+  it('AL-09: a timeout with a previous draft returns it with a warning', async () => {
+    const clock = fakeClock();
+    let requests = 0;
+
+    // The first answer is a valid draft but the validator still objects, so a
+    // repair is requested; that repair call runs past the deadline.
+    const model: ModelProvider = {
+      id: 'slow-model',
+      complete: async () => {
+        requests += 1;
+
+        if (requests === 1) {
+          return { kind: 'final', content: validDraft };
+        }
+
+        clock.advance(AGENT_LIMITS.timeoutMs);
+
+        return { kind: 'final', content: validDraft };
+      },
+    };
+    const tools = registry();
+    const agent = new AgentLoop({
+      model,
+      registry: tools.registry,
+      now: clock.now,
+      validateDraft: {
+        validate: async (draft) =>
+          draft === null ? ['no draft'] : ['RAIN: stop 0 is wet'],
+      },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.limitReached).toBe('TIMEOUT');
+    expect(result.draft).not.toBeNull();
+    expect(result.warnings.join(' ')).toContain('TIMEOUT');
+  });
+
+  it('AL-10: a provider error is reported, never thrown', async () => {
+    const { agent } = loop([{ kind: 'error', message: 'provider exploded' }]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.status).toBe('failed');
+    expect(result.warnings.join(' ')).toContain('provider');
+  });
+
+  it('AL-11: no prompt or result carries a name, an email or a secret', async () => {
+    const { agent, requests } = loop([{ kind: 'final', content: validDraft }]);
+
+    const result = await agent.run('Plan a day', context);
+    const everything = JSON.stringify({ requests, result });
+
+    expect(everything).not.toContain('@');
+    expect(everything).not.toContain('apiKey');
+    expect(everything).not.toContain('sk-');
+  });
+
+  it('AL-12: the limits are exactly 2 repairs, 12 calls and 90 seconds', () => {
+    expect(AGENT_LIMITS).toEqual({
+      repairRounds: 2,
+      toolCalls: 12,
+      timeoutMs: 90_000,
+    });
+  });
+
+  it('AL-13: a business validator is mandatory (no silent-success fallback)', () => {
+    const model = fakeModel([{ kind: 'final', content: validDraft }]);
+    const tools = registry();
+
+    // The type system forbids it, and a missing validator is a runtime failure.
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: {
+        validate: async () => {
+          throw new Error('validator is not wired');
+        },
+      },
+    });
+
+    return agent.run('Plan a day', context).then((result) => {
+      expect(result.status).not.toBe('completed');
+    });
+  });
+
+  it('AL-14: a schema-valid draft with business violations is repaired', async () => {
+    const model = fakeModel([
+      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => ['RAIN: stop 0 is wet'] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.repairRounds).toBe(2);
+    expect(result.status).toBe('incomplete');
+    expect(result.limitReached).toBe('REPAIR_ROUNDS');
+  });
+
+  it('AL-15: a schema-invalid draft never reaches the business validator', async () => {
+    let calls = 0;
+    const model = fakeModel([{ kind: 'final', content: '{"nope":true}' }]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: {
+        validate: async () => {
+          calls += 1;
+
+          return [];
+        },
+      },
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(calls).toBe(0);
+  });
+
+  it('AL-16: a validator exception never yields a completed run', async () => {
+    const model = fakeModel([
+      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: {
+        validate: async () => {
+          throw new Error('validator exploded');
+        },
+      },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.status).not.toBe('completed');
+  });
+
+  it('AL-17: a model promise that never resolves still times out', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const tools = registry();
+      const agent = new AgentLoop({
+        model: {
+          id: 'hanging-model',
+          complete: () => new Promise<never>(() => undefined),
+        },
+        registry: tools.registry,
+        now: () => Date.now(),
+        validateDraft: { validate: async () => [] },
+      });
+
+      const pending = agent.run('Plan a day', context);
+
+      await vi.advanceTimersByTimeAsync(AGENT_LIMITS.timeoutMs + 1);
+
+      const result = await pending;
+
+      expect(result.limitReached).toBe('TIMEOUT');
+      expect(result.status).toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('AL-18: a tool promise that never resolves still times out', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const r = new ToolRegistry();
+
+      for (const name of [
+        'get_profile',
+        'search_places',
+        'get_menu',
+        'get_travel_time',
+        'get_weather',
+        'compute_cost',
+        'validate_plan',
+      ]) {
+        r.register({
+          name,
+          description: 'hanging tool',
+          arguments: {},
+          parse: () => ({ ok: true as const, value: {} }),
+          execute: () => new Promise<never>(() => undefined),
+          run: async () => ({ ok: true as const, data: {} }),
+        });
+      }
+
+      const model = fakeModel([toolCall('get_weather')]);
+      const agent = new AgentLoop({
+        model: model.provider,
+        registry: r,
+        now: () => Date.now(),
+        validateDraft: { validate: async () => [] },
+      });
+
+      const pending = agent.run('Plan a day', context);
+
+      await vi.advanceTimersByTimeAsync(AGENT_LIMITS.timeoutMs + 1);
+
+      const result = await pending;
+
+      expect(result.limitReached).toBe('TIMEOUT');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('AL-19: a model that resolves after the deadline cannot complete the run', async () => {
+    let clock = 0;
+    const agent = new AgentLoop({
+      model: {
+        id: 'late-model',
+        complete: async () => {
+          clock = AGENT_LIMITS.timeoutMs + 1;
+
+          return { kind: 'final', content: validDraft };
+        },
+      },
+      registry: registry().registry,
+      now: () => clock,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.status).not.toBe('completed');
+    expect(result.limitReached).toBe('TIMEOUT');
+  });
+
+  it('AL-20: a tool that resolves after the deadline cannot complete the run', async () => {
+    let clock = 0;
+    const r = new ToolRegistry();
+
+    for (const name of [
+      'get_profile',
+      'search_places',
+      'get_menu',
+      'get_travel_time',
+      'get_weather',
+      'compute_cost',
+      'validate_plan',
+    ]) {
+      r.register({
+        name,
+        description: 'slow tool',
+        arguments: {},
+        parse: () => ({ ok: true as const, value: {} }),
+        execute: async () => {
+          clock = AGENT_LIMITS.timeoutMs + 1;
+
+          return { ok: true as const, data: {} };
+        },
+        run: async () => ({ ok: true as const, data: {} }),
+      });
+    }
+
+    const model = fakeModel([
+      toolCall('get_weather'),
+      { kind: 'final', content: validDraft },
+    ]);
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: r,
+      now: () => clock,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.limitReached).toBe('TIMEOUT');
+    expect(result.status).not.toBe('completed');
+  });
+
+  it('AL-21: the deadline expiring during repair stops further work', async () => {
+    let clock = 0;
+    let requests = 0;
+
+    const agent = new AgentLoop({
+      model: {
+        id: 'fake',
+        complete: async () => {
+          requests += 1;
+
+          if (requests > 1) {
+            clock = AGENT_LIMITS.timeoutMs;
+          }
+
+          return { kind: 'final', content: validDraft };
+        },
+      },
+      registry: registry().registry,
+      now: () => clock,
+      validateDraft: { validate: async () => ['RAIN: wet'] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.limitReached).toBe('TIMEOUT');
+    expect(requests).toBeLessThanOrEqual(2);
+  });
+
+  it('AL-22: no tool is dispatched after the deadline', async () => {
+    let clock = 0;
+    const executed: string[] = [];
+    const r = new ToolRegistry();
+
+    for (const name of [
+      'get_profile',
+      'search_places',
+      'get_menu',
+      'get_travel_time',
+      'get_weather',
+      'compute_cost',
+      'validate_plan',
+    ]) {
+      r.register({
+        name,
+        description: 'tool',
+        arguments: {},
+        parse: () => ({ ok: true as const, value: {} }),
+        execute: async () => {
+          executed.push(name);
+          clock = AGENT_LIMITS.timeoutMs;
+
+          return { ok: true as const, data: {} };
+        },
+        run: async () => ({ ok: true as const, data: {} }),
+      });
+    }
+
+    const model = fakeModel([
+      {
+        kind: 'tool-calls',
+        calls: [
+          { id: 'c1', name: 'get_weather', arguments: {} },
+          { id: 'c2', name: 'get_menu', arguments: {} },
+        ],
+      },
+      { kind: 'final', content: validDraft },
+    ]);
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: r,
+      now: () => clock,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).toEqual(['get_weather']);
+    expect(result.limitReached).toBe('TIMEOUT');
+  });
+
+  it('AL-23: the assistant tool-call turn keeps ids, and results carry them back', async () => {
+    const { agent, requests } = loop([
+      {
+        kind: 'tool-calls',
+        calls: [
+          { id: 'c1', name: 'get_weather', arguments: { date: '2026-12-14' } },
+          { id: 'c2', name: 'get_menu', arguments: { place: 'p001' } },
+        ],
+      },
+      { kind: 'final', content: validDraft },
+    ]);
+
+    await agent.run('Plan a day', context);
+
+    const second = requests[1]?.messages ?? [];
+    const assistant = second.find((message) => message.role === 'assistant');
+
+    expect(
+      assistant?.role === 'assistant' &&
+        assistant.toolCalls?.map((call) => call.id),
+    ).toEqual(['c1', 'c2']);
+
+    const toolMessages = second.filter((message) => message.role === 'tool');
+
+    expect(
+      toolMessages.map(
+        (message) => message.role === 'tool' && message.toolCallId,
+      ),
+    ).toEqual(['c1', 'c2']);
+  });
+
+  it('AL-24: duplicate tool-call ids reject the batch safely', async () => {
+    const { agent, executed } = loop([
+      {
+        kind: 'tool-calls',
+        calls: [
+          { id: 'c1', name: 'get_weather', arguments: {} },
+          { id: 'c1', name: 'get_menu', arguments: {} },
+        ],
+      },
+      { kind: 'final', content: validDraft },
+    ]);
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(executed).toEqual([]);
+    expect(result.status).not.toBe('completed');
+  });
+
+  it('AL-25: the model-facing metadata carries real descriptions and schemas', async () => {
+    // The real tools, not stubs: their metadata is what the model would see.
+    const r = new ToolRegistry();
+
+    r.register(
+      getWeatherTool(async () =>
+        buildWeather({
+          days: { '2026-12-14': { holiday: null, rain: Array(24).fill(0) } },
+        }),
+      ),
+    );
+
+    const model = fakeModel([{ kind: 'final', content: validDraft }]);
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: r,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+    });
+
+    const requests: ModelRequest[] = [];
+    const recording: ModelProvider = {
+      id: 'recording',
+      complete: async (request) => {
+        requests.push(request);
+
+        return model.provider.complete(request);
+      },
+    };
+    const recorded = new AgentLoop({
+      model: recording,
+      registry: r,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+    });
+
+    await recorded.run('Plan a day', context);
+
+    const weather = requests[0]?.tools.find(
+      (tool) => tool.name === 'get_weather',
+    );
+
+    expect(weather?.description).not.toMatch(/^Backend tool/);
+    expect(weather?.description.length).toBeGreaterThan(20);
+    expect(weather?.argumentSchema.date).toEqual({
+      kind: 'string',
+      required: true,
+    });
+    expect(weather?.argumentSchema.hour).toEqual({
+      kind: 'integer',
+      required: false,
+      min: 0,
+      max: 23,
+    });
+    // Identity is never part of a tool's arguments.
+    expect(Object.keys(weather?.argumentSchema ?? {})).not.toContain('userId');
+  });
+});

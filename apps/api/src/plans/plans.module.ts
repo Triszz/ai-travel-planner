@@ -110,5 +110,7 @@ import type { BudgetDataProvider } from './domain/budget-data-provider.js';
       inject: [BUDGET_DATA_PROVIDER],
     },
   ],
+  // The agent's `validate_plan` tool uses the same validator as Save.
+  exports: [DefaultPlanValidator],
 })
 export class PlansModule {}

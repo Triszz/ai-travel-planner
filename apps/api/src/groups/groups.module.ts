@@ -56,5 +56,7 @@ import { PrismaInviteStore } from './prisma-invite.store.js';
       inject: [GROUP_STORE, USER_REPOSITORY],
     },
   ],
+  // Read by the agent module, which builds its tools from the same stores.
+  exports: [GROUP_STORE],
 })
 export class GroupsModule {}
