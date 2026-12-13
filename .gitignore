@@ -36,3 +36,5 @@ apps/api/.windsurf/
 # OS and logs
 .DS_Store
 *.log
+# Agent run log (written at runtime, see README "Model and cost")
+apps/api/logs/
