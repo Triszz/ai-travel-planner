@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildTestOpeningHours } from '../../places/repositories/in-memory/in-memory-place.repository.js';
 import {
   BudgetCalculationError,
   type BudgetInput,
@@ -56,9 +57,58 @@ const context: ValidationContext = {
 describe('DefaultPlanValidator', () => {
   const loadBudgetInput = vi.fn<BudgetDataProvider['loadBudgetInput']>();
 
-  const validator = new DefaultPlanValidator({
-    loadBudgetInput,
-  });
+  // The rule sources answer "trusted placeholder data" for the M2 cases, which
+  // are about the budget and the schedule shape. The M6 rules have their own
+  // suite (`schedule-rules.spec.ts`) with controlled data.
+  const validator = new DefaultPlanValidator(
+    {
+      loadBudgetInput,
+    },
+    {
+      findPlace: async (placeId) => ({
+        id: placeId,
+        name: 'Test place',
+        nameEn: null,
+        category: 'museum',
+        categoryVi: 'Bảo tàng',
+        district: 'Quận 1',
+        address: 'Test address',
+        lat: 10.7,
+        lon: 106.7,
+        coordPrecision: 'poi',
+        description: 'Test place',
+        indoorOutdoor: 'indoor',
+        ticketPriceVnd: 0,
+        priceLevel: 1,
+        typicalDurationMin: 60,
+        // Open all day: this suite is about the budget and the schedule
+        // shape, and a place with no hours is now refused by V2.
+        openingHours: buildTestOpeningHours({
+          mon: [{ startMinute: 0, endMinute: 1440 }],
+          tue: [{ startMinute: 0, endMinute: 1440 }],
+          wed: [{ startMinute: 0, endMinute: 1440 }],
+          thu: [{ startMinute: 0, endMinute: 1440 }],
+          fri: [{ startMinute: 0, endMinute: 1440 }],
+          sat: [{ startMinute: 0, endMinute: 1440 }],
+          sun: [{ startMinute: 0, endMinute: 1440 }],
+        }),
+        openingHoursNote: null,
+        interests: [],
+        sources: [],
+        menuItems: [
+          {
+            itemId: 'item-001',
+            placeId,
+            name: 'Test item',
+            kind: 'ticket',
+            priceVnd: 100_000,
+          },
+        ],
+      }),
+      travelMinutes: async () => 10,
+      rainAt: async () => 0,
+    },
+  );
 
   beforeEach(() => {
     loadBudgetInput.mockReset();

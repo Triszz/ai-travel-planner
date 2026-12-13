@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { INestApplication } from '@nestjs/common';
 
 import { createTestApp } from '../support/create-test-app.js';
+import { createTestRuleSources, testPlace } from '../support/rule-sources.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
@@ -48,7 +49,25 @@ describe('POST /api/v1/plans/:planId/save — validation', () => {
   };
 
   beforeEach(async () => {
-    app = await createTestApp();
+    app = await createTestApp({
+      ruleSources: createTestRuleSources({
+        places: [
+          testPlace('place-001', {
+            menuItems: [
+              {
+                itemId: 'item-001',
+                placeId: 'place-001',
+                name: 'Ticket',
+                kind: 'ticket',
+                priceVnd: 100_000,
+              },
+            ],
+          }),
+        ],
+        travelMinutes: () => 10,
+        rainAt: () => 0,
+      }),
+    });
     store = app.get(InMemoryStore);
     groups = app.get<InMemoryGroupStore>(GROUP_STORE);
 

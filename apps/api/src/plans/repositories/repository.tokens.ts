@@ -8,3 +8,11 @@ export const GROUP_REPOSITORY = Symbol('GROUP_REPOSITORY');
 export const GROUP_MEMBER_REPOSITORY = Symbol('GROUP_MEMBER_REPOSITORY');
 
 export const BUDGET_DATA_PROVIDER = Symbol('BUDGET_DATA_PROVIDER');
+
+/**
+ * The trusted sources of the M6 rules (V1, V2, V3, V5).
+ *
+ * A token, not a concrete class, so the Save tests can seed the exact place,
+ * route and rain data a case needs while Save still runs the real validator.
+ */
+export const PLAN_RULE_SOURCES = Symbol('PLAN_RULE_SOURCES');
