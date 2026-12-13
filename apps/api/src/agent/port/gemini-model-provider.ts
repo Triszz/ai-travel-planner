@@ -5,6 +5,7 @@ import type {
   ModelProvider,
   ModelRequest,
   ModelResponse,
+  ModelToolCall,
   ToolDefinitionForModel,
 } from './model-provider.js';
 
@@ -82,6 +83,12 @@ export interface GeminiPart {
     readonly name?: string;
     readonly response?: Record<string, unknown>;
   };
+  /**
+   * An opaque token the model attaches to a part (notably every function-call
+   * part on Gemini 3). It must be sent back verbatim with that part, or the
+   * next request is rejected with INVALID_ARGUMENT.
+   */
+  readonly thoughtSignature?: string;
 }
 
 export interface GeminiContent {
@@ -224,6 +231,10 @@ function toContents(messages: readonly ModelMessage[]): GeminiContent[] {
             name: call.name,
             args: call.arguments as Record<string, unknown>,
           },
+          // Echoed verbatim: Gemini 3 rejects a function call without it.
+          ...(call.signature === undefined
+            ? {}
+            : { thoughtSignature: call.signature }),
         });
       }
 
@@ -328,7 +339,7 @@ export class GeminiModelProvider implements ModelProvider {
 
   private toResponse(result: GeminiGenerateResult): ModelResponse {
     const parts = result.candidates?.[0]?.content?.parts ?? [];
-    const calls: { id: string; name: string; arguments: unknown }[] = [];
+    const calls: ModelToolCall[] = [];
     const texts: string[] = [];
 
     for (const [index, part] of parts.entries()) {
@@ -347,6 +358,10 @@ export class GeminiModelProvider implements ModelProvider {
           id: part.functionCall.id ?? `call-${index}-${name}`,
           name,
           arguments: part.functionCall.args ?? {},
+          // Kept so the next turn can echo it back unchanged.
+          ...(part.thoughtSignature === undefined
+            ? {}
+            : { signature: part.thoughtSignature }),
         });
 
         continue;

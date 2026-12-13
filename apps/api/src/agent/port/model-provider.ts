@@ -39,6 +39,13 @@ export interface ModelToolCall {
   readonly name: string;
   /** Arguments exactly as the model produced them: untrusted JSON. */
   readonly arguments: unknown;
+  /**
+   * An opaque provider token attached to this call, if the provider issued
+   * one. It is echoed back unchanged on the next turn; the loop never reads or
+   * interprets it. Gemini 3 rejects a conversation whose function calls lost
+   * their thought signature, so dropping it breaks the second turn.
+   */
+  readonly signature?: string;
 }
 
 /** A tool call as recorded in the assistant's own message. */
@@ -46,6 +53,8 @@ export interface AssistantToolCall {
   readonly id: string;
   readonly name: string;
   readonly arguments: unknown;
+  /** The provider token from `ModelToolCall.signature`, echoed unchanged. */
+  readonly signature?: string;
 }
 
 /**
