@@ -352,6 +352,68 @@ describe('GeminiModelProvider', () => {
     expect(JSON.stringify(response)).not.toContain('raw provider text');
   });
 
+  it('GM-15: a thought signature is kept on the call and echoed back verbatim', async () => {
+    // Gemini 3 attaches an opaque token to every function-call part and
+    // rejects a later turn whose function calls lost it.
+    const { client, calls } = fakeClient([
+      {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: { id: 'fc-1', name: 'get_weather', args: {} },
+                  thoughtSignature: 'opaque-token',
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { candidates: [{ content: { parts: [{ text: 'done' }] } }] },
+    ]);
+    const provider = new GeminiModelProvider({
+      client,
+      model: 'gemini-3.6-flash',
+    });
+
+    const first = await provider.complete(request());
+
+    expect(first.kind === 'tool-calls' && first.calls[0]?.signature).toBe(
+      'opaque-token',
+    );
+
+    await provider.complete(
+      request({
+        messages: [
+          { role: 'user', content: 'Plan a day' },
+          {
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              {
+                id: 'fc-1',
+                name: 'get_weather',
+                arguments: {},
+                signature: 'opaque-token',
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            content: '{"ok":true}',
+            toolCallId: 'fc-1',
+            toolName: 'get_weather',
+          },
+        ],
+      }),
+    );
+
+    expect(calls[1]?.contents?.[1]?.parts?.[0]?.thoughtSignature).toBe(
+      'opaque-token',
+    );
+  });
+
   it('GM-14: a network failure without a status is a safe UNKNOWN error', async () => {
     const client: GeminiClientPort = {
       models: {

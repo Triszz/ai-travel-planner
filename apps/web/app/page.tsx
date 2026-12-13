@@ -29,6 +29,12 @@ export default function Home() {
           >
             Đăng nhập
           </Link>
+          <Link
+            href="/register"
+            className="inline-block rounded border border-zinc-300 px-4 py-2 text-sm font-medium"
+          >
+            Đăng ký
+          </Link>
         </div>
       </div>
 

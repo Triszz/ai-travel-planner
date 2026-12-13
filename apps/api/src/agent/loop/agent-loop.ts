@@ -83,6 +83,8 @@ const SYSTEM_PROMPT = [
   'You may only read data by calling the provided tools.',
   'Never compute prices, caps or totals yourself: call compute_cost.',
   'Reply with a JSON plan: {"days":[{"date":"YYYY-MM-DD","stops":[{"placeId","startAt","endAt","selectedItems":[{"itemId","quantity","memberIds"}]}]}]}.',
+  'startAt and endAt are full ISO 8601 datetimes with the +07:00 offset, e.g. 2026-12-14T14:00:00+07:00, never a bare HH:MM.',
+  'That reply shape is only for your final answer. The stops you pass to compute_cost or validate_plan use their own documented shape (date/place/start/end/items), so follow each tool description rather than copying the plan JSON into a tool call.',
 ].join(' ');
 
 function toolDefinitions(registry: ToolRegistry): ToolDefinitionForModel[] {
@@ -323,6 +325,10 @@ export class AgentLoop {
             id: call.id,
             name: call.name,
             arguments: call.arguments,
+            // Opaque provider token: echoed back, never interpreted.
+            ...(call.signature === undefined
+              ? {}
+              : { signature: call.signature }),
           })),
         });
 

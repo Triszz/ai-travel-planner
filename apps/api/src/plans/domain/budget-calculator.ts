@@ -18,7 +18,12 @@ export interface BudgetInput {
   schedule: Schedule;
   members: ActiveGroupMember[];
   pricedItems: PricedScheduleItem[];
-  groupBudgetVnd: number;
+  /**
+   * The group's total budget, or `null` when the request has no group (an
+   * individual request). `null` is "no group budget to compare against", never
+   * an invented limit: the group-budget rule simply does not apply.
+   */
+  groupBudgetVnd: number | null;
 }
 
 export interface MemberSpending {
@@ -30,7 +35,8 @@ export interface MemberSpending {
 export interface BudgetResult {
   currency: 'VND';
   groupTotal: number;
-  groupBudget: number;
+  /** The group budget, or `null` when the request has no group. */
+  groupBudget: number | null;
   /** The lowest non-null cap among the members, or null when nobody has one. */
   lowestMemberSpendingCap: number | null;
   memberSpending: MemberSpending[];
@@ -57,7 +63,9 @@ function getItemKey(placeId: string, itemId: string): string {
 }
 
 export function calculateBudget(input: BudgetInput): BudgetResult {
-  assertNonNegativeSafeInteger(input.groupBudgetVnd, 'group-budget');
+  if (input.groupBudgetVnd !== null) {
+    assertNonNegativeSafeInteger(input.groupBudgetVnd, 'group-budget');
+  }
 
   if (input.members.length === 0) {
     throw new BudgetCalculationError('no-active-members');
@@ -193,7 +201,10 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
 
   const withinMemberCaps = memberSpending.every((member) => member.withinCap);
 
-  const withinGroupBudget = groupTotal <= input.groupBudgetVnd;
+  // No group budget means the rule does not apply (an individual request),
+  // so it can never report a pass it did not check as a failure either.
+  const withinGroupBudget =
+    input.groupBudgetVnd === null || groupTotal <= input.groupBudgetVnd;
 
   return {
     currency: 'VND',

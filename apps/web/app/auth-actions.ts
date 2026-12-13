@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 
-import { login } from "../lib/api";
+import { ApiError, login, register } from "../lib/api";
 import { clearAccessToken, setAccessToken } from "../lib/session";
 
 /**
@@ -39,4 +39,43 @@ export async function signIn(formData: FormData): Promise<void> {
 export async function signOut(): Promise<void> {
   await clearAccessToken();
   redirect("/login");
+}
+
+/**
+ * Creates an account and signs in with it in one step.
+ *
+ * The API returns the access token of the new user, so the same http-only
+ * cookie as `signIn` is set and the user lands on the planning page instead
+ * of being asked for the password again.
+ */
+export async function signUp(formData: FormData): Promise<void> {
+  const email = String(formData.get("email") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+  const displayName = String(formData.get("displayName") ?? "").trim();
+
+  if (email === "" || password === "" || displayName === "") {
+    redirect("/register?error=missing");
+  }
+
+  let failure: string | null = null;
+
+  try {
+    const result = await register(email, password, displayName);
+
+    await setAccessToken(result.accessToken, result.expiresIn);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      failure = "email-taken";
+    } else if (error instanceof ApiError && error.status === 400) {
+      failure = "invalid";
+    } else {
+      throw error;
+    }
+  }
+
+  if (failure !== null) {
+    redirect(`/register?error=${failure}`);
+  }
+
+  redirect("/plan");
 }

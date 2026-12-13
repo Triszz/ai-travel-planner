@@ -18,6 +18,19 @@ export type ParsedStopsArguments =
       readonly message: string;
     };
 
+/**
+ * The shape of `stops`, spelled out for the model.
+ *
+ * `stops` is a structured argument, so the model-facing schema can only say
+ * "string". Without this text the model copies the plan JSON shape it is asked
+ * to reply with (`placeId`, `startAt`, `selectedItems`, `memberIds`) into the
+ * tools, which take the contract's own shape instead (agent-tools-contract
+ * §2.3). The two are deliberately different, so each tool that takes `stops`
+ * includes this sentence in its description.
+ */
+export const STOPS_SHAPE_HINT =
+  'stops is a JSON string of an array of {"date":"YYYY-MM-DD","place":"place id","start":"HH:MM","end":"HH:MM","items":[{"item":"menu item id","qty":1,"for":["me"]}]}. This is NOT the plan JSON shape: use date/place/start/end/items, never placeId/startAt/endAt/selectedItems, and `for` takes participant aliases (me, m1, ...) never user ids.';
+
 export function parseStopsArguments(raw: unknown): ParsedStopsArguments {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return {
@@ -37,5 +50,26 @@ export function parseStopsArguments(raw: unknown): ParsedStopsArguments {
     }
   }
 
-  return parseStops((raw as Record<string, unknown>).stops);
+  const stops = (raw as Record<string, unknown>).stops;
+
+  // The model-facing schema declares `stops` as a string, so a model sends
+  // JSON text. A direct caller may pass the array itself. Both are the same
+  // value once parsed, and both go through the one schema check below.
+  if (typeof stops === 'string') {
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(stops);
+    } catch {
+      return {
+        ok: false,
+        code: 'SCHEMA',
+        message: '"stops" must be JSON text of a stop array',
+      };
+    }
+
+    return parseStops(parsed);
+  }
+
+  return parseStops(stops);
 }

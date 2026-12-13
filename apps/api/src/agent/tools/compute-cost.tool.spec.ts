@@ -249,13 +249,43 @@ describe('compute_cost', () => {
     expect(result).toMatchObject({ ok: false, code: 'NOT_AUTHORIZED' });
   });
 
-  it('CC-09: an individual request cannot compute a group cost', async () => {
+  it('CC-09: an individual request costs just the caller, with no group budget', async () => {
+    // An individual request has one participant (`me`) and no group budget to
+    // compare against, so `groupBudgetVnd` is null rather than a made-up limit.
     const result = await tool().run(
-      { stops: [stop] },
+      {
+        stops: [{ ...stop, items: [{ item: 'p001-m1', qty: 1, for: ['me'] }] }],
+      },
       {
         userId: 'u1',
         groupId: null,
       },
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.data).toMatchObject({
+      currency: 'VND',
+      groupTotal: 100_000,
+      groupBudgetVnd: null,
+      withinGroupBudget: true,
+      passed: true,
+    });
+    expect(result.ok && result.data.perMember).toEqual([
+      {
+        memberId: 'u1',
+        amount: 100_000,
+        withinOwnCap: true,
+        withinEffectiveCap: true,
+      },
+    ]);
+  });
+
+  it('CC-09b: an individual request still rejects a foreign member alias', async () => {
+    const result = await tool().run(
+      {
+        stops: [{ ...stop, items: [{ item: 'p001-m1', qty: 1, for: ['m1'] }] }],
+      },
+      { userId: 'u1', groupId: null },
     );
 
     expect(result).toMatchObject({ ok: false, code: 'NOT_AUTHORIZED' });
