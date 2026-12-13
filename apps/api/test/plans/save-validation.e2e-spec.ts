@@ -4,11 +4,14 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createTestApp } from '../support/create-test-app.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { DefaultPlanValidator } from '../../src/plans/domain/plan-validator.impl.js';
 
 describe('POST /api/v1/plans/:planId/save — validation', () => {
   let app: INestApplication;
   let store: InMemoryStore;
+  let groups: InMemoryGroupStore;
 
   const planId = '550e8400-e29b-41d4-a716-446655440000';
   const groupId = '660e8400-e29b-41d4-a716-446655440000';
@@ -47,6 +50,7 @@ describe('POST /api/v1/plans/:planId/save — validation', () => {
   beforeEach(async () => {
     app = await createTestApp();
     store = app.get(InMemoryStore);
+    groups = app.get<InMemoryGroupStore>(GROUP_STORE);
 
     store.plans.set(planId, {
       id: planId,
@@ -59,15 +63,14 @@ describe('POST /api/v1/plans/:planId/save — validation', () => {
 
     store.revisions.set(revision.id, revision);
 
-    store.groups.set(groupId, {
-      id: groupId,
-      budgetVnd: 5_000_000,
+    groups.seedGroup(groupId, {
+      totalBudgetVnd: 5_000_000,
+      ownerId: 'owner-user',
     });
 
-    store.groupMembers.set(JSON.stringify([groupId, 'owner-user']), {
-      groupId,
+    groups.seedMember(groupId, {
       userId: 'owner-user',
-      status: 'active',
+      role: 'owner',
       spendingCapVnd: 2_000_000,
     });
 
@@ -201,10 +204,7 @@ describe('POST /api/v1/plans/:planId/save — validation', () => {
   });
 
   it('SAVE-VAL-004: rejects a plan exceeding group budget without publishing', async () => {
-    store.groups.set(groupId, {
-      id: groupId,
-      budgetVnd: 100_000,
-    });
+    await groups.updateTotal(groupId, 100_000);
 
     const response = await request(app.getHttpServer())
       .post(`/api/v1/plans/${planId}/save`)

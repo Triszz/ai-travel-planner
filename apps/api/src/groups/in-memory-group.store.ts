@@ -158,6 +158,43 @@ export class InMemoryGroupStore implements GroupStore {
     });
   }
 
+  /**
+   * FOR TESTS ONLY. Creates a group with a chosen id, so a test can name the
+   * group it seeds instead of the random id `create` generates.
+   */
+  seedGroup(
+    groupId: string,
+    input: { totalBudgetVnd: number; ownerId: string; name?: string },
+  ): void {
+    const now = new Date();
+
+    this.groups.set(groupId, {
+      id: groupId,
+      name: input.name ?? `Group ${groupId}`,
+      totalBudgetVnd: input.totalBudgetVnd,
+      ownerId: input.ownerId,
+      createdAt: now,
+      updatedAt: now,
+      members: [],
+    });
+  }
+
+  /** FOR TESTS ONLY. Removes a group, as if it had never existed. */
+  removeGroup(groupId: string): void {
+    this.groups.delete(groupId);
+  }
+
+  /** FOR TESTS ONLY. Removes one member from a group. */
+  removeMember(groupId: string, userId: string): void {
+    const group = this.groups.get(groupId);
+
+    if (!group) {
+      return;
+    }
+
+    group.members = group.members.filter((member) => member.userId !== userId);
+  }
+
   /** FOR TESTS ONLY. How many groups exist. */
   get size(): number {
     return this.groups.size;

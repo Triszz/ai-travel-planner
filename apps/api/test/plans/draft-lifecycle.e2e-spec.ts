@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createTestApp } from '../support/create-test-app.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
 
 /**
  * Contract: docs/contract/POST-plans-planId-save-contract.md (the Save phase)
@@ -51,24 +53,26 @@ const schedule = {
 describe('plan draft lifecycle (M5)', () => {
   let app: INestApplication;
   let store: InMemoryStore;
+  let groups: InMemoryGroupStore;
 
   beforeEach(async () => {
     app = await createTestApp();
     store = app.get(InMemoryStore);
+    groups = app.get<InMemoryGroupStore>(GROUP_STORE);
 
-    store.groups.set(groupId, { id: groupId, budgetVnd: 5_000_000 });
+    groups.seedGroup(groupId, {
+      totalBudgetVnd: 5_000_000,
+      ownerId: 'owner-user',
+    });
 
-    store.groupMembers.set(JSON.stringify([groupId, 'owner-user']), {
-      groupId,
+    groups.seedMember(groupId, {
       userId: 'owner-user',
-      status: 'active',
+      role: 'owner',
       spendingCapVnd: 2_000_000,
     });
 
-    store.groupMembers.set(JSON.stringify([groupId, 'member-user']), {
-      groupId,
+    groups.seedMember(groupId, {
       userId: 'member-user',
-      status: 'active',
       spendingCapVnd: 1_000_000,
     });
 

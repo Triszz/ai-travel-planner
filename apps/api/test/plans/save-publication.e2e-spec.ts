@@ -4,11 +4,14 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createTestApp } from '../support/create-test-app.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { DefaultPlanValidator } from '../../src/plans/domain/plan-validator.impl.js';
 
 describe('POST /api/v1/plans/:planId/save — publication', () => {
   let app: INestApplication;
   let store: InMemoryStore;
+  let groups: InMemoryGroupStore;
 
   const planId = '550e8400-e29b-41d4-a716-446655440000';
   const groupId = '660e8400-e29b-41d4-a716-446655440000';
@@ -56,6 +59,7 @@ describe('POST /api/v1/plans/:planId/save — publication', () => {
   beforeEach(async () => {
     app = await createTestApp();
     store = app.get(InMemoryStore);
+    groups = app.get<InMemoryGroupStore>(GROUP_STORE);
 
     store.plans.set(planId, {
       id: planId,
@@ -71,15 +75,14 @@ describe('POST /api/v1/plans/:planId/save — publication', () => {
       content: structuredClone(schedule),
     });
 
-    store.groups.set(groupId, {
-      id: groupId,
-      budgetVnd: 5_000_000,
+    groups.seedGroup(groupId, {
+      totalBudgetVnd: 5_000_000,
+      ownerId: 'owner-user',
     });
 
-    store.groupMembers.set(JSON.stringify([groupId, 'owner-user']), {
-      groupId,
+    groups.seedMember(groupId, {
       userId: 'owner-user',
-      status: 'active',
+      role: 'owner',
       spendingCapVnd: 2_000_000,
     });
 
@@ -666,12 +669,7 @@ describe('POST /api/v1/plans/:planId/save — publication', () => {
     vi.spyOn(validator, 'validate').mockImplementation(async (...args) => {
       const result = await originalValidate(...args);
 
-      const membershipKey = JSON.stringify([groupId, 'owner-user']);
-      const membership = store.groupMembers.get(membershipKey);
-
-      expect(membership).toBeDefined();
-
-      membership!.status = 'inactive';
+      await groups.setMemberStatus(groupId, 'owner-user', 'inactive');
 
       return result;
     });

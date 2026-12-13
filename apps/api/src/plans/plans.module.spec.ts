@@ -2,9 +2,9 @@ import { Test } from '@nestjs/testing';
 import { describe, expect, it } from 'vitest';
 
 import { ACCESS_TOKEN_VERIFIER } from '../auth/access-token-verifier.js';
+import { GROUP_STORE } from '../groups/group.store.js';
+import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
 
-import type { Group } from './domain/group.js';
-import type { GroupMember } from './domain/group-member.js';
 import type { Plan } from './domain/plan.js';
 import type { PlanRevision } from './domain/plan-revision.js';
 import type { Publication } from './domain/publication.js';
@@ -14,8 +14,8 @@ import { PlansModule } from './plans.module.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
 import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
-import { InMemoryGroupMemberRepository } from './repositories/in-memory/in-memory-group-member.repository.js';
-import { InMemoryGroupRepository } from './repositories/in-memory/in-memory-group.repository.js';
+import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
+import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
 import { InMemoryPlanRepository } from './repositories/in-memory/in-memory-plan.repository.js';
 import { InMemoryPlanRevisionRepository } from './repositories/in-memory/in-memory-plan-revision.repository.js';
 import { InMemoryPublicationRepository } from './repositories/in-memory/in-memory-publication.repository.js';
@@ -27,8 +27,13 @@ import {
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
 } from './repositories/repository.tokens.js';
+
 describe('PlansModule dependency injection', () => {
   it('should inject all repositories with the same InMemoryStore instance', async () => {
+    // The group store is the application's single group storage; here it is
+    // the in-memory one so the module can be compiled without a database.
+    const groupStore = new InMemoryGroupStore();
+
     const moduleRef = await Test.createTestingModule({
       imports: [PlansModule],
     })
@@ -36,6 +41,8 @@ describe('PlansModule dependency injection', () => {
       .useValue({
         verify: async () => ({ userId: 'test-user' }),
       })
+      .overrideProvider(GROUP_STORE)
+      .useValue(groupStore)
       .compile();
 
     try {
@@ -56,10 +63,11 @@ describe('PlansModule dependency injection', () => {
 
       const publicationRepository =
         moduleRef.get<InMemoryPublicationRepository>(PUBLICATION_REPOSITORY);
-      expect(groupRepository).toBeInstanceOf(InMemoryGroupRepository);
 
+      // Groups are read through the shared group store, not a private copy.
+      expect(groupRepository).toBeInstanceOf(GroupStoreGroupRepository);
       expect(groupMemberRepository).toBeInstanceOf(
-        InMemoryGroupMemberRepository,
+        GroupStoreGroupMemberRepository,
       );
 
       expect(planRepository).toBeInstanceOf(InMemoryPlanRepository);
@@ -101,24 +109,17 @@ describe('PlansModule dependency injection', () => {
       store.revisions.set(revision.id, revision);
       store.publications.set(publication.id, publication);
 
-      const group: Group = {
-        id: 'group-di-test',
-        budgetVnd: 5_000_000,
-      };
+      groupStore.seedGroup('group-di-test', {
+        totalBudgetVnd: 5_000_000,
+        ownerId: 'user-1',
+      });
 
-      const member: GroupMember = {
-        groupId: group.id,
+      groupStore.seedMember('group-di-test', {
         userId: 'user-1',
-        status: 'active',
+        role: 'owner',
         spendingCapVnd: 2_000_000,
-      };
+      });
 
-      store.groups.set(group.id, group);
-
-      store.groupMembers.set(
-        JSON.stringify([member.groupId, member.userId]),
-        member,
-      );
       await expect(planRepository.findById(plan.id)).resolves.toEqual(plan);
 
       await expect(revisionRepository.findById(revision.id)).resolves.toEqual(
@@ -136,15 +137,30 @@ describe('PlansModule dependency injection', () => {
         ),
       ).resolves.toEqual(publication);
 
-      await expect(groupRepository.findById(group.id)).resolves.toEqual(group);
+      await expect(groupRepository.findById('group-di-test')).resolves.toEqual({
+        id: 'group-di-test',
+        budgetVnd: 5_000_000,
+      });
 
       await expect(
-        groupMemberRepository.findByGroupAndUser(member.groupId, member.userId),
-      ).resolves.toEqual(member);
+        groupMemberRepository.findByGroupAndUser('group-di-test', 'user-1'),
+      ).resolves.toEqual({
+        groupId: 'group-di-test',
+        userId: 'user-1',
+        status: 'active',
+        spendingCapVnd: 2_000_000,
+      });
 
       await expect(
-        groupMemberRepository.findByGroupId(group.id),
-      ).resolves.toEqual([member]);
+        groupMemberRepository.findByGroupId('group-di-test'),
+      ).resolves.toEqual([
+        {
+          groupId: 'group-di-test',
+          userId: 'user-1',
+          status: 'active',
+          spendingCapVnd: 2_000_000,
+        },
+      ]);
     } finally {
       await moduleRef.close();
     }

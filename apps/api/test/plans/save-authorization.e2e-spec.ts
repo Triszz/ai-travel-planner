@@ -4,10 +4,13 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createTestApp } from '../support/create-test-app.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
 
 describe('POST /api/v1/plans/:planId/save — authorization', () => {
   let app: INestApplication;
   let store: InMemoryStore;
+  let groups: InMemoryGroupStore;
 
   const planId = '550e8400-e29b-41d4-a716-446655440000';
   const groupId = '660e8400-e29b-41d4-a716-446655440000';
@@ -24,11 +27,12 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
   beforeEach(async () => {
     app = await createTestApp();
     store = app.get(InMemoryStore);
+    groups = app.get<InMemoryGroupStore>(GROUP_STORE);
 
     store.plans.set(plan.id, plan);
-    store.groups.set(groupId, {
-      id: groupId,
-      budgetVnd: 5_000_000,
+    groups.seedGroup(groupId, {
+      totalBudgetVnd: 5_000_000,
+      ownerId: 'owner-user',
     });
 
     const revision = {
@@ -48,8 +52,7 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
   });
 
   function addMember(userId: string, status: 'active' | 'inactive') {
-    store.groupMembers.set(JSON.stringify([groupId, userId]), {
-      groupId,
+    groups.seedMember(groupId, {
       userId,
       status,
       spendingCapVnd: 2_000_000,
@@ -133,7 +136,7 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
 
     const foreign = await saveAs('member-token');
 
-    store.groupMembers.delete(JSON.stringify([groupId, 'owner-user']));
+    groups.removeMember(groupId, 'owner-user');
 
     const inactiveOwner = await saveAs('owner-token');
 
@@ -183,7 +186,7 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
     addMember('owner-user', 'active');
 
     // Keep the plan's groupId, but remove the actual group.
-    store.groups.delete(groupId);
+    groups.removeGroup(groupId);
 
     const response = await saveAs('owner-token');
 

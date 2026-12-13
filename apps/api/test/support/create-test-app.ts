@@ -3,9 +3,16 @@ import { Test } from '@nestjs/testing';
 import { AppModule } from '../../src/app.module.js';
 import { ACCESS_TOKEN_VERIFIER } from '../../src/auth/access-token-verifier.js';
 import { InvalidAccessTokenError } from '../../src/auth/invalid-access-token.error.js';
+import { GROUP_STORE } from '../../src/groups/group.store.js';
+import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { configureApp } from '../../src/configure-app.js';
 
 export async function createTestApp() {
+  // The one group store of the application, in memory for the HTTP tests.
+  // Groups, drafts and Save all read it, so a group created through the API
+  // is the group a plan is checked against.
+  const groupStore = new InMemoryGroupStore();
+
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
@@ -28,6 +35,8 @@ export async function createTestApp() {
         return { userId };
       },
     })
+    .overrideProvider(GROUP_STORE)
+    .useValue(groupStore)
     .compile();
 
   const app = moduleFixture.createNestApplication({
