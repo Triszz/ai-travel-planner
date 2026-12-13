@@ -363,14 +363,22 @@ export class PlansController {
       });
     }
 
-    // 3. An existing plan must have a group association.
-    if (!plan.groupId) {
+    // 3. An existing plan must have a valid group association. A group that is
+    // gone is a lifecycle conflict (409), not a hidden resource: the contract
+    // requires plan-state-conflict for a plan without a valid group.
+    const group =
+      plan.groupId === null
+        ? null
+        : await this.groupRepository.findById(plan.groupId);
+
+    if (plan.groupId === null || group === null) {
       throw new ProblemDetailsException({
         status: 409,
         type: 'plan-state-conflict',
         code: 'PLAN_STATE_CONFLICT',
         title: 'Conflict',
         detail: 'The plan does not have a valid group association.',
+        extensions: { state: 'GROUP_NOT_FOUND' },
       });
     }
 
