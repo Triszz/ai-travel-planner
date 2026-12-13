@@ -9,6 +9,7 @@ import type {
   ModelResponse,
 } from '../port/model-provider.js';
 import { AgentLoop, AGENT_LIMITS } from './agent-loop.js';
+import type { RunLogEntry } from './run-log.js';
 
 const context = { userId: 'u1', groupId: null };
 
@@ -812,5 +813,116 @@ describe('AgentLoop', () => {
     });
     // Identity is never part of a tool's arguments.
     expect(Object.keys(weather?.argumentSchema ?? {})).not.toContain('userId');
+  });
+
+  it('AL-26: one run log entry is emitted for a completed run, with its id', async () => {
+    const entries: RunLogEntry[] = [];
+    const model = fakeModel([{ kind: 'final', content: validDraft }]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onRunLogged: (entry) => entries.push(entry),
+      runLogIdentity: {
+        runId: 'run-1',
+        requestId: 'req-1',
+        userId: 'u1',
+        groupId: null,
+      },
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      runId: 'run-1',
+      requestId: 'req-1',
+      userId: 'u1',
+      status: 'completed',
+      limitReached: null,
+    });
+  });
+
+  it('AL-27: a limit hit is logged once, with the limit and the calls made', async () => {
+    const entries: RunLogEntry[] = [];
+    const model = fakeModel(
+      Array.from({ length: 13 }, () => toolCall('get_weather')),
+    );
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onRunLogged: (entry) => entries.push(entry),
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.limitReached).toBe('TOOL_CALLS');
+    expect(entries[0]?.toolCalls).toHaveLength(12);
+  });
+
+  it('AL-28: a provider error is still logged', async () => {
+    const entries: RunLogEntry[] = [];
+    const model = fakeModel([{ kind: 'error', message: 'provider exploded' }]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onRunLogged: (entry) => entries.push(entry),
+    });
+
+    await agent.run('Plan a day', context);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.status).toBe('failed');
+  });
+
+  it('AL-29: a throwing log sink never fails the run', async () => {
+    const model = fakeModel([{ kind: 'final', content: validDraft }]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onRunLogged: () => {
+        throw new Error('disk full');
+      },
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    expect(result.status).toBe('completed');
+  });
+
+  it('AL-30: the logged entry carries no prompt, model output or tool result', async () => {
+    const entries: RunLogEntry[] = [];
+    const model = fakeModel([
+      toolCall('get_weather'),
+      { kind: 'final', content: validDraft },
+    ]);
+    const tools = registry();
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: tools.registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      onRunLogged: (entry) => entries.push(entry),
+    });
+
+    await agent.run('Plan a secret museum day for anna@example.com', context);
+
+    const serialized = JSON.stringify(entries);
+
+    expect(serialized).not.toContain('anna@example.com');
+    expect(serialized).not.toContain('secret museum');
+    expect(serialized).not.toContain('p001');
   });
 });
