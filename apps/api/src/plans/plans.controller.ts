@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
+  Body,
   Controller,
+  Get,
+  Inject,
   Param,
+  Patch,
   Post,
   Req,
   Res,
   UseGuards,
-  Inject,
 } from '@nestjs/common';
 import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import type { RawBodyRequest } from '@nestjs/common';
@@ -28,6 +31,14 @@ import type { PlanRevisionRepository } from './repositories/plan-revision.reposi
 import type { PublicationRepository } from './repositories/publication.repository.js';
 import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
 import { createProblemDetailsResponse } from '../common/http/problem-details-response.js';
+import { PlanDraftService } from './plan-draft.service.js';
+import {
+  parseCreatePlanBody,
+  parseUpdatePlanBody,
+  PlanDraftRequestError,
+} from './plan-draft.request.js';
+import { isPlanId, isStrongEtag } from './plan-id.js';
+
 @Controller('plans')
 @UseGuards(AuthenticationGuard)
 export class PlansController {
@@ -50,16 +61,129 @@ export class PlansController {
     private readonly publicationRepository: PublicationRepository,
 
     private readonly store: InMemoryStore,
+
+    private readonly planDrafts: PlanDraftService,
   ) {}
+
+  /**
+   * `POST /api/v1/plans`: creates the caller's private draft.
+   *
+   * The body carries the schedule and an optional group; the owner always comes
+   * from the session.
+   */
+  @Post()
+  async createDraft(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() body: unknown,
+  ) {
+    const userId = (request as Request & { user: { userId: string } }).user
+      .userId;
+
+    let input;
+
+    try {
+      input = parseCreatePlanBody(body);
+    } catch (error) {
+      if (error instanceof PlanDraftRequestError) {
+        throw new ProblemDetailsException(error.problem);
+      }
+
+      throw error;
+    }
+
+    const draft = await this.planDrafts.create(userId, input);
+
+    response
+      .status(201)
+      .set({ ETag: draft.etag, Location: `/api/v1/plans/${draft.planId}` });
+
+    return draft;
+  }
+
+  /** `GET /api/v1/plans/:planId`: the owner's draft with its ETag. */
+  @Get(':planId')
+  async getDraft(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('planId') planId: string,
+  ) {
+    const userId = (request as Request & { user: { userId: string } }).user
+      .userId;
+
+    const draft = await this.planDrafts.get(userId, planId);
+
+    // The strong ETag of the revision is this endpoint's own header: without
+    // it Express would answer with a weak hash of the body, which If-Match
+    // must reject.
+    response.setHeader('ETag', draft.etag);
+
+    return draft;
+  }
+
+  /**
+   * `PATCH /api/v1/plans/:planId`: replaces the schedule with a new revision.
+   *
+   * This is the backend of both confirmations. `If-Match` is mandatory, so an
+   * edit never silently overwrites a newer revision the user has not seen.
+   */
+  @Patch(':planId')
+  async updateDraft(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('planId') planId: string,
+    @Body() body: unknown,
+  ) {
+    const userId = (request as Request & { user: { userId: string } }).user
+      .userId;
+
+    const ifMatch = request.headers['if-match'];
+
+    if (ifMatch === undefined) {
+      throw new ProblemDetailsException({
+        status: 428,
+        type: 'precondition-required',
+        code: 'PRECONDITION_REQUIRED',
+        title: 'Precondition Required',
+        detail: 'The If-Match header is required.',
+      });
+    }
+
+    if (typeof ifMatch !== 'string' || !isStrongEtag(ifMatch)) {
+      throw new ProblemDetailsException({
+        status: 400,
+        type: 'invalid-if-match',
+        code: 'INVALID_IF_MATCH',
+        title: 'Bad Request',
+        detail: 'If-Match must contain exactly one supported strong ETag.',
+      });
+    }
+
+    let input;
+
+    try {
+      input = parseUpdatePlanBody(body);
+    } catch (error) {
+      if (error instanceof PlanDraftRequestError) {
+        throw new ProblemDetailsException(error.problem);
+      }
+
+      throw error;
+    }
+
+    const draft = await this.planDrafts.update(userId, planId, ifMatch, input);
+
+    response.setHeader('ETag', draft.etag);
+
+    return draft;
+  }
+
   private validateRequest(
     planId: string,
     request: RawBodyRequest<Request>,
   ): void {
     // 1. Validate UUID
-    const uuidPattern =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (!uuidPattern.test(planId)) {
+    if (!isPlanId(planId)) {
       throw new ProblemDetailsException({
         status: 400,
         type: 'invalid-plan-id',
@@ -128,10 +252,7 @@ export class PlansController {
       });
     }
 
-    if (
-      typeof ifMatch !== 'string' ||
-      !/^"[\x21\x23-\x7E\x80-\xFF]+"$/.test(ifMatch)
-    ) {
+    if (typeof ifMatch !== 'string' || !isStrongEtag(ifMatch)) {
       throw new ProblemDetailsException({
         status: 400,
         type: 'invalid-if-match',
@@ -327,6 +448,7 @@ export class PlansController {
       fingerprint,
       expiresAt: Date.now() + 24 * 60 * 60 * 1000,
     });
+
     try {
       const revision = await this.planRevisionRepository.findByEtag(
         planId,

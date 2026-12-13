@@ -15,11 +15,21 @@ export class InMemoryPublicationRepository implements PublicationRepository {
         publication.planId === planId &&
         publication.revisionId === revisionId
       ) {
-        return publication;
+        return structuredClone(publication);
       }
     }
 
     return null;
+  }
+
+  async findByGroupId(groupId: string): Promise<Publication[]> {
+    return [...this.store.publications.values()]
+      .filter((publication) => publication.groupId === groupId)
+      .sort(
+        (left, right) =>
+          left.publishedAt.getTime() - right.publishedAt.getTime(),
+      )
+      .map((publication) => structuredClone(publication));
   }
 
   async create(publication: Publication): Promise<Publication> {
@@ -39,8 +49,8 @@ export class InMemoryPublicationRepository implements PublicationRepository {
       throw new Error(`Publication ID already exists: ${publication.id}`);
     }
 
-    this.store.publications.set(publication.id, publication);
+    this.store.publications.set(publication.id, structuredClone(publication));
 
-    return publication;
+    return structuredClone(publication);
   }
 }

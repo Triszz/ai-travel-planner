@@ -6,5 +6,8 @@ export interface PublicationRepository {
     revisionId: string,
   ): Promise<Publication | null>;
 
+  /** Every publication of a group, oldest first. */
+  findByGroupId(groupId: string): Promise<Publication[]>;
+
   create(publication: Publication): Promise<Publication>;
 }
