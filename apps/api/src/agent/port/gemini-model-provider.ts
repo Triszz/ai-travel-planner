@@ -30,12 +30,16 @@ export const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
 export const GEMINI_MODEL_ENV = 'GEMINI_MODEL';
 
 /**
- * The verified Free Tier model (docs/models, docs/pricing, checked 2026-12-11).
+ * The default model (docs/models, docs/pricing, checked 2026-12-13).
  *
- * It is a stable Flash model, free of charge on the Free Tier, with function
- * calling. Preview models are avoided: they may have billing enabled.
+ * `gemini-3.5-flash-lite` is a stable Flash-Lite model, free of charge on the
+ * Free Tier, with function calling. It was chosen over the larger Flash models
+ * for this agent: the loop calls the model repeatedly and every hard rule
+ * (money, plan rules, argument checks) runs in backend code, so latency and
+ * quota matter more than raw model size. The 90-second run deadline makes a
+ * ~600 ms model far safer than a ~24 s one.
  */
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 /** Thrown when the key is absent. It names the variable, never a value. */
 export class MissingGeminiApiKeyError extends Error {
