@@ -636,3 +636,33 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** Ran `npm test`, `npm run format:check`, `npm run typecheck` and `npm run lint` at the root; all pass (unit 853+, E2E 342). The README now states the Free Tier quota (5 RPM, 250K input TPM, 20 RPD for `gemini-3.6-flash`, checked 2026-12-13) and the arithmetic: at most 3 model requests per plan, $0 each on the Free Tier, so $0 per plan and about 6 full plans per day.
 
 **Remaining limitations:** The run log is a file, not a queryable store, and it has no rotation. The trace/dashboard of PA#4 is not built. Type-aware lint still reports pre-existing warnings on this Windows host.
+
+## 2026-12-13 - Milestone 5: two confirmations (draft, pin/remove, review, Save)
+
+**Tool:** Cursor (Grok).
+
+**Asked for:** Do M5 ("Two confirmations": confirmation 1 after the candidate list, confirmation 2 before Save, with the per-member spending visible and the schedule editable) on `main`, reading the PA#3 rubric and `AGENTS.md` first.
+
+**Decisions (also in `docs/DECISIONS.md`, M5-A to M5-E):** The draft is a persisted plan revision, not an in-memory run, so confirmation 1 and confirmation 2 can be separate requests. Privacy before Save is enforced by ownership: any other caller, member or not, gets the same `404 plan-not-found`, so a draft's existence is not revealed. No new contract document was written; the endpoint shapes follow the existing Save contract and its test matrix. The web client got a minimal sign-in page that keeps the token in an http-only cookie.
+
+**Changed:**
+- `plans/plan-id.ts`: UUID and strong-ETag validation, shared by the controller and the service.
+- `plans/plan-draft.service.ts`: create, read, edit (new revision, new strong ETag, `If-Match` required) and the group publication list. A stale ETag is `412` with the current ETag in the header; an archived or deleted plan is `409`. The cost preview comes from the existing `calculateBudget`, never from a model.
+- `plans/plans.controller.ts`: `POST /plans`, `GET /plans/:planId`, `PATCH /plans/:planId`. The ETag is set explicitly, because Express otherwise replaces a strong revision ETag with a weak body hash.
+- `plans/group-publications.controller.ts`: `GET /groups/:groupId/publications`, active members only.
+- Repositories (`plan`, `plan-revision`, `publication`): the in-memory implementations gained the create/update/find methods the draft lifecycle needs. The interfaces are unchanged for every existing caller.
+- Web: `lib/session.ts` (http-only cookie), `app/auth-actions.ts`, `app/login/page.tsx`, `app/plan/page.tsx` (the request form), `app/plan/actions.ts` (the three server actions), `app/plan/[planId]/load-draft.ts`, `app/plan/[planId]/candidates/page.tsx` (confirmation 1), `app/plan/[planId]/review/page.tsx` (confirmation 2 with the cost breakdown and Save), `app/groups/[groupId]/page.tsx`, `components/stop-row.tsx`.
+- Tests: `test/plans/draft-lifecycle.e2e-spec.ts`, 22 cases (D-01 to D-22): creation and revision 1, strict body validation, foreign group 404, owner-only read, other member and stranger both 404, malformed id, backend cost preview, missing price, `428` without `If-Match`, `412` with a stale one, revision increment, pin/remove effect, archived `409`, empty publications before Save, visible after Save, non-member 404, and Save validating the user-edited revision rather than the agent's original output.
+
+**Rejected:**
+- Keeping the draft in memory: confirmation 1 and 2 are two requests, and the rubric requires the other member to be unable to read it before Save.
+- `403` for another member's draft: it would confirm that the plan exists.
+- Saving straight from the agent output: the user must be able to pin, remove and retime stops, and Save must validate what they saw.
+- A client-side token in `localStorage`: the token stays in an http-only cookie the browser cannot read.
+- A new contract document: the team's decision was to implement against the existing Save contract.
+
+**Found by running, not by reading:** `GET`/`PATCH` returned `W/"393-..."` instead of the revision ETag, because Express computes its own weak hash when the body is sent; the controller now sets the header explicitly. The web typecheck caught relative import depths in the new nested pages.
+
+**By hand:** `npm run lint`, `npm run format:check`, `npm run typecheck` and `npm test` at the root; all pass (881 unit + 420 E2E).
+
+**Remaining limitations:** The draft has no expiry or garbage collection, so abandoned drafts stay in the store. The web pages have no browser-level test; they are covered by typecheck and lint only. The in-memory repositories keep the domain testable, but the Prisma-backed ones for drafts are still the PA#2 shapes.
