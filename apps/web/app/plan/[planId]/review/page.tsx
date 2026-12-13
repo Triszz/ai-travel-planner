@@ -95,8 +95,10 @@ export default async function ReviewPage({
         {draft.cost.status === "computed" ? (
           <>
             <p className="mt-1 text-sm">
-              Tổng: <strong>{formatVnd(draft.cost.groupTotal)}</strong> / ngân
-              sách nhóm {formatVnd(draft.cost.groupBudget)}
+              Tổng: <strong>{formatVnd(draft.cost.groupTotal)}</strong>
+              {draft.cost.groupBudget === null
+                ? ""
+                : ` / ngân sách nhóm ${formatVnd(draft.cost.groupBudget)}`}
             </p>
             <ul className="mt-2 text-sm">
               {draft.cost.memberSpending.map((entry) => (

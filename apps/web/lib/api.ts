@@ -151,7 +151,8 @@ export type CostPreview =
       readonly status: "computed";
       readonly currency: "VND";
       readonly groupTotal: number;
-      readonly groupBudget: number;
+      /** `null` when the plan has no group budget to compare against. */
+      readonly groupBudget: number | null;
       readonly lowestMemberSpendingCap: number | null;
       readonly memberSpending: readonly {
         readonly memberId: string;
@@ -350,6 +351,31 @@ export async function login(
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as LoginResponse;
+}
+
+/**
+ * `POST /auth/register`: creates an account and returns its access token.
+ *
+ * The display name is the only profile field the API stores; the email is
+ * never returned.
+ */
+export async function register(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<LoginResponse> {
+  const response = await fetch(`${getApiUrl()}/api/v1/auth/register`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, displayName }),
     cache: "no-store",
   });
 

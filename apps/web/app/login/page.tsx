@@ -74,6 +74,12 @@ export default async function LoginPage({
       </form>
 
       <p className="mt-6 text-sm">
+        Chưa có tài khoản?{" "}
+        <Link href="/register" className="underline">
+          Đăng ký
+        </Link>
+      </p>
+      <p className="mt-2 text-sm">
         <Link href="/" className="underline">
           Về trang chủ
         </Link>
