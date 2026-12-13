@@ -1,9 +1,16 @@
 import { Module } from '@nestjs/common';
+import { join } from 'node:path';
 
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import { GroupsModule } from '../groups/groups.module.js';
 import { GROUP_STORE, type GroupStore } from '../groups/group.store.js';
+import { PlacesModule } from '../places/places.module.js';
+import { PLACE_REPOSITORY } from '../places/repositories/repository.tokens.js';
+import type { PlaceRepository } from '../places/repositories/place.repository.js';
+import { createReferenceDataLoader } from '../agent/http/reference-data.js';
+import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-matrix.js';
+import { rainAt as lookupRain } from '../agent/domain/weather.js';
 import { PlansController } from './plans.controller.js';
 import { GroupPublicationsController } from './group-publications.controller.js';
 
@@ -24,6 +31,7 @@ import {
   GROUP_REPOSITORY,
   GROUP_MEMBER_REPOSITORY,
   BUDGET_DATA_PROVIDER,
+  PLAN_RULE_SOURCES,
 } from './repositories/repository.tokens.js';
 
 import { InMemoryPricedItemProvider } from './repositories/in-memory/in-memory-priced-item.provider.js';
@@ -41,9 +49,23 @@ import type { PublicationRepository } from './repositories/publication.repositor
 
 import { DefaultPlanValidator } from './domain/plan-validator.impl.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
+import type { PlanRuleSources } from './domain/plan-validator.js';
 import { PlanDraftService } from './plan-draft.service.js';
+
+/**
+ * The trusted sources the M6 rules read at Save.
+ *
+ * The same repositories and reference files the agent tools use: places from
+ * `PLACE_REPOSITORY`, travel time and weather from `data/*.json`. A missing
+ * matrix entry or a missing rain hour answers `null`, which the rules report
+ * as a violation rather than treating as zero.
+ */
+function defaultDataDir(): string {
+  return join(process.cwd(), '..', '..', 'data');
+}
+
 @Module({
-  imports: [AuthModule, GroupsModule],
+  imports: [AuthModule, GroupsModule, PlacesModule],
   controllers: [PlansController, GroupPublicationsController],
   providers: [
     AuthenticationGuard,
@@ -113,10 +135,45 @@ import { PlanDraftService } from './plan-draft.service.js';
       ],
     },
     {
+      provide: PLAN_RULE_SOURCES,
+      useFactory: (places: PlaceRepository): PlanRuleSources => {
+        const referenceData = createReferenceDataLoader(defaultDataDir());
+
+        return {
+          findPlace: (placeId) => places.findById(placeId),
+          travelMinutes: async (from, to) => {
+            const { travelMatrix } = await referenceData();
+
+            if (!travelMatrix) {
+              return null;
+            }
+
+            const found = lookupTravelMinutes(travelMatrix, from, to);
+
+            return found.kind === 'found' ? found.minutes : null;
+          },
+          rainAt: async (date, hour) => {
+            const { weather } = await referenceData();
+
+            if (!weather) {
+              return null;
+            }
+
+            const found = lookupRain(weather, date, hour);
+
+            return found.kind === 'found' ? found.percent : null;
+          },
+        };
+      },
+      inject: [PLACE_REPOSITORY],
+    },
+    {
       provide: DefaultPlanValidator,
-      useFactory: (budgetDataProvider: BudgetDataProvider) =>
-        new DefaultPlanValidator(budgetDataProvider),
-      inject: [BUDGET_DATA_PROVIDER],
+      useFactory: (
+        budgetDataProvider: BudgetDataProvider,
+        ruleSources: PlanRuleSources,
+      ) => new DefaultPlanValidator(budgetDataProvider, ruleSources),
+      inject: [BUDGET_DATA_PROVIDER, PLAN_RULE_SOURCES],
     },
     {
       // The draft lifecycle around Save: create, read, edit (both

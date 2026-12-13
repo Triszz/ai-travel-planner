@@ -86,14 +86,20 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
   });
 
   const planRepository = new InMemoryPlanRepository(store);
-  const validator = new DefaultPlanValidator(
-    new InMemoryBudgetDataProvider(
-      planRepository,
-      new InMemoryGroupRepository(store),
-      new InMemoryGroupMemberRepository(store),
-      new InMemoryPricedItemProvider(store),
-    ),
-  );
+  const validatorFor = (placesRepository: InMemoryPlaceRepository) =>
+    new DefaultPlanValidator(
+      new InMemoryBudgetDataProvider(
+        planRepository,
+        new InMemoryGroupRepository(store),
+        new InMemoryGroupMemberRepository(store),
+        new InMemoryPricedItemProvider(store),
+      ),
+      {
+        findPlace: (placeId) => placesRepository.findById(placeId),
+        travelMinutes: async () => 10,
+        rainAt: async () => 0,
+      },
+    );
 
   const hours = buildOpeningHours({
     mon: options.closedMondays ? [] : [['09:00', '17:00']],
@@ -143,6 +149,7 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
   ]);
 
   const groups = new InMemoryGroupStore();
+  const validator = validatorFor(places);
 
   // The request's participants must be real members of this group, or `for`
   // naming them is a SCHEMA violation (eval.mjs:425) rather than a cost.
