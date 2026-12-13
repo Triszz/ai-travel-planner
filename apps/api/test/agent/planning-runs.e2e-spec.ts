@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import request from 'supertest';
 
 import { AGENT_MODEL } from '../../src/agent/http/agent.module.js';
@@ -195,5 +199,56 @@ describe('POST /api/v1/planning-runs', () => {
       .set('Authorization', await token());
 
     expect(second.status).toBe(404);
+  });
+
+  it('EP-11: the returned run id is the id written to the run log', async () => {
+    const logPath = join(tmpdir(), `agent-runs-${randomUUID()}.jsonl`);
+    const previous = process.env.AGENT_RUN_LOG_PATH;
+
+    process.env.AGENT_RUN_LOG_PATH = logPath;
+
+    // The sink path is read when the module is built, so this needs its own app.
+    const created = await createAuthTestApp({
+      overrides: [
+        {
+          token: AGENT_MODEL,
+          value: {
+            id: 'fake-model',
+            complete: async () => ({ kind: 'final', content: validDraft }),
+          } satisfies ModelProvider,
+        },
+      ],
+    });
+
+    try {
+      // A token is signed by this app's own keys, so the user is registered here.
+      const auth = await registerUser(created.app, 'LogUser');
+
+      const response = await request(created.app.getHttpServer())
+        .post('/api/v1/planning-runs')
+        .set('Authorization', auth.bearer)
+        .send({ prompt: 'A museum day', date: '2026-12-14' });
+
+      expect(response.status).toBe(201);
+
+      const lines = readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.runId).toBe(response.body.runId);
+      // The log says nothing about the prompt or the draft.
+      expect(readFileSync(logPath, 'utf8')).not.toContain('museum day');
+    } finally {
+      await created.close();
+      rmSync(logPath, { force: true });
+
+      if (previous === undefined) {
+        delete process.env.AGENT_RUN_LOG_PATH;
+      } else {
+        process.env.AGENT_RUN_LOG_PATH = previous;
+      }
+    }
   });
 });

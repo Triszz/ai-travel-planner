@@ -31,7 +31,15 @@ export interface PlanningRunView {
 
 export interface PlanningRunDependencies {
   readonly groups: GroupStore;
-  readonly loopFor: (groupId: string | null) => AgentLoop;
+  readonly loopFor: (
+    groupId: string | null,
+    identity?: {
+      readonly runId: string;
+      readonly requestId: string;
+      readonly userId: string;
+      readonly groupId: string | null;
+    },
+  ) => AgentLoop;
 }
 
 export class PlanningRunService {
@@ -70,16 +78,23 @@ export class PlanningRunService {
     //
     // When U1 lands, the loader fills these three fields from the stored
     // request; nothing else in the chain has to change.
+    const runId = randomUUID();
+    const requestId = runId;
     const context: ToolContext = {
       userId,
       groupId: input.groupId,
-      requestId: randomUUID(),
+      requestId,
       dates: [input.date],
       asOf: input.date,
     };
 
     const result = await this.deps
-      .loopFor(input.groupId)
+      .loopFor(input.groupId, {
+        runId,
+        requestId,
+        userId,
+        groupId: input.groupId,
+      })
       .run(`Plan ${input.date}: ${input.prompt}`, context);
 
     // A run that produced nothing usable is a failure, not an empty success.
@@ -95,7 +110,7 @@ export class PlanningRunService {
     }
 
     return {
-      runId: randomUUID(),
+      runId,
       status: result.status,
       draft: result.draft,
       warnings: result.warnings,

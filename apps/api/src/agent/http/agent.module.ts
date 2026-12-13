@@ -22,6 +22,7 @@ import {
 import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
+import { createFileRunLogSink } from './run-log.sink.js';
 import { buildAgentLoop } from './agent.composition.js';
 import { PlanningRunService } from './planning-run.service.js';
 import { PlanningRunsController } from './planning-runs.controller.js';
@@ -88,8 +89,20 @@ function defaultDataDir(): string {
         model: ModelProvider,
       ) => {
         const referenceData = createReferenceDataLoader(defaultDataDir());
+        const runLogPath =
+          process.env.AGENT_RUN_LOG_PATH ??
+          join(process.cwd(), 'logs', 'agent-runs.jsonl');
+        const onRunLogged = createFileRunLogSink(runLogPath);
 
-        return (groupId: string | null) =>
+        return (
+          groupId: string | null,
+          identity?: {
+            readonly runId: string;
+            readonly requestId: string;
+            readonly userId: string;
+            readonly groupId: string | null;
+          },
+        ) =>
           buildAgentLoop(
             {
               places,
@@ -100,6 +113,9 @@ function defaultDataDir(): string {
               now: () => Date.now(),
             },
             groupId,
+            identity === undefined
+              ? { onRunLogged }
+              : { runLogIdentity: identity, onRunLogged },
           );
       },
       inject: [
@@ -113,7 +129,15 @@ function defaultDataDir(): string {
       provide: PlanningRunService,
       useFactory: (
         groups: GroupStore,
-        loopFor: (groupId: string | null) => ReturnType<typeof buildAgentLoop>,
+        loopFor: (
+          groupId: string | null,
+          identity?: {
+            readonly runId: string;
+            readonly requestId: string;
+            readonly userId: string;
+            readonly groupId: string | null;
+          },
+        ) => ReturnType<typeof buildAgentLoop>,
       ) => new PlanningRunService({ groups, loopFor }),
       inject: [GROUP_STORE, AGENT_LOOP_FOR],
     },

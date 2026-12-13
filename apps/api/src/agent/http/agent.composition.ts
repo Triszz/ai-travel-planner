@@ -23,7 +23,11 @@ import { travelMinutes } from '../domain/travel-matrix.js';
 import { IncompleteRequestContextError } from '../domain/request-context.js';
 import { missingRainCoverage, rainAt } from '../domain/weather.js';
 import type { ModelProvider } from '../port/model-provider.js';
-import { AgentLoop, type DraftValidator } from '../loop/agent-loop.js';
+import {
+  AgentLoop,
+  type AgentLoopOptions,
+  type DraftValidator,
+} from '../loop/agent-loop.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { computeCostTool } from '../tools/compute-cost.tool.js';
 import { getMenuTool } from '../tools/get-menu.tool.js';
@@ -512,11 +516,21 @@ export function buildDraftValidator(
 export function buildAgentLoop(
   deps: AgentDependencies,
   groupId: string | null,
+  options: {
+    readonly runLogIdentity?: AgentLoopOptions['runLogIdentity'];
+    readonly onRunLogged?: AgentLoopOptions['onRunLogged'];
+  } = {},
 ): AgentLoop {
   return new AgentLoop({
     model: deps.model,
     registry: buildToolRegistry(deps, groupId),
     now: deps.now,
     validateDraft: buildDraftValidator(deps, groupId),
+    ...(options.runLogIdentity === undefined
+      ? {}
+      : { runLogIdentity: options.runLogIdentity }),
+    ...(options.onRunLogged === undefined
+      ? {}
+      : { onRunLogged: options.onRunLogged }),
   });
 }
