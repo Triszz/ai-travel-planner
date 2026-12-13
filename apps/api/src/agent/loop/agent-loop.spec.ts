@@ -147,6 +147,35 @@ describe('AgentLoop', () => {
     expect(result.status).toBe('completed');
   });
 
+  it('AL-01b: a provider signature on a call survives into the assistant message', async () => {
+    // Gemini 3 attaches an opaque token to every function call and rejects the
+    // next turn if it is missing, so the loop must carry it through unchanged.
+    const { agent, requests } = loop([
+      {
+        kind: 'tool-calls',
+        calls: [
+          {
+            id: 'c1',
+            name: 'get_weather',
+            arguments: { date: '2026-12-14' },
+            signature: 'opaque-token',
+          },
+        ],
+      },
+      { kind: 'final', content: validDraft },
+    ]);
+
+    await agent.run('Plan a day', context);
+
+    const assistant = requests[1]?.messages.find(
+      (message) => message.role === 'assistant',
+    );
+
+    expect(
+      assistant?.role === 'assistant' ? assistant.toolCalls?.[0] : undefined,
+    ).toMatchObject({ id: 'c1', signature: 'opaque-token' });
+  });
+
   it('AL-02: an unknown tool name is rejected, not executed', async () => {
     const { agent, executed } = loop([
       toolCall('delete_everything'),
