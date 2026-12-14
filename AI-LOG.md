@@ -666,3 +666,30 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** `npm run lint`, `npm run format:check`, `npm run typecheck` and `npm test` at the root; all pass (881 unit + 420 E2E).
 
 **Remaining limitations:** The draft has no expiry or garbage collection, so abandoned drafts stay in the store. The web pages have no browser-level test; they are covered by typecheck and lint only. The in-memory repositories keep the domain testable, but the Prisma-backed ones for drafts are still the PA#2 shapes.
+
+## 2026-12-14 - Milestone 7: CLI agent, reproducible runs and evaluation
+
+**Tool:** Cursor (Grok).
+
+**Asked for:** Do M7 on a dedicated branch (`feat/m7-cli-agent-eval`): one command that runs the real agent over a data folder and a requests file, writes `plans.jsonl` and `tool-log.jsonl`, reads weather from the data folder instead of the live forecast, runs the official dev set, scores the artifacts with the unchanged `travel-eval/eval.mjs`, and documents the run.
+
+**Kept:** The existing production pieces, unchanged: the `AgentLoop` (limits, repair rounds, deadline), the seven-tool `ToolRegistry`, `buildToolRegistry`/`buildDraftValidator` from `agent.composition.ts`, `DefaultPlanValidator`, `calculateBudget`, the strict dataset parser, and the weather/travel-matrix loaders. The CLI is an adapter that composes them, not a second agent.
+
+**Changed:**
+- `agent/loop/agent-loop.ts`: one optional `onToolCall` observer, called at the point a call is dispatched with the model's raw arguments and the registry's own outcome (`seq`, `id`, `name`, `arguments`, `ok`, `code`). A throwing observer never fails a run. This is what makes the tool log real rather than reconstructed.
+- `agent/domain/tool-arguments.ts` and the `stops` argument of `compute_cost`/`validate_plan`: `stops` is now declared to the model as an array (`kind: 'array'`), matching `travel-eval/README.md` and `eval.mjs`, which score a JSON *string* as a wrongly structured call. The parser still accepts both an array and JSON text.
+- `agent/port/gemini-model-provider.ts`: translates an array argument into a Gemini `ARRAY` schema.
+- New `cli/` module: `cli-arguments.ts` (strict flags), `requests.ts` (the request contract, mirroring the evaluator's validation), `offline-data.ts` (places, menu, travel matrix and weather from `--data` only), `cli-identity.ts` (request members to stored ids to aliases), `plan-record.ts` (`plans.jsonl` records, costed by `calculateBudget`), `tool-log.ts` (`tool-log.jsonl` lines), `retrying-model.ts` (bounded 429 backoff), `agent-run.cli.ts` (the orchestrator) and `agent-run.ts` (the entry point), plus the `agent:run` script.
+
+**Rejected:**
+- A separate evaluation-only planner: it would not exercise the real agent.
+- Reading weather from a live API, or falling back to it: the rubric requires the data folder, so no live provider is composed into the CLI at all.
+- Making the request's member ids the stored user ids: the agent's aliases are `me`, `m1`, ... and the dev set names its members `m1`, `m2`, ..., so the two vocabularies would silently collide and charge the wrong member. The CLI derives `cli-<requestId>-<memberId>` instead and maps back explicitly.
+- Reconstructing the tool log from the final plan: it would record calls the model never made and miss failed ones.
+- Editing `eval.mjs`, the dev set or the shared data to improve the score.
+
+**Found by running, not by reading:** the first real runs produced no plans because the model spent all 12 tool calls exploring; the prompt now states the tool budget and the reply shape. A run failed with `duplicate-item-price`, because the same menu item chosen twice at one stop was registered twice in the price table; the table is now keyed by (place, item) while the cost still counts each choice. A determinism test compared `seconds` from a real clock; it now injects a fixed one. The official eval then showed the `stops` structure problem above (62.7% of calls correct), which the array declaration fixed (99.0%).
+
+**By hand:** Ran the CLI against the official dev set with the real Gemini provider and scored the artifacts with the unchanged `travel-eval/eval.mjs`. The final recorded run planned 9 of 12 requests and the eval returned `FAIL`: 3 missing plans and a p90 time of 61.601 s; tool-call structure 99.0% (97/98), no plan over a cap or the group total. The score is reported as returned, not adjusted. Also ran the full unit suite (1001 tests), the E2E suite (434), typecheck, formatting, lint and the API build.
+
+**Remaining limitations:** Three dev requests still produced no plan, because the model hits the 12-call limit or the free tier's 429 quota before answering. The run is not deterministic: the same build produced different per-request outcomes across runs. The p90 time is just over the 60 s target. The Gemini free tier rate-limited the run, so the CLI retries with a bounded backoff.

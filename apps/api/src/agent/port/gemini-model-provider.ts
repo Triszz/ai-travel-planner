@@ -169,14 +169,19 @@ function toGeminiSchema(
 
   for (const [key, rule] of Object.entries(schema)) {
     const type =
-      rule.kind === 'integer'
-        ? 'INTEGER'
-        : rule.kind === 'enum'
-          ? 'STRING'
-          : 'STRING';
+      rule.kind === 'array'
+        ? 'ARRAY'
+        : rule.kind === 'integer'
+          ? 'INTEGER'
+          : rule.kind === 'enum'
+            ? 'STRING'
+            : 'STRING';
 
     properties[key] = {
       type,
+      // A structured list is declared as an array of anything: its inner shape
+      // is the tool parser's business, not the model schema's.
+      ...(rule.kind === 'array' ? { items: { type: 'OBJECT' } } : {}),
       ...(rule.values ? { enum: [...rule.values] } : {}),
       ...(rule.min !== undefined ? { minimum: rule.min } : {}),
       ...(rule.max !== undefined ? { maximum: rule.max } : {}),
@@ -286,11 +291,22 @@ export class GeminiModelProvider implements ModelProvider {
   }
 
   async complete(request: ModelRequest): Promise<ModelResponse> {
+    // Cancellation first: the run may already be over before a request is
+    // made, and a request that cannot be answered must not be sent.
+    if (request.signal?.aborted) {
+      return { kind: 'cancelled' };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
       Math.max(request.timeoutMs, 1),
     );
+    // The run's own cancellation is forwarded, so an abandoned request is
+    // aborted at the transport level instead of only being ignored.
+    const forwardAbort = () => controller.abort();
+
+    request.signal?.addEventListener('abort', forwardAbort, { once: true });
 
     try {
       const result = await this.client.models.generateContent({
@@ -308,6 +324,12 @@ export class GeminiModelProvider implements ModelProvider {
 
       return this.toResponse(result);
     } catch (error) {
+      // A cancellation is not a provider failure: it must not be reported as
+      // one, or the loop would treat a stopped run as a model error.
+      if (request.signal?.aborted || controller.signal.aborted) {
+        return { kind: 'cancelled' };
+      }
+
       // A raw provider message can echo the key, a URL or an internal detail,
       // so only a safe classification is surfaced, then redacted as a guard.
       const status =
@@ -334,6 +356,7 @@ export class GeminiModelProvider implements ModelProvider {
       return { kind: 'error', message };
     } finally {
       clearTimeout(timer);
+      request.signal?.removeEventListener('abort', forwardAbort);
     }
   }
 

@@ -1,0 +1,21 @@
+{
+  "requests": 12,
+  "plans": 9,
+  "failed": [
+    {
+      "requestId": "d04",
+      "reason": "the agent returned no plan"
+    },
+    {
+      "requestId": "d09",
+      "reason": "the agent returned no plan"
+    },
+    {
+      "requestId": "d11",
+      "reason": "the agent returned no plan"
+    }
+  ],
+  "toolCalls": 98,
+  "seconds": 310.658,
+  "model": "gemini:gemini-3.5-flash-lite"
+}

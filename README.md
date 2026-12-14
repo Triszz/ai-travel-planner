@@ -62,6 +62,36 @@ npm run start:dev --workspace=api
 The Python Agent is planned for PA#3.
 Its implementation and dependency setup are not available in PA#2.
 
+## CLI agent run (M7)
+
+One command runs the real agent over a data folder and a requests file, offline for the data and
+weather, and writes the artifacts the official evaluator reads:
+
+```bash
+npm run agent:run --workspace=api -- --data ../../data \
+  --requests ../../travel-eval/dev-set/requests.jsonl --out ../../m7-run
+```
+
+| Flag | Required | Meaning |
+|---|---|---|
+| `--data <dir>` | yes | `places.json`, `menu_items.json`, `travel_time_matrix.json`, `weather.json` |
+| `--requests <file>` | yes | one JSON request per line |
+| `--out <dir>` | yes | receives `plans.jsonl`, `tool-log.jsonl`, `run-summary.json` |
+| `--limit <n>` | no | only the first n requests |
+
+Weather and every place, price and travel time come from `--data`; no live service is called.
+Exit codes: `0` at least one plan, `1` no plan at all, `2` missing model configuration.
+
+Score the artifacts with the unchanged evaluator:
+
+```bash
+node travel-eval/eval.mjs --data data --requests travel-eval/dev-set/requests.jsonl \
+  --plans m7-run/dev-set-run/plans.jsonl --tools m7-run/dev-set-run/tool-log.jsonl
+```
+
+The M7 report, the committed run and its eval output are in `M7_CLI_EVAL_REPORT.md` and
+`m7-run/dev-set-run/`.
+
 ## Quality Checks
 
 These are the checks CI runs, from the repo root:

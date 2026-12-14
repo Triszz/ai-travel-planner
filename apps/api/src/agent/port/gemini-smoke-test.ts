@@ -80,7 +80,9 @@ async function main(): Promise<void> {
     );
   } else {
     console.log('result: FAILED');
-    console.log(`reason: ${response.message}`);
+    console.log(
+      `reason: ${response.kind === 'cancelled' ? 'the request was cancelled' : response.message}`,
+    );
     process.exitCode = 1;
   }
 }

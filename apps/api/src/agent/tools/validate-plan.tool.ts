@@ -21,7 +21,7 @@ import {
  */
 
 const ARGUMENTS = {
-  stops: { kind: 'string', required: true },
+  stops: { kind: 'array', required: true, items: 'any' },
 } as const;
 
 export interface Violation {
