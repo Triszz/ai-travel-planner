@@ -150,12 +150,18 @@ export function PlanningForm({
 
           <GroupHelp />
 
-          <SubmitButton
-            pendingLabel="Đang lập lịch trình…"
-            className="self-start"
-          >
-            Tạo lịch trình nháp
-          </SubmitButton>
+          <div className="mt-1 flex flex-col gap-2 border-t border-border/70 pt-4">
+            <SubmitButton
+              pendingLabel="Đang lập lịch trình…"
+              className="self-start"
+            >
+              Tạo lịch trình nháp
+            </SubmitButton>
+            <p className="text-xs text-muted-foreground">
+              Kết quả là bản nháp riêng của bạn. Chưa ai khác trong nhóm thấy
+              được cho tới khi bạn bấm Lưu.
+            </p>
+          </div>
 
           {pending && <Waiting intent={pendingIntent} />}
 
@@ -164,11 +170,6 @@ export function PlanningForm({
           )}
         </form>
       </Card>
-
-      <p className="mt-4 text-xs text-muted-foreground">
-        Kết quả là bản nháp riêng của bạn. Chưa ai khác trong nhóm thấy được cho
-        tới khi bạn bấm Lưu.
-      </p>
 
       <p className="mt-6 text-sm">
         <Link href="/" className="underline">

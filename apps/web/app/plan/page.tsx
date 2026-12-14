@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
 import { getAccessToken } from "../../lib/session";
@@ -25,6 +26,10 @@ export const instant = false;
  * putting the prompt in the URL.
  */
 export default async function PlanPage() {
+  // The date is "now", so the page cannot be prerendered: it is rendered per
+  // request, before it reads the clock and the session cookie.
+  await connection();
+
   const token = await getAccessToken();
 
   if (token === null) {
@@ -33,9 +38,10 @@ export default async function PlanPage() {
 
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-8">
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold">Lập lịch trình</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
+      <header className="mb-6 border-b border-border/70 pb-5">
+        <p className="eyebrow">Chuyến đi mới</p>
+        <h1 className="display-title mt-2 text-3xl">Lập lịch trình</h1>
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">
           Mô tả chuyến đi, agent sẽ gợi ý các điểm dừng. Bạn xem lại ở hai bước
           tiếp theo trước khi lưu.
         </p>

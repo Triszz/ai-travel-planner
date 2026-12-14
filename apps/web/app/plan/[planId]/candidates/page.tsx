@@ -130,14 +130,14 @@ export default async function CandidatesPage({
 
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-8">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        Bước 1 / 2
-      </p>
-      <h1 className="mt-1 text-2xl font-semibold">Chọn điểm dừng</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Đây là lịch trình agent vừa gợi ý. Bỏ tick để loại một điểm, sửa giờ nếu
-        cần, rồi xem lại ở bước sau.
-      </p>
+      <header className="border-b border-border/70 pb-5">
+        <p className="eyebrow">Bước 1 / 2</p>
+        <h1 className="display-title mt-2 text-3xl">Chọn điểm dừng</h1>
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">
+          Đây là lịch trình agent vừa gợi ý. Bỏ tick để loại một điểm, sửa giờ
+          nếu cần, rồi xem lại ở bước sau.
+        </p>
+      </header>
 
       <Suspense fallback={null}>
         <ErrorMessage searchParams={searchParams} />
@@ -193,7 +193,6 @@ export default async function CandidatesPage({
     </div>
   );
 }
-
 /**
  * The backend's cost preview.
  *

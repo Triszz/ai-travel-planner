@@ -11,7 +11,11 @@ import {
   readGroup,
   saveBlockers,
 } from "../../../../lib/save-prerequisites";
-import { scheduleDays, scheduleProblems } from "../../../../lib/schedule-view";
+import {
+  scheduleDays,
+  scheduleProblems,
+  weekdayOf,
+} from "../../../../lib/schedule-view";
 import { requireAccessToken } from "../../../../lib/session";
 import { StopRow } from "../../../../components/stop-row";
 import { SaveForm } from "../../../../components/travel/save-form";
@@ -100,14 +104,14 @@ export default async function ReviewPage({
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        Bước 2 / 2
-      </p>
-      <h1 className="mt-1 text-2xl font-semibold">Xem lại và lưu</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Kiểm tra lịch trình và chi phí từng thành viên. Sửa nếu cần, rồi bấm Lưu
-        để chia sẻ cho nhóm.
-      </p>
+      <header className="border-b border-border/70 pb-5">
+        <p className="eyebrow">Bước 2 / 2</p>
+        <h1 className="display-title mt-2 text-3xl">Xem lại và lưu</h1>
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">
+          Kiểm tra lịch trình và chi phí từng thành viên. Sửa nếu cần, rồi bấm
+          Lưu để chia sẻ cho nhóm.
+        </p>
+      </header>
 
       <GroupCard group={group} />
 
@@ -138,13 +142,16 @@ export default async function ReviewPage({
                 ? ""
                 : ` / ngân sách nhóm ${formatVnd(cost.cost.groupBudget)}`}
             </p>
-            <ul className="mt-2 text-sm">
+            <ul className="mt-3 flex flex-col gap-1 divide-y divide-border/70 text-sm">
               {cost.cost.memberSpending.map((entry) => (
-                <li key={entry.memberId} className="flex justify-between gap-2">
-                  <span>
+                <li
+                  key={entry.memberId}
+                  className="flex items-center justify-between gap-2 pt-1 first:pt-0"
+                >
+                  <span className="min-w-0 truncate">
                     {memberNames.get(entry.memberId) ?? entry.memberId}
                   </span>
-                  <span className="flex items-center gap-2">
+                  <span className="flex shrink-0 items-center gap-2 tabular-nums">
                     {formatVnd(entry.amount)}
                     {entry.withinCap ? (
                       <Badge tone="success">trong mức</Badge>
@@ -180,20 +187,26 @@ export default async function ReviewPage({
           blockers={blockers}
           caution={caution}
         >
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col gap-4">
             {days.map((day) => (
               <li key={day.date}>
-                <p className="mb-2 text-sm font-medium">
-                  {formatDate(day.date)}
-                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                <header className="mb-2 flex flex-wrap items-baseline gap-x-2 border-b border-border/70 pb-1.5">
+                  <h2 className="font-display text-base font-semibold">
+                    {weekdayOf(day.date) ?? day.date}
+                  </h2>
+                  <span className="text-sm text-muted-foreground">
+                    {formatDate(day.date)}
+                  </span>
+                  <span className="ml-auto text-xs text-muted-foreground">
                     {day.stops.length} điểm dừng
                   </span>
-                </p>
+                </header>
                 <ul className="flex flex-col gap-2">
                   {day.stops.map((view) => (
                     <StopRow
                       key={view.index}
                       index={view.index}
+                      position={view.position}
                       date={day.date}
                       stop={view.stop}
                       placeName={
@@ -240,13 +253,24 @@ function GroupCard({
   if (group.status === "ok") {
     return (
       <Card className="mt-6">
-        <h2 className="font-display text-lg font-medium">Chia sẻ cho nhóm</h2>
-        <p className="mt-1 text-sm">
-          <strong>{group.group.name}</strong>
-          <span className="ml-2 text-muted-foreground">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-display text-lg font-medium">Chia sẻ cho nhóm</h2>
+          <span className="text-xs text-muted-foreground">
             {group.group.members.length} thành viên
           </span>
+        </div>
+        <p className="mt-1 text-sm">
+          <strong>{group.group.name}</strong>
         </p>
+        <ul className="mt-2 flex flex-wrap gap-1.5">
+          {group.group.members.map((member) => (
+            <li key={member.userId}>
+              <Badge tone={member.status === "active" ? "neutral" : "warning"}>
+                {member.displayName}
+              </Badge>
+            </li>
+          ))}
+        </ul>
       </Card>
     );
   }

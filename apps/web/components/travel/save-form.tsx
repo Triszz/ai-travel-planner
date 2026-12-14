@@ -15,6 +15,7 @@ import {
 } from "../../lib/save-state";
 import type { SaveState } from "../../lib/save-state";
 import { Alert } from "../ui/alert";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 
@@ -147,7 +148,7 @@ export function SaveForm({
       {!saved && <Feedback state={state} onReload={reload} />}
 
       {!saved && (
-        <div className="mt-1 flex flex-wrap items-center gap-3">
+        <div className="mt-1 flex flex-wrap items-center gap-3 border-t border-border/70 pt-4">
           <Button
             type="submit"
             disabled={pending || !canSave || retryBlocked}
@@ -160,6 +161,12 @@ export function SaveForm({
                 ? "Lưu lại (cùng mã chống gửi trùng)"
                 : "Lưu và chia sẻ cho nhóm"}
           </Button>
+          <ReadyBadge
+            pending={pending}
+            canSave={canSave}
+            state={state}
+            retryBlocked={retryBlocked}
+          />
           {intent !== null && !retryBlocked && (
             <p className="text-xs text-muted-foreground">
               Lần gửi này giữ nguyên mã chống gửi trùng, nên backend không tạo
@@ -177,6 +184,48 @@ export function SaveForm({
       )}
     </form>
   );
+}
+
+/**
+ * The one-word answer to "what will pressing Save do now?".
+ *
+ * It is derived from the same values the button uses, so it never promises a
+ * save the button would refuse. The uncertain case is deliberately not a
+ * warning colour: the request may well have succeeded, and the safe action is
+ * the same retry.
+ */
+function ReadyBadge({
+  pending,
+  canSave,
+  state,
+  retryBlocked,
+}: {
+  pending: boolean;
+  canSave: boolean;
+  state: SaveState;
+  retryBlocked: boolean;
+}) {
+  if (pending) {
+    return <Badge tone="neutral">đang lưu</Badge>;
+  }
+
+  if (retryBlocked) {
+    return <Badge tone="warning">cần tải lại bản nháp</Badge>;
+  }
+
+  if (!canSave) {
+    return <Badge tone="warning">chưa lưu được</Badge>;
+  }
+
+  if (state.kind === "uncertain") {
+    return <Badge tone="accent">chưa rõ kết quả</Badge>;
+  }
+
+  if (state.kind === "failed") {
+    return <Badge tone="danger">lần trước chưa lưu được</Badge>;
+  }
+
+  return <Badge tone="success">sẵn sàng lưu</Badge>;
 }
 
 /** What the backend actually confirmed, told apart per outcome. */
