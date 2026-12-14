@@ -10,7 +10,7 @@
 export interface ProblemLike {
   readonly status: number;
   readonly code: string;
-  readonly detail?: string;
+  readonly detail?: string | null;
   readonly body?: Record<string, unknown>;
 }
 
@@ -45,9 +45,12 @@ const MESSAGES: Record<string, string> = {
     "Lịch trình vượt ngân sách nhóm hoặc mức chi của thành viên.",
   PRECONDITION_REQUIRED: "Thiếu điều kiện If-Match. Hãy tải lại trang.",
   INVALID_IF_MATCH: "Phiên bản lịch trình không hợp lệ. Hãy tải lại trang.",
-  IDEMPOTENCY_KEY_REUSED: "Yêu cầu này đã được gửi với nội dung khác.",
+  IDEMPOTENCY_KEY_REUSED:
+    "Yêu cầu này đã được gửi với nội dung khác. Hãy thử lại từ đầu.",
   IDEMPOTENCY_REQUEST_IN_PROGRESS:
     "Yêu cầu trước đang được xử lý. Hãy thử lại sau giây lát.",
+  INVALID_IDEMPOTENCY_KEY: "Mã chống gửi trùng không hợp lệ. Hãy thử lại.",
+  UNSUPPORTED_MEDIA_TYPE: "Định dạng dữ liệu gửi lên không được hỗ trợ.",
 
   // Agent
   AGENT_RUN_FAILED:
@@ -75,15 +78,38 @@ export function messageForProblem(problem: ProblemLike): string {
     return MESSAGES.UNAUTHENTICATED!;
   }
 
+  if (problem.status === 403) {
+    return "Bạn không có quyền thực hiện việc này.";
+  }
+
   if (problem.status === 404) {
     return "Không tìm thấy nội dung này.";
+  }
+
+  if (problem.status === 409) {
+    return "Dữ liệu vừa thay đổi ở nơi khác. Hãy tải lại và thử lại.";
+  }
+
+  if (problem.status === 412) {
+    return MESSAGES.PLAN_REVISION_CONFLICT!;
+  }
+
+  if (problem.status === 428) {
+    return MESSAGES.PRECONDITION_REQUIRED!;
+  }
+
+  if (problem.status === 429) {
+    return "Bạn thao tác quá nhanh. Hãy chờ một lát rồi thử lại.";
   }
 
   if (problem.status >= 500) {
     return "Máy chủ gặp lỗi. Hãy thử lại sau.";
   }
 
-  return problem.detail ?? "Yêu cầu không được xử lý.";
+  // The backend's `detail` is English and may describe an internal state, so
+  // it is never shown to a Vietnamese reader: the status alone decides the
+  // sentence. The original text stays on the error for a developer to read.
+  return "Yêu cầu không được xử lý. Hãy kiểm tra lại dữ liệu và thử lại.";
 }
 
 /**

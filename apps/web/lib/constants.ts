@@ -47,3 +47,33 @@ export const PRICE_LEVELS = [
  * so this is the documented maximum, not a guess.
  */
 export const PLACES_MAX_LIMIT = 200;
+
+/**
+ * The UTC offset of every datetime the API reads and writes.
+ *
+ * Opening hours and schedule times are Vietnam local time, and the schedule
+ * contract requires an ISO 8601 datetime with an explicit offset, so the same
+ * value is used when a `HH:MM` from a form is turned back into a timestamp.
+ * Vietnam has no daylight saving time, so a fixed offset is exact.
+ */
+export const VIETNAM_UTC_OFFSET = "+07:00";
+
+/**
+ * The wall-clock deadline of one planning run, in seconds.
+ *
+ * It mirrors `AGENT_LIMITS.timeoutMs` of the backend agent loop (90 s), which
+ * is the 90-second limit the planning contract promises. The frontend copies
+ * it only to describe the wait and to derive the fetch deadline; the backend
+ * stays the one that enforces the limit.
+ */
+export const PLANNING_TIMEOUT_SECONDS = 90;
+
+/**
+ * Grace added to the backend deadline before the browser aborts the fetch.
+ *
+ * The backend may spend its last moments serialising a valid response, so
+ * aborting at exactly 90 s would cut off answers the backend considers on
+ * time. Five seconds is a small margin, not a second attempt: on timeout the
+ * frontend stops and tells the user, because the run may already be done.
+ */
+export const PLANNING_FETCH_GRACE_SECONDS = 5;

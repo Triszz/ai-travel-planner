@@ -10,6 +10,13 @@
  * cookie.
  */
 
+import { violationsOf } from "./problems";
+import type { ViolationView } from "./problems";
+import {
+  PLANNING_FETCH_GRACE_SECONDS,
+  PLANNING_TIMEOUT_SECONDS,
+} from "./constants";
+
 const DEFAULT_API_URL = "http://127.0.0.1:3001";
 
 // The vocabularies live in `lib/constants.ts` and the formatters in
@@ -172,17 +179,70 @@ export interface PlanningRunResult {
   readonly validated: boolean;
 }
 
+/**
+ * The response metadata worth keeping.
+ *
+ * Only fields a caller actually branches on are read, and nothing from the
+ * request is kept: the `Authorization` header and the token are never part of
+ * this structure, so it is safe to serialize, log or hand to a page.
+ */
+export interface ResponseMetadata {
+  readonly status: number;
+  /** The strong ETag of the plan revision or publication, when sent. */
+  readonly etag: string | null;
+  /** The URL of the created or existing resource, when sent. */
+  readonly location: string | null;
+  /** The raw `Idempotency-Replayed` header, `null` when absent. */
+  readonly idempotencyReplayed: string | null;
+  /** Seconds the server asks the client to wait, from `Retry-After`. */
+  readonly retryAfter: string | null;
+}
+
+function readMetadata(response: Response): ResponseMetadata {
+  return {
+    status: response.status,
+    etag: response.headers.get("etag"),
+    location: response.headers.get("location"),
+    idempotencyReplayed: response.headers.get("idempotency-replayed"),
+    retryAfter: response.headers.get("retry-after"),
+  };
+}
+
+/** Whether the response replayed an earlier completed request. */
+export function isIdempotencyReplay(metadata: ResponseMetadata): boolean {
+  return metadata.idempotencyReplayed?.toLowerCase() === "true";
+}
+
 /** The error thrown when the API answers with a problem details response. */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly body: Record<string, unknown>;
+  /** The Problem Details members, kept apart from the extensions. */
+  readonly type: string | null;
+  readonly title: string | null;
+  readonly detail: string | null;
+  /** `ETag`, `Location`, `Idempotency-Replayed`, `Retry-After` of the error. */
+  readonly metadata: ResponseMetadata;
+  /** The validator violations of a `422`, already normalized. */
+  readonly violations: readonly ViolationView[];
+  /** The backend-computed cost of a `422 budget-exceeded`, when present. */
+  readonly cost: Record<string, unknown> | null;
+  /** The revision the error is about, when the backend names it. */
+  readonly planRevision: number | null;
 
   constructor(
     status: number,
     code: string,
     detail: string,
     body: Record<string, unknown> = {},
+    metadata: ResponseMetadata = {
+      status,
+      etag: null,
+      location: null,
+      idempotencyReplayed: null,
+      retryAfter: null,
+    },
   ) {
     super(detail);
 
@@ -190,7 +250,72 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
     this.body = body;
+    this.type = typeof body.type === "string" ? body.type : null;
+    this.title = typeof body.title === "string" ? body.title : null;
+    this.detail = typeof body.detail === "string" ? body.detail : null;
+    this.metadata = metadata;
+    this.violations = violationsOf(body);
+    this.cost =
+      typeof body.cost === "object" && body.cost !== null
+        ? (body.cost as Record<string, unknown>)
+        : null;
+    this.planRevision =
+      typeof body.planRevision === "number" ? body.planRevision : null;
   }
+}
+
+/**
+ * The fetch was aborted because the request ran past its deadline.
+ *
+ * It is separate from `ApiError` because it is not an HTTP answer: no status,
+ * no problem body, and no way to know from here whether the backend finished
+ * the work. The caller must not retry on its own.
+ */
+export class RequestTimeoutError extends Error {
+  /** The deadline that was exceeded, in seconds. */
+  readonly timeoutSeconds: number;
+
+  constructor(timeoutSeconds: number) {
+    super(`The request exceeded its ${timeoutSeconds} second deadline.`);
+
+    this.name = "RequestTimeoutError";
+    this.timeoutSeconds = timeoutSeconds;
+  }
+}
+
+/**
+ * The request never reached an HTTP answer: the connection failed or dropped.
+ *
+ * Like `RequestTimeoutError` it is not an `ApiError`: there is no status and no
+ * problem body, and the request may still have been processed by the backend.
+ */
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super("The request could not reach the API.", { cause });
+
+    this.name = "NetworkError";
+  }
+}
+
+/**
+ * Whether a thrown value is the abort of a deadline.
+ *
+ * `AbortSignal.timeout()` rejects the fetch with a `TimeoutError` DOMException
+ * named `TimeoutError`, but a proxy or an older runtime can surface a plain
+ * `AbortError`, so both names count when the signal itself is aborted.
+ */
+function isTimeout(error: unknown, signal: AbortSignal): boolean {
+  if (error instanceof RequestTimeoutError) {
+    return true;
+  }
+
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+
+  const name = (error as { name?: unknown }).name;
+
+  return signal.aborted && (name === "TimeoutError" || name === "AbortError");
 }
 
 function getApiUrl(): string {
@@ -203,27 +328,47 @@ function getApiUrl(): string {
   return value.replace(/\/+$/, "");
 }
 
+/**
+ * The error of a failed response.
+ *
+ * The body is optional in practice: a crashed process, a proxy or a dropped
+ * connection can answer with no body or with HTML. The HTTP status is then the
+ * only trustworthy information, so it is always kept and the body falls back to
+ * an empty object instead of throwing a second error while handling the first.
+ */
 async function readProblem(response: Response): Promise<ApiError> {
-  try {
-    const body = (await response.json()) as {
-      code?: string;
-      detail?: string;
-      title?: string;
-    } & Record<string, unknown>;
+  const metadata = readMetadata(response);
+  let body: Record<string, unknown> = {};
 
-    return new ApiError(
-      response.status,
-      body.code ?? "HTTP_ERROR",
-      body.detail ?? body.title ?? "The request could not be processed.",
-      body,
-    );
+  try {
+    const parsed: unknown = await response.json();
+
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      body = parsed as Record<string, unknown>;
+    }
   } catch {
-    return new ApiError(
-      response.status,
-      "HTTP_ERROR",
-      "The request could not be processed.",
-    );
+    // No body, or it was not JSON: keep the status and move on.
   }
+
+  const code =
+    typeof body.code === "string" && body.code !== ""
+      ? body.code
+      : "HTTP_ERROR";
+  const title = typeof body.title === "string" ? body.title : null;
+  const detail = typeof body.detail === "string" ? body.detail : null;
+
+  // A `5xx` detail may be an internal message about the server itself. It is
+  // kept on the error for a developer, but never used as the displayed reason.
+  const message =
+    response.status >= 500
+      ? "The server could not process the request."
+      : (detail ?? title ?? "The request could not be processed.");
+
+  return new ApiError(response.status, code, message, body, metadata);
 }
 
 function buildQuery(filters: PlaceSearchFilters): string {
@@ -363,19 +508,40 @@ export async function register(
  * The body carries only the user's words and a date. The group is sent as an
  * id the backend re-checks against the caller's membership; it never carries
  * the caller's identity.
+ *
+ * This is the one call with its own deadline: the backend bounds a run at 90
+ * seconds, so the fetch is aborted a few seconds later. The abort is reported
+ * as `RequestTimeoutError`, never as an `ApiError`: there is no HTTP answer,
+ * and the run may well have completed on the server. The caller must not
+ * resubmit it.
  */
 export async function runAgent(
   token: string,
   input: { prompt: string; date: string; groupId?: string },
 ): Promise<PlanningRunResult> {
-  const response = await fetch(
-    `${getApiUrl()}/api/v1/planning-runs`,
-    authorized(token, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }),
-  );
+  const timeoutSeconds =
+    PLANNING_TIMEOUT_SECONDS + PLANNING_FETCH_GRACE_SECONDS;
+  const signal = AbortSignal.timeout(timeoutSeconds * 1000);
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `${getApiUrl()}/api/v1/planning-runs`,
+      authorized(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+        signal,
+      }),
+    );
+  } catch (error) {
+    if (isTimeout(error, signal)) {
+      throw new RequestTimeoutError(timeoutSeconds);
+    }
+
+    throw new NetworkError(error);
+  }
 
   if (!response.ok) {
     throw await readProblem(response);
@@ -450,13 +616,44 @@ export async function updateDraft(
   return (await response.json()) as PlanDraft;
 }
 
-/** `POST /plans/:planId/save`: the user's final confirmation. */
+/** The publication returned by Save. */
+export interface SavePublication {
+  readonly publicationId: string;
+  readonly planRevision: number;
+}
+
+/**
+ * How a successful Save happened.
+ *
+ * - `created`: `201`, a new publication was created by this request.
+ * - `replayed`: `200` with `Idempotency-Replayed: true`, the response of an
+ *   earlier request with the same key and fingerprint.
+ * - `already-published`: `200` without that header, the revision had already
+ *   been published (possibly by a different key), so nothing new was created.
+ */
+export type SaveOutcome = "created" | "replayed" | "already-published";
+
+export interface SaveDraftResult {
+  readonly outcome: SaveOutcome;
+  readonly publication: SavePublication;
+  readonly metadata: ResponseMetadata;
+}
+
+/**
+ * `POST /plans/:planId/save`: the user's final confirmation.
+ *
+ * The three success cases are told apart from the status and the
+ * `Idempotency-Replayed` header, never from the body alone: a `200` means the
+ * publication already existed, and only the header says whether it was this
+ * request's own earlier response. Only `created` proves that this press
+ * published something new.
+ */
 export async function saveDraft(
   token: string,
   planId: string,
   etag: string,
   idempotencyKey: string,
-): Promise<{ readonly publicationId: string; readonly planRevision: number }> {
+): Promise<SaveDraftResult> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/save`,
     authorized(token, {
@@ -473,9 +670,18 @@ export async function saveDraft(
     throw await readProblem(response);
   }
 
-  return (await response.json()) as {
-    readonly publicationId: string;
-    readonly planRevision: number;
+  const metadata = readMetadata(response);
+  const publication = (await response.json()) as SavePublication;
+
+  return {
+    outcome:
+      metadata.status === 201
+        ? "created"
+        : isIdempotencyReplay(metadata)
+          ? "replayed"
+          : "already-published",
+    publication,
+    metadata,
   };
 }
 

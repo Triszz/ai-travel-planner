@@ -1,16 +1,22 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
 
-import { formatVnd } from "../../../../lib/format";
+import { ApiError, getGroup, getPlace } from "../../../../lib/api";
+import { formatDate, formatVnd } from "../../../../lib/format";
 import { messageForProblem } from "../../../../lib/problems";
-import { getGroup, getPlace } from "../../../../lib/api";
-import { getAccessToken } from "../../../../lib/session";
-import { scheduleRows, StopRow } from "../../../../components/stop-row";
-import { Alert } from "../../../../components/ui/alert";
+import {
+  costCaution,
+  costReason,
+  costState,
+  readGroup,
+  saveBlockers,
+} from "../../../../lib/save-prerequisites";
+import { scheduleDays, scheduleProblems } from "../../../../lib/schedule-view";
+import { requireAccessToken } from "../../../../lib/session";
+import { StopRow } from "../../../../components/stop-row";
+import { SaveForm } from "../../../../components/travel/save-form";
 import { Badge } from "../../../../components/ui/badge";
 import { Card } from "../../../../components/ui/card";
-import { SubmitButton } from "../../../../components/ui/submit-button";
 import { confirmAndSave } from "../../actions";
 import { requireDraft } from "../load-draft";
 
@@ -21,32 +27,33 @@ export const metadata: Metadata = {
 /** Kept out of the static shell: it reads the session cookie. */
 export const instant = false;
 
-const ERROR_MESSAGES: Record<string, string> = {
-  empty: "Cần giữ lại ít nhất một điểm dừng.",
-  "group-required":
-    "Chọn nhóm trước khi lưu: lịch trình chỉ được chia sẻ trong một nhóm.",
-  PLAN_REVISION_CONFLICT:
-    "Bản nháp đã thay đổi ở nơi khác. Mở lại trang này rồi xem lại.",
-  PLAN_STATE_CONFLICT: "Bản nháp không còn ở trạng thái lưu được.",
-};
-
 /**
  * Confirmation 2: the user reviews the schedule and the spending per member,
  * edits it if needed, and presses Save.
+ *
+ * The page states every prerequisite the Save endpoint will check, from the
+ * data the backend already returned: the group and the caller's membership,
+ * the cost preview, and the structure of the schedule. When one of them fails,
+ * Save is disabled with the reason, rather than offered and then rejected.
  *
  * Nothing is shared before Save: the draft is still private to its owner.
  */
 export default async function ReviewPage({
   params,
-  searchParams,
 }: {
   params: Promise<{ planId: string }>;
-  searchParams: Promise<{ error?: string }>;
 }) {
   const { planId } = await params;
   const draft = await requireDraft(planId, `/plan/${planId}/review`);
-  const rows = scheduleRows(draft.schedule);
-  const token = await getAccessToken();
+  const token = await requireAccessToken(`/plan/${planId}/review`);
+  const days = scheduleDays(draft.schedule);
+  const rows = days.flatMap((day) =>
+    day.stops.map((view) => ({
+      index: view.index,
+      date: day.date,
+      stop: view.stop,
+    })),
+  );
 
   const names = new Map<string, string>();
   await Promise.all(
@@ -61,20 +68,35 @@ export default async function ReviewPage({
     }),
   );
 
-  // Member names are only read for display; they never leave the server.
+  // The group is read with the caller's own token: the uniform 404 is exactly
+  // what Save would answer if the owner is no longer an active member.
+  const group = await readGroup(
+    draft,
+    (groupId) => getGroup(token, groupId),
+    (error) => error instanceof ApiError && error.status === 404,
+    (error) =>
+      error instanceof ApiError
+        ? messageForProblem(error)
+        : "Không kết nối được tới máy chủ.",
+  );
+
   const memberNames = new Map<string, string>();
 
-  if (draft.groupId !== null && token !== null) {
-    try {
-      const group = await getGroup(token, draft.groupId);
-
-      for (const member of group.members) {
-        memberNames.set(member.userId, member.displayName);
-      }
-    } catch {
-      // A group the caller cannot read simply stays unnamed.
+  if (group.status === "ok") {
+    for (const member of group.group.members) {
+      memberNames.set(member.userId, member.displayName);
     }
   }
+
+  const cost = costState(draft.cost);
+  const blockers = saveBlockers(
+    draft,
+    group,
+    cost,
+    scheduleProblems(draft.schedule),
+  );
+  const caution = costCaution(cost);
+  const canSave = blockers.length === 0;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8">
@@ -87,22 +109,37 @@ export default async function ReviewPage({
         để chia sẻ cho nhóm.
       </p>
 
-      <Suspense fallback={null}>
-        <ErrorMessage searchParams={searchParams} />
-      </Suspense>
+      <GroupCard group={group} />
 
-      <Card className="mt-6">
-        <h2 className="text-lg font-medium">Chi phí dự kiến</h2>
-        {draft.cost.status === "computed" ? (
+      <Card className="mt-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-display text-lg font-medium">Chi phí dự kiến</h2>
+          {cost.status === "passed" && (
+            <Badge tone="success">trong ngân sách</Badge>
+          )}
+          {cost.status === "failed" && (
+            <Badge tone="danger">vượt ngân sách</Badge>
+          )}
+          {cost.status === "unavailable" && (
+            <Badge tone="warning">chưa có chi phí</Badge>
+          )}
+        </div>
+
+        {cost.status === "unavailable" ? (
+          <p className="mt-2 text-sm text-warning">
+            Chưa tính được chi phí: {costReason(cost.reason)}. Đây không phải là
+            0đ, chỉ là chưa có con số.
+          </p>
+        ) : (
           <>
             <p className="mt-1 text-sm">
-              Tổng: <strong>{formatVnd(draft.cost.groupTotal)}</strong>
-              {draft.cost.groupBudget === null
+              Tổng: <strong>{formatVnd(cost.cost.groupTotal)}</strong>
+              {cost.cost.groupBudget === null
                 ? ""
-                : ` / ngân sách nhóm ${formatVnd(draft.cost.groupBudget)}`}
+                : ` / ngân sách nhóm ${formatVnd(cost.cost.groupBudget)}`}
             </p>
             <ul className="mt-2 text-sm">
-              {draft.cost.memberSpending.map((entry) => (
+              {cost.cost.memberSpending.map((entry) => (
                 <li key={entry.memberId} className="flex justify-between gap-2">
                   <span>
                     {memberNames.get(entry.memberId) ?? entry.memberId}
@@ -118,52 +155,57 @@ export default async function ReviewPage({
                 </li>
               ))}
             </ul>
-            {!draft.cost.passed && (
+            {!cost.cost.passed && (
               <p className="mt-2 text-sm text-warning">
                 Lịch trình vượt ngân sách nhóm hoặc mức chi của một thành viên.
               </p>
             )}
           </>
-        ) : (
-          <p className="mt-1 text-sm text-warning">
-            Chưa tính được chi phí: {draft.cost.reason}
-          </p>
         )}
+
         <p className="mt-2 text-xs text-muted-foreground">
           Chi phí do backend tính bằng giá của dữ liệu, không do model.
         </p>
       </Card>
 
       <Card className="mt-4">
-        <form action={confirmAndSave}>
-          <input type="hidden" name="planId" value={draft.planId} />
-          <input type="hidden" name="etag" value={draft.etag} />
-          <input type="hidden" name="groupId" value={draft.groupId ?? ""} />
-          <input type="hidden" name="stopCount" value={rows.length} />
-
+        <SaveForm
+          key={draft.etag}
+          action={confirmAndSave}
+          planId={draft.planId}
+          etag={draft.etag}
+          groupId={draft.groupId ?? ""}
+          stopCount={rows.length}
+          canSave={canSave}
+          blockers={blockers}
+          caution={caution}
+        >
           <ul className="flex flex-col gap-2">
-            {rows.map((row) => (
-              <StopRow
-                key={`${row.date}-${row.index}`}
-                index={row.index}
-                date={row.date}
-                stop={row.stop}
-                placeName={names.get(row.stop.placeId) ?? row.stop.placeId}
-              />
+            {days.map((day) => (
+              <li key={day.date}>
+                <p className="mb-2 text-sm font-medium">
+                  {formatDate(day.date)}
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                    {day.stops.length} điểm dừng
+                  </span>
+                </p>
+                <ul className="flex flex-col gap-2">
+                  {day.stops.map((view) => (
+                    <StopRow
+                      key={view.index}
+                      index={view.index}
+                      date={day.date}
+                      stop={view.stop}
+                      placeName={
+                        names.get(view.stop.placeId) ?? view.stop.placeId
+                      }
+                    />
+                  ))}
+                </ul>
+              </li>
             ))}
           </ul>
-
-          {draft.groupId === null && (
-            <Alert tone="warning" className="mt-4" title="Chưa chọn nhóm">
-              Lịch trình này chưa thuộc nhóm nào. Quay lại bước tạo và nhập id
-              nhóm trước khi lưu, nếu không backend sẽ từ chối.
-            </Alert>
-          )}
-
-          <SubmitButton pendingLabel="Đang lưu…" className="mt-4">
-            Lưu và chia sẻ cho nhóm
-          </SubmitButton>
-        </form>
+        </SaveForm>
       </Card>
 
       <p className="mt-6 text-sm">
@@ -183,23 +225,42 @@ export default async function ReviewPage({
   );
 }
 
-async function ErrorMessage({
-  searchParams,
+/**
+ * The group the plan will be shared with.
+ *
+ * It is named when it can be read, and the page says exactly what is wrong when
+ * it cannot: a plan with no group, or one whose owner left, cannot be saved at
+ * all, and hiding that until the button is pressed would be misleading.
+ */
+function GroupCard({
+  group,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  group: Awaited<ReturnType<typeof readGroup>>;
 }) {
-  const { error } = await searchParams;
-
-  if (error === undefined) {
-    return null;
+  if (group.status === "ok") {
+    return (
+      <Card className="mt-6">
+        <h2 className="font-display text-lg font-medium">Chia sẻ cho nhóm</h2>
+        <p className="mt-1 text-sm">
+          <strong>{group.group.name}</strong>
+          <span className="ml-2 text-muted-foreground">
+            {group.group.members.length} thành viên
+          </span>
+        </p>
+      </Card>
+    );
   }
 
-  const message =
-    ERROR_MESSAGES[error] ?? messageForProblem({ status: 400, code: error });
-
   return (
-    <Alert tone="error" className="mt-4">
-      {message}
-    </Alert>
+    <Card className="mt-6">
+      <h2 className="font-display text-lg font-medium">Chia sẻ cho nhóm</h2>
+      <p className="mt-1 text-sm text-warning">
+        {group.status === "missing"
+          ? "Lịch trình này chưa thuộc nhóm nào."
+          : group.status === "inaccessible"
+            ? "Không tìm thấy nhóm này, hoặc bạn không còn là thành viên đang hoạt động."
+            : `Chưa kiểm tra được nhóm: ${group.message}`}
+      </p>
+    </Card>
   );
 }
