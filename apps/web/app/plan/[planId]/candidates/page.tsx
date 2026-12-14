@@ -1,13 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { getPlace } from "../../../../lib/api";
-import { scheduleRows, StopRow } from "../../../../components/stop-row";
+import type { CostPreview } from "../../../../lib/api";
+import { formatVnd } from "../../../../lib/format";
+import { messageForProblem } from "../../../../lib/problems";
+import {
+  scheduleDays,
+  clockOf,
+  scheduleBlockers,
+} from "../../../../lib/schedule-view";
+import {
+  CandidateEditor,
+  type CandidateDay,
+  type CandidatePlace,
+} from "../../../../components/travel/candidate-editor";
+import { Alert } from "../../../../components/ui/alert";
+import { Badge } from "../../../../components/ui/badge";
+import { Card } from "../../../../components/ui/card";
+import { EmptyState } from "../../../../components/ui/state-message";
 import { confirmCandidates } from "../../actions";
 import { requireDraft } from "../load-draft";
 
 export const metadata: Metadata = {
-  title: "Chọn điểm dừng — AI Travel Planner",
+  title: "Chọn điểm dừng",
 };
 
 /** Kept out of the static shell: it reads the session cookie. */
@@ -15,16 +32,34 @@ export const instant = false;
 
 const ERROR_MESSAGES: Record<string, string> = {
   empty: "Cần giữ lại ít nhất một điểm dừng.",
+  "invalid-stop":
+    "Một điểm dừng thiếu giờ hoặc ngày. Nhập lại giờ cho điểm được báo lỗi rồi gửi lại.",
+  "time-order":
+    "Có điểm dừng kết thúc không sau lúc bắt đầu. Sửa lại giờ của điểm đó.",
   PLAN_REVISION_CONFLICT:
     "Bản nháp đã thay đổi ở nơi khác. Mở lại trang này rồi chọn lại.",
   PLAN_STATE_CONFLICT: "Bản nháp không còn ở trạng thái sửa được.",
 };
 
+/** A place that could not be loaded: the stop is still shown, by its id. */
+function fallbackPlace(placeId: string): CandidatePlace {
+  return {
+    name: placeId,
+    category: "",
+    categoryLabel: "",
+    district: null,
+    address: null,
+    menu: [],
+  };
+}
+
 /**
- * Confirmation 1: the user pins or removes candidate stops.
+ * Confirmation 1: the user reviews, keeps or removes candidate stops and
+ * edits their times.
  *
  * Only the owner can open this page: the API answers anyone else with the
- * uniform 404, which `requireDraft` turns into `notFound()`.
+ * uniform 404, which `requireDraft` turns into `notFound()`. Nothing is shared
+ * here, and the draft is left untouched until the form is submitted.
  */
 export default async function CandidatesPage({
   params,
@@ -34,76 +69,219 @@ export default async function CandidatesPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { planId } = await params;
-  const { error } = await searchParams;
-  const draft = await requireDraft(planId);
-  const rows = scheduleRows(draft.schedule);
+  const draft = await requireDraft(planId, `/plan/${planId}/candidates`);
+  const days = scheduleDays(draft.schedule);
 
-  // Names come from the public place detail; a missing place keeps its id.
-  const names = new Map<string, string>();
+  // Place information is public, so it needs no token. One request per unique
+  // place, and a failed one costs only that place's details: the stop stays
+  // with its id.
+  const places = new Map<string, CandidatePlace>();
   await Promise.all(
-    [...new Set(rows.map((row) => row.stop.placeId))].map(async (placeId) => {
-      try {
-        const detail = await getPlace(placeId);
+    [...new Set(days.flatMap((day) => day.stops.map((s) => s.stop.placeId)))]
+      .filter((placeId) => placeId.trim() !== "")
+      .map(async (placeId) => {
+        try {
+          const detail = await getPlace(placeId);
 
-        names.set(placeId, detail.place.name);
-      } catch {
-        names.set(placeId, placeId);
-      }
-    }),
+          places.set(placeId, {
+            name: detail.place.name,
+            category: detail.place.category,
+            categoryLabel: detail.place.categoryVi,
+            district: detail.place.district,
+            address: detail.place.address,
+            menu: detail.menuItems.map((item) => ({
+              itemId: item.itemId,
+              name: item.name,
+            })),
+          });
+        } catch {
+          places.set(placeId, fallbackPlace(placeId));
+        }
+      }),
   );
 
-  const message =
-    error === undefined
-      ? null
-      : (ERROR_MESSAGES[error] ?? `Yêu cầu không được xử lý (${error}).`);
+  const candidateDays: CandidateDay[] = days.map((day) => ({
+    date: day.date,
+    stops: day.stops.map((view) => ({
+      index: view.index,
+      position: view.position,
+      date: day.date,
+      placeId: view.stop.placeId,
+      start: clockOf(view.stop.startAt),
+      end: clockOf(view.stop.endAt),
+      rawStart: view.stop.startAt,
+      rawEnd: view.stop.endAt,
+      items: view.stop.selectedItems.map((item) => ({
+        itemId: item.itemId,
+        quantity: item.quantity,
+      })),
+      place: places.get(view.stop.placeId) ?? fallbackPlace(view.stop.placeId),
+    })),
+  }));
+
+  const stopTotal = candidateDays.reduce(
+    (total, day) => total + day.stops.length,
+    0,
+  );
+
+  // Reasons the request would be rejected by the backend structure check, so
+  // the form is not sent at all. They are listed, never fixed silently.
+  const blocking = scheduleBlockers(draft.schedule);
 
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-8">
-      <h1 className="text-2xl font-semibold">Bước 1: chọn điểm dừng</h1>
-      <p className="mt-1 text-sm text-zinc-600">
-        Bỏ tick để loại một điểm, giữ tick để ghim nó vào lịch trình. Giờ có thể
-        sửa trực tiếp.
-      </p>
-
-      {message !== null && (
-        <p
-          role="alert"
-          className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800"
-        >
-          {message}
+    <div className="mx-auto w-full max-w-2xl px-4 py-8">
+      <header className="border-b border-border/70 pb-5">
+        <p className="eyebrow">Bước 1 / 2</p>
+        <h1 className="display-title mt-2 text-3xl">Chọn điểm dừng</h1>
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">
+          Đây là lịch trình agent vừa gợi ý. Bỏ tick để loại một điểm, sửa giờ
+          nếu cần, rồi xem lại ở bước sau.
         </p>
+      </header>
+
+      <Suspense fallback={null}>
+        <ErrorMessage searchParams={searchParams} />
+      </Suspense>
+
+      {stopTotal === 0 ? (
+        <div className="mt-6">
+          <EmptyState
+            title="Chưa có điểm dừng"
+            description="Lịch trình nháp này không có điểm dừng nào. Hãy tạo lại với mô tả khác."
+            headingLevel={2}
+            action={
+              <Link
+                href="/plan"
+                className="text-sm font-medium text-primary underline"
+              >
+                Tạo lại
+              </Link>
+            }
+          />
+        </div>
+      ) : (
+        <>
+          <Card className="mt-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-base font-semibold">
+                Chi phí dự kiến
+              </h2>
+              <span className="text-xs text-muted-foreground">
+                {candidateDays.length} ngày · {stopTotal} điểm dừng
+              </span>
+            </div>
+            <CostSummary cost={draft.cost} />
+          </Card>
+
+          <div className="mt-6">
+            <CandidateEditor
+              action={confirmCandidates}
+              planId={draft.planId}
+              etag={draft.etag}
+              days={candidateDays}
+              blocking={blocking}
+            />
+          </div>
+        </>
       )}
 
-      <form action={confirmCandidates} className="mt-6">
-        <input type="hidden" name="planId" value={draft.planId} />
-        <input type="hidden" name="etag" value={draft.etag} />
-        <input type="hidden" name="stopCount" value={rows.length} />
-
-        <ul className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <StopRow
-              key={`${row.date}-${row.index}`}
-              index={row.index}
-              date={row.date}
-              stop={row.stop}
-              placeName={names.get(row.stop.placeId) ?? row.stop.placeId}
-            />
-          ))}
-        </ul>
-
-        <button
-          type="submit"
-          className="mt-4 rounded bg-zinc-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Xác nhận và xem lịch trình
-        </button>
-      </form>
-
-      <p className="mt-6 text-sm">
+      <p className="mt-8 text-sm">
         <Link href="/plan" className="underline">
           Huỷ và tạo lại
         </Link>
       </p>
-    </main>
+    </div>
+  );
+}
+/**
+ * The backend's cost preview.
+ *
+ * It is shown as it arrives and never recomputed here: an `unavailable`
+ * preview is explained, not replaced by a guess, and it is never shown as
+ * `0đ`, which would read as a free trip.
+ */
+function CostSummary({ cost }: { cost: CostPreview }) {
+  if (cost.status === "unavailable") {
+    return (
+      <div className="mt-2 text-sm">
+        <p className="text-warning">
+          Chưa tính được chi phí cho lịch trình này.
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {costReason(cost.reason)} Đây không phải là 0đ: chỉ là chưa có con số.
+          Bạn vẫn có thể xem lại lịch trình, và backend sẽ kiểm tra ngân sách
+          khi Lưu.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 flex flex-col gap-1 text-sm">
+      <p>
+        Tổng ước tính: <strong>{formatVnd(cost.groupTotal)}</strong>
+        {cost.groupBudget === null
+          ? ""
+          : ` / ngân sách nhóm ${formatVnd(cost.groupBudget)}`}
+      </p>
+      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>Chi phí do backend tính từ giá của dữ liệu, không do model.</span>
+        {cost.withinGroupBudget ? (
+          <Badge tone="success">trong ngân sách nhóm</Badge>
+        ) : (
+          <Badge tone="danger">vượt ngân sách nhóm</Badge>
+        )}
+      </p>
+      {!cost.passed && (
+        <p className="text-xs text-warning">
+          Lịch trình vượt ngân sách nhóm hoặc mức chi của một thành viên. Chi
+          tiết từng người ở bước xem lại.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A Vietnamese explanation of the backend's reason code.
+ *
+ * The codes come from the budget calculator, and each one means the data is
+ * missing or inconsistent, never that the trip costs nothing.
+ */
+function costReason(reason: string): string {
+  switch (reason) {
+    case "budget-data-unavailable":
+      return "Bản nháp chưa đủ dữ liệu ngân sách để đối chiếu.";
+    case "item-price-not-found":
+      return "Một mục đã chọn không còn giá trong dữ liệu.";
+    case "no-active-members":
+      return "Nhóm không có thành viên đang hoạt động.";
+    case "invalid-group-members":
+      return "Dữ liệu thành viên của nhóm không hợp lệ.";
+    case "member-not-active":
+      return "Một thành viên được gán cho mục đã không còn hoạt động.";
+    default:
+      return "Dữ liệu giá hoặc ngân sách của lịch trình chưa đầy đủ.";
+  }
+}
+
+async function ErrorMessage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const { error } = await searchParams;
+
+  if (error === undefined) {
+    return null;
+  }
+
+  const message =
+    ERROR_MESSAGES[error] ?? messageForProblem({ status: 400, code: error });
+
+  return (
+    <Alert tone="error" className="mt-4">
+      {message}
+    </Alert>
   );
 }

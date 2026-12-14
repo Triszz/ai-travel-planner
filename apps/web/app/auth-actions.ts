@@ -6,6 +6,28 @@ import { ApiError, login, register } from "../lib/api";
 import { clearAccessToken, setAccessToken } from "../lib/session";
 
 /**
+ * The path to return to after signing in.
+ *
+ * It arrives from the URL, so it is attacker-controlled: only a path inside
+ * this site is accepted. A value like `//evil.example` or `https://...` would
+ * otherwise turn the login form into an open redirect, so anything that is not
+ * a single-slash relative path falls back to the planning page.
+ */
+function safeNext(raw: FormDataEntryValue | null): string {
+  const value = typeof raw === "string" ? raw.trim() : "";
+
+  if (
+    !value.startsWith("/") ||
+    value.startsWith("//") ||
+    value.includes("\\")
+  ) {
+    return "/plan";
+  }
+
+  return value;
+}
+
+/**
  * Signs in and keeps the token in an http-only cookie.
  *
  * The password is only ever sent from the server to the API; the token is
@@ -14,9 +36,10 @@ import { clearAccessToken, setAccessToken } from "../lib/session";
 export async function signIn(formData: FormData): Promise<void> {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
+  const next = safeNext(formData.get("next"));
 
   if (email === "" || password === "") {
-    redirect("/login?error=missing");
+    redirect(`/login?error=missing&next=${encodeURIComponent(next)}`);
   }
 
   let failure: string | null = null;
@@ -30,10 +53,10 @@ export async function signIn(formData: FormData): Promise<void> {
   }
 
   if (failure !== null) {
-    redirect(`/login?error=${failure}`);
+    redirect(`/login?error=${failure}&next=${encodeURIComponent(next)}`);
   }
 
-  redirect("/plan");
+  redirect(next);
 }
 
 export async function signOut(): Promise<void> {

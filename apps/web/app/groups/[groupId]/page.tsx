@@ -3,10 +3,18 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { ApiError, getGroup, listGroupPublications } from "../../../lib/api";
+import {
+  formatClock,
+  formatDate,
+  formatDateTime,
+  formatVnd,
+} from "../../../lib/format";
 import { getAccessToken } from "../../../lib/session";
+import { Card } from "../../../components/ui/card";
+import { EmptyState } from "../../../components/ui/state-message";
 
 export const metadata: Metadata = {
-  title: "Lịch trình của nhóm — AI Travel Planner",
+  title: "Lịch trình của nhóm",
 };
 
 /** Kept out of the static shell: it reads the session cookie. */
@@ -27,7 +35,7 @@ export default async function GroupPage({
   const token = await getAccessToken();
 
   if (token === null) {
-    redirect("/login");
+    redirect(`/login?next=${encodeURIComponent(`/groups/${groupId}`)}`);
   }
 
   let group: Awaited<ReturnType<typeof getGroup>>;
@@ -47,60 +55,71 @@ export default async function GroupPage({
   }
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 py-8">
+    <div className="mx-auto w-full max-w-3xl px-4 py-8">
       <h1 className="text-2xl font-semibold">{group.name}</h1>
-      <p className="mt-1 text-sm text-zinc-600">
-        {group.members.length} thành viên, ngân sách nhóm{" "}
-        {new Intl.NumberFormat("vi-VN").format(group.totalBudgetVnd)}đ
+      <p className="mt-1 text-sm text-muted-foreground">
+        {group.members.length} thành viên · ngân sách nhóm{" "}
+        {formatVnd(group.totalBudgetVnd)}
       </p>
 
       <section className="mt-6">
         <h2 className="text-lg font-medium">Lịch trình đã lưu</h2>
 
         {publications.items.length === 0 ? (
-          <p className="mt-2 text-sm text-zinc-600">
-            Nhóm chưa có lịch trình nào được lưu.
-          </p>
+          <div className="mt-3">
+            <EmptyState
+              title="Nhóm chưa có lịch trình nào"
+              description="Lịch trình sẽ xuất hiện ở đây sau khi một thành viên bấm Lưu."
+              headingLevel={3}
+              action={
+                <Link
+                  href="/plan"
+                  className="text-sm font-medium text-primary underline"
+                >
+                  Lập lịch trình
+                </Link>
+              }
+            />
+          </div>
         ) : (
-          <ul className="mt-2 flex flex-col gap-3">
+          <ul className="mt-3 flex flex-col gap-3">
             {publications.items.map((publication) => (
-              <li
-                key={publication.publicationId}
-                className="rounded-lg border border-zinc-200 p-4"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-sm font-medium">
-                    Bản #{publication.planRevision}
-                  </span>
-                  <time
-                    dateTime={publication.publishedAt}
-                    className="text-xs text-zinc-500"
-                  >
-                    {new Date(publication.publishedAt).toLocaleString("vi-VN")}
-                  </time>
-                </div>
+              <li key={publication.publicationId}>
+                <Card>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium">
+                      Bản #{publication.planRevision}
+                    </span>
+                    <time
+                      dateTime={publication.publishedAt}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {formatDateTime(publication.publishedAt)}
+                    </time>
+                  </div>
 
-                {publication.schedule === null ? (
-                  <p className="mt-2 text-sm text-zinc-600">
-                    Lịch trình không đọc được.
-                  </p>
-                ) : (
-                  <ul className="mt-2 flex flex-col gap-2 text-sm">
-                    {publication.schedule.days.map((day) => (
-                      <li key={day.date}>
-                        <p className="font-medium">{day.date}</p>
-                        <ol className="ml-4 list-decimal text-zinc-700">
-                          {day.stops.map((stop) => (
-                            <li key={`${stop.placeId}-${stop.startAt}`}>
-                              {stop.placeId} · {stop.startAt.slice(11, 16)}–
-                              {stop.endAt.slice(11, 16)}
-                            </li>
-                          ))}
-                        </ol>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                  {publication.schedule === null ? (
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      Lịch trình không đọc được.
+                    </p>
+                  ) : (
+                    <ul className="mt-2 flex flex-col gap-2 text-sm">
+                      {publication.schedule.days.map((day) => (
+                        <li key={day.date}>
+                          <p className="font-medium">{formatDate(day.date)}</p>
+                          <ol className="ml-4 list-decimal text-muted-foreground">
+                            {day.stops.map((stop) => (
+                              <li key={`${stop.placeId}-${stop.startAt}`}>
+                                {stop.placeId} · {formatClock(stop.startAt)}–
+                                {formatClock(stop.endAt)}
+                              </li>
+                            ))}
+                          </ol>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
               </li>
             ))}
           </ul>
@@ -112,6 +131,6 @@ export default async function GroupPage({
           Lập lịch trình mới
         </Link>
       </p>
-    </main>
+    </div>
   );
 }

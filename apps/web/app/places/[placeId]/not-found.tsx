@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { NotFoundState } from "../../../components/ui/state-message";
+
 /**
  * The not-found view of a place.
  *
@@ -8,14 +10,19 @@ import Link from "next/link";
  */
 export default function PlaceNotFound() {
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 py-12">
-      <h1 className="text-2xl font-semibold">Không tìm thấy địa điểm</h1>
-      <p className="mt-2 text-sm text-zinc-600">
-        Địa điểm này không tồn tại trong dữ liệu.
-      </p>
-      <Link href="/places" className="mt-4 inline-block text-sm underline">
-        ← Về trang tìm địa điểm
-      </Link>
-    </main>
+    <div className="mx-auto w-full max-w-3xl px-4 py-12">
+      <NotFoundState
+        title="Không tìm thấy địa điểm"
+        description="Địa điểm này không tồn tại trong dữ liệu."
+        action={
+          <Link
+            href="/places"
+            className="text-sm font-medium text-primary underline"
+          >
+            ← Về trang tìm địa điểm
+          </Link>
+        }
+      />
+    </div>
   );
 }

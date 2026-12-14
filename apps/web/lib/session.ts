@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 
 /**
  * The signed-in caller's access token.
@@ -14,6 +15,30 @@ export async function getAccessToken(): Promise<string | null> {
   const store = await cookies();
 
   return store.get(COOKIE_NAME)?.value ?? null;
+}
+
+/**
+ * The token, or a redirect to the sign-in page.
+ *
+ * A page that needs a session calls this instead of checking for `null`
+ * itself: the check is identical everywhere, and `next` brings the user back
+ * to where they were. It returns a token, so TypeScript also narrows the type
+ * for the caller.
+ */
+export async function requireAccessToken(
+  currentPath?: string,
+): Promise<string> {
+  const token = await getAccessToken();
+
+  if (token === null) {
+    redirect(
+      currentPath === undefined
+        ? "/login"
+        : `/login?next=${encodeURIComponent(currentPath)}`,
+    );
+  }
+
+  return token;
 }
 
 export async function setAccessToken(
