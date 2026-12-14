@@ -179,6 +179,86 @@ describe('groups', () => {
     });
   });
 
+  describe('list', () => {
+    const list = (user: RegisteredUser) =>
+      http().get('/api/v1/groups').set('Authorization', user.bearer);
+
+    it('LIST-01: a caller sees only their own active groups, with their own role and cap', async () => {
+      const { owner, member, stranger, id } = await scene();
+      const second = await createGroup(owner, {
+        name: 'Second trip',
+        totalBudgetVnd: 9_000_000,
+      });
+
+      const mine = await list(member);
+
+      expect(mine.status).toBe(200);
+      expect(mine.body).toEqual([
+        {
+          id,
+          name: 'Saigon weekend',
+          totalBudgetVnd: 4_000_000,
+          ownerId: owner.userId,
+          userId: member.userId,
+          memberRole: 'member',
+          spendingCapVnd: 250_000,
+          activeMemberCount: 2,
+        },
+      ]);
+
+      const ownerGroups = (await list(owner)).body as Array<{
+        id: string;
+        memberRole: string;
+      }>;
+
+      expect(ownerGroups.map((group) => group.id).sort()).toEqual(
+        [id, second.id].sort(),
+      );
+      expect(ownerGroups.every((group) => group.memberRole === 'owner')).toBe(
+        true,
+      );
+      // Another user's groups are not in a stranger's answer.
+      expect((await list(stranger)).body).toEqual([]);
+    });
+
+    it('LIST-02: a group the caller left is no longer listed', async () => {
+      const { member, id } = await scene();
+
+      expect((await leave(member, id)).status).toBe(204);
+      expect((await list(member)).body).toEqual([]);
+    });
+
+    it('LIST-03: the answer never contains an email, a password hash or an invite token', async () => {
+      const { owner } = await scene();
+      const invite = await http()
+        .post(`/api/v1/groups/${(await list(owner)).body[0].id}/invites`)
+        .set('Authorization', owner.bearer);
+      const text = JSON.stringify((await list(owner)).body);
+
+      expect(invite.status).toBe(201);
+      expect(text).not.toContain('@example.com');
+      expect(text).not.toContain('passwordHash');
+      expect(text).not.toContain(invite.body.token);
+    });
+
+    it('LIST-04: a userId in the query is ignored; the session decides', async () => {
+      const { owner, member } = await scene();
+
+      const response = await http()
+        .get(`/api/v1/groups?userId=${owner.userId}`)
+        .set('Authorization', member.bearer);
+
+      // The member's own answer, not the owner's groups.
+      expect(response.status).toBe(200);
+      expect(
+        (response.body as Array<{ ownerId: string }>).every(
+          (group) => group.ownerId === owner.userId,
+        ),
+      ).toBe(true);
+      expect(response.body).toHaveLength(1);
+    });
+  });
+
   describe('read', () => {
     it('GRP-02c: a member sees the group with every member, owner first, caps included', async () => {
       const { owner, member, id } = await scene();

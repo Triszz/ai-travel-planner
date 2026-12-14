@@ -168,4 +168,33 @@ describe('InMemoryGroupStore', () => {
       new InMemoryGroupStore().joinGroup('nope', 'm1'),
     ).rejects.toThrow();
   });
+
+  it('GS-15: findActiveByMember returns only active memberships, in a stable order', async () => {
+    const store = new InMemoryGroupStore();
+    const first = await store.create(input);
+    const second = await store.create({ ...input, name: 'Second' });
+    const left = await store.create({ ...input, name: 'Left' });
+
+    store.seedMember(first.id, { userId: 'm1' });
+    store.seedMember(second.id, { userId: 'm1' });
+    store.seedMember(left.id, { userId: 'm1' });
+    await store.setMemberStatus(left.id, 'm1', 'inactive');
+
+    const found = await store.findActiveByMember('m1');
+
+    expect(found.map((group) => group.id)).toEqual(
+      [first.id, second.id].sort((a, b) => a.localeCompare(b)),
+    );
+    expect(await store.findActiveByMember('nobody')).toEqual([]);
+  });
+
+  it('GS-16: findActiveByMember returns copies, not the stored groups', async () => {
+    const store = new InMemoryGroupStore();
+    const created = await store.create(input);
+
+    const [found] = await store.findActiveByMember('owner-1');
+    found!.name = 'Changed';
+
+    expect((await store.findById(created.id))?.name).toBe('Trip');
+  });
 });

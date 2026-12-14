@@ -37,6 +37,7 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/publications',
   },
   { name: 'POST /groups', method: 'post', path: '/api/v1/groups' },
+  { name: 'GET /groups', method: 'get', path: '/api/v1/groups' },
   {
     name: 'GET /groups/:groupId',
     method: 'get',

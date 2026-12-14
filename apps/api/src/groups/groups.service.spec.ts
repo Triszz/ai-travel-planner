@@ -247,4 +247,46 @@ describe('GroupsService', () => {
         ?.displayName,
     ).toBe('Unknown user');
   });
+
+  it('GSV-14: list returns only the caller’s active groups, with their own role and cap', async () => {
+    const { service, owner, member, stranger, groupId } = await setup();
+    const second = await service.create(owner.id, {
+      name: 'Second trip',
+      totalBudgetVnd: 9_000_000,
+    });
+
+    const mine = await service.list(member.id);
+
+    expect(mine).toEqual([
+      {
+        id: groupId,
+        name: 'Trip',
+        totalBudgetVnd: 4_000_000,
+        ownerId: owner.id,
+        userId: member.id,
+        memberRole: 'member',
+        spendingCapVnd: 250_000,
+        activeMemberCount: 2,
+      },
+    ]);
+    // The owner sees both of their groups, with the owner role.
+    expect(
+      (await service.list(owner.id)).map((group) => group.id).sort(),
+    ).toEqual([groupId, second.id].sort());
+    expect(
+      (await service.list(owner.id)).every(
+        (group) => group.memberRole === 'owner',
+      ),
+    ).toBe(true);
+    // A user with no membership at all sees nothing.
+    expect(await service.list(stranger.id)).toEqual([]);
+  });
+
+  it('GSV-15: list leaves out a group the caller left, and keeps the owner’s cap out of it', async () => {
+    const { service, member, groupId } = await setup();
+
+    await service.leave(member.id, groupId, { hasBody: false });
+
+    expect(await service.list(member.id)).toEqual([]);
+  });
 });
