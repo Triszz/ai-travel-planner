@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { signIn } from "../auth-actions";
+import { Alert } from "../../components/ui/alert";
+import { Field } from "../../components/ui/field";
+import { Input } from "../../components/ui/input";
+import { SubmitButton } from "../../components/ui/submit-button";
 
 export const metadata: Metadata = {
-  title: "Đăng nhập — AI Travel Planner",
+  title: "Đăng nhập",
 };
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -17,73 +22,96 @@ const ERROR_MESSAGES: Record<string, string> = {
  *
  * The form posts to a server action, so the token is set as an http-only
  * cookie on the server and never passes through the browser.
+ *
+ * The message and the return path are read from `searchParams`, which is
+ * request data: with Cache Components it has to be inside a `<Suspense>`
+ * boundary, or the whole route would block the build.
  */
-export default async function LoginPage({
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; next?: string }>;
+}) {
+  return (
+    <div className="mx-auto w-full max-w-sm px-4 py-12">
+      <h1 className="text-2xl font-semibold">Đăng nhập</h1>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Lập lịch trình cần một tài khoản của nhóm.
+      </p>
+
+      <Suspense fallback={null}>
+        <LoginMessage searchParams={searchParams} />
+      </Suspense>
+
+      <form action={signIn} className="mt-6 flex flex-col gap-4">
+        <Suspense fallback={null}>
+          <NextField searchParams={searchParams} />
+        </Suspense>
+
+        <Field label="Email">
+          <Input
+            type="email"
+            name="email"
+            required
+            autoComplete="email"
+            placeholder="ban@example.com"
+          />
+        </Field>
+
+        <Field label="Mật khẩu">
+          <Input
+            type="password"
+            name="password"
+            required
+            autoComplete="current-password"
+          />
+        </Field>
+
+        <SubmitButton pendingLabel="Đang đăng nhập…" className="mt-1">
+          Đăng nhập
+        </SubmitButton>
+      </form>
+
+      <p className="mt-6 text-sm text-muted-foreground">
+        Chưa có tài khoản?{" "}
+        <Link href="/register" className="font-medium text-primary underline">
+          Đăng ký
+        </Link>
+      </p>
+    </div>
+  );
+}
+
+/** Carries the return path through the submit, so a failure keeps it. */
+async function NextField({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string }>;
+}) {
+  const { next } = await searchParams;
+
+  if (next === undefined || next === "") {
+    return null;
+  }
+
+  return <input type="hidden" name="next" value={next} />;
+}
+
+async function LoginMessage({
   searchParams,
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
   const { error } = await searchParams;
-  const message = error === undefined ? null : (ERROR_MESSAGES[error] ?? null);
+  const message = error === undefined ? null : ERROR_MESSAGES[error];
+
+  if (message === null || message === undefined) {
+    return null;
+  }
 
   return (
-    <main className="mx-auto w-full max-w-sm px-4 py-12">
-      <h1 className="text-2xl font-semibold">Đăng nhập</h1>
-      <p className="mt-1 text-sm text-zinc-600">
-        Lập lịch trình cần một tài khoản của nhóm.
-      </p>
-
-      {message !== null && (
-        <p
-          role="alert"
-          className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800"
-        >
-          {message}
-        </p>
-      )}
-
-      <form action={signIn} className="mt-6 flex flex-col gap-3">
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Email</span>
-          <input
-            type="email"
-            name="email"
-            required
-            autoComplete="email"
-            className="rounded border border-zinc-300 px-2 py-1.5"
-          />
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Mật khẩu</span>
-          <input
-            type="password"
-            name="password"
-            required
-            autoComplete="current-password"
-            className="rounded border border-zinc-300 px-2 py-1.5"
-          />
-        </label>
-
-        <button
-          type="submit"
-          className="rounded bg-zinc-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Đăng nhập
-        </button>
-      </form>
-
-      <p className="mt-6 text-sm">
-        Chưa có tài khoản?{" "}
-        <Link href="/register" className="underline">
-          Đăng ký
-        </Link>
-      </p>
-      <p className="mt-2 text-sm">
-        <Link href="/" className="underline">
-          Về trang chủ
-        </Link>
-      </p>
-    </main>
+    <Alert tone="error" className="mt-4">
+      {message}
+    </Alert>
   );
 }

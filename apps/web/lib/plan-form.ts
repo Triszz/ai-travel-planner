@@ -1,0 +1,131 @@
+/**
+ * The planning form: its values, its state and the checks both sides share.
+ *
+ * The type lives outside the action so the server action and the client form
+ * can agree on it without importing each other. `validatePlanForm` is pure and
+ * imported by both: the browser gets an immediate Vietnamese message, and the
+ * action repeats the check because it is reachable by a direct POST.
+ *
+ * These checks never replace the backend's: the API validates the prompt, the
+ * date and the group again.
+ */
+
+import type { Schedule } from "./api";
+import { isIsoDate, isValidUuid } from "./validation";
+
+export interface PlanFormValues {
+  readonly prompt: string;
+  readonly date: string;
+  readonly groupId: string;
+}
+
+export type PlanField = keyof PlanFormValues;
+
+/**
+ * Where the last request ended.
+ *
+ * `idle` is a validation-only answer (nothing was sent), `incomplete` is a run
+ * that came back with a draft the backend did not fully validate, and
+ * `timed-out` is its own case because the run may have finished on the server:
+ * it must not invite a retry. The two transient states, submitting and waiting,
+ * are not stored here: they belong to the pending flag of the form.
+ */
+export type PlanPhase = "idle" | "failed" | "timed-out" | "incomplete";
+
+export interface PlanFormState {
+  /** What the user typed, echoed back so nothing is lost on an error. */
+  readonly values: PlanFormValues;
+  /** One Vietnamese sentence per invalid field. */
+  readonly fieldErrors: Partial<Record<PlanField, string>>;
+  /** A Vietnamese sentence about the request as a whole. */
+  readonly error: string | null;
+  /** How the last request ended, for the banner and its tone. */
+  readonly phase: PlanPhase;
+  /** The agent's own warnings, as the backend wrote them (English). */
+  readonly warnings: readonly string[];
+  /** Which agent limit stopped the run, when one did. */
+  readonly limitReached: string | null;
+  /** Whether the backend validated the draft with zero violations. */
+  readonly validated: boolean;
+  /**
+   * A draft the run produced but that is not stored as a plan yet, because it
+   * is incomplete or unvalidated and the user has not confirmed it.
+   */
+  readonly draft: Schedule | null;
+  /** True when the user must confirm an incomplete draft before it is saved. */
+  readonly awaitingConfirmation: boolean;
+}
+
+export function initialPlanFormState(
+  values: Partial<PlanFormValues> = {},
+): PlanFormState {
+  return {
+    values: {
+      prompt: values.prompt ?? "",
+      date: values.date ?? "",
+      groupId: values.groupId ?? "",
+    },
+    fieldErrors: {},
+    error: null,
+    phase: "idle",
+    warnings: [],
+    limitReached: null,
+    validated: false,
+    draft: null,
+    awaitingConfirmation: false,
+  };
+}
+
+/**
+ * The per-field problems of the form, or an empty object when it is valid.
+ *
+ * `today` is passed in (Vietnam's date, see `todayInVietnam`) so the function
+ * stays pure and the server and the browser cannot disagree about "today"
+ * because of their own time zone.
+ */
+export function validatePlanForm(
+  values: PlanFormValues,
+  today: string,
+): Partial<Record<PlanField, string>> {
+  const errors: Partial<Record<PlanField, string>> = {};
+  const prompt = values.prompt.trim();
+
+  if (prompt === "") {
+    errors.prompt = "Hãy mô tả chuyến đi bạn muốn lập.";
+  } else if (prompt.length > 2000) {
+    errors.prompt = "Mô tả tối đa 2000 ký tự.";
+  }
+
+  if (values.date === "") {
+    errors.date = "Chọn ngày đi.";
+  } else if (!isIsoDate(values.date)) {
+    errors.date = "Ngày đi không hợp lệ.";
+  } else if (values.date < today) {
+    errors.date = "Ngày đi không được trước hôm nay.";
+  }
+
+  const groupId = values.groupId.trim();
+
+  if (groupId === "") {
+    errors.groupId = "Nhập id nhóm: lịch trình luôn thuộc về một nhóm.";
+  } else if (!isValidUuid(groupId)) {
+    errors.groupId =
+      "Id nhóm phải là một UUID (ví dụ 3f2b1c9e-…, lấy từ trang nhóm của bạn).";
+  }
+
+  return errors;
+}
+
+/** A short Vietnamese reason for the agent limit that stopped a run. */
+export function limitSummary(limitReached: string | null): string | null {
+  switch (limitReached) {
+    case "TIMEOUT":
+      return "Agent đã hết thời gian 90 giây.";
+    case "TOOL_CALLS":
+      return "Agent đã dùng hết 12 lượt gọi công cụ.";
+    case "REPAIR_ROUNDS":
+      return "Agent đã dùng hết 2 vòng sửa lỗi.";
+    default:
+      return null;
+  }
+}

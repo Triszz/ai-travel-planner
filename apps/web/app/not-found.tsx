@@ -1,15 +1,22 @@
 ﻿import Link from "next/link";
 
+import { NotFoundState } from "../components/ui/state-message";
+
 export default function NotFound() {
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 py-12">
-      <h1 className="text-2xl font-semibold">Không tìm thấy trang</h1>
-      <p className="mt-2 text-sm text-zinc-600">
-        Địa điểm hoặc trang bạn tìm không tồn tại.
-      </p>
-      <Link href="/places" className="mt-4 inline-block text-sm underline">
-        ← Về trang tìm địa điểm
-      </Link>
-    </main>
+    <div className="mx-auto w-full max-w-3xl px-4 py-12">
+      <NotFoundState
+        title="Không tìm thấy trang"
+        description="Địa điểm hoặc trang bạn tìm không tồn tại."
+        action={
+          <Link
+            href="/places"
+            className="text-sm font-medium text-primary underline"
+          >
+            ← Về trang tìm địa điểm
+          </Link>
+        }
+      />
+    </div>
   );
 }

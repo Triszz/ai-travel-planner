@@ -10,12 +10,18 @@ import { getAccessToken } from "../../../lib/session";
  * A draft that is not the caller's own is answered by the API with the uniform
  * 404, so the page shows `notFound()` and cannot tell the difference between
  * "another member's draft" and "no such plan".
+ *
+ * A missing session goes to the sign-in page with a return path, so the user
+ * comes back to the draft instead of the start page.
  */
-export async function requireDraft(planId: string): Promise<PlanDraft> {
+export async function requireDraft(
+  planId: string,
+  currentPath: string,
+): Promise<PlanDraft> {
   const token = await getAccessToken();
 
   if (token === null) {
-    redirect("/login");
+    redirect(`/login?next=${encodeURIComponent(currentPath)}`);
   }
 
   try {

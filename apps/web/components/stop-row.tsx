@@ -1,4 +1,6 @@
 import type { Schedule, ScheduleStop } from "../lib/api";
+import { formatClock } from "../lib/format";
+import { Input } from "./ui/input";
 
 /**
  * One stop of a draft, as an editable row.
@@ -12,17 +14,20 @@ import type { Schedule, ScheduleStop } from "../lib/api";
  */
 export function StopRow({
   index,
+  position,
   date,
   stop,
   placeName,
 }: {
   index: number;
+  /** The 1-based position inside its day, for the number shown. */
+  position?: number;
   date: string;
   stop: ScheduleStop;
   placeName: string;
 }) {
   return (
-    <li className="rounded-lg border border-zinc-200 p-3">
+    <li className="rounded-lg border border-border bg-surface p-3 shadow-soft">
       <input type="hidden" name={`placeId-${index}`} value={stop.placeId} />
       <input type="hidden" name={`date-${index}`} value={date} />
       <input
@@ -32,52 +37,65 @@ export function StopRow({
       />
 
       <div className="flex items-start gap-3">
-        <input
-          type="checkbox"
-          id={`keep-${index}`}
-          name={`keep-${index}`}
-          defaultChecked
-          className="mt-1"
-        />
+        <span
+          aria-hidden="true"
+          className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-surface-muted text-xs font-semibold text-muted-foreground tabular-nums"
+        >
+          {position ?? index + 1}
+        </span>
         <div className="min-w-0 flex-1">
-          <label
-            htmlFor={`keep-${index}`}
-            className="block font-medium break-words"
-          >
-            {placeName}
-          </label>
-          <p className="text-xs text-zinc-500">{stop.placeId}</p>
+          <div className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              id={`keep-${index}`}
+              name={`keep-${index}`}
+              defaultChecked
+              className="mt-1.5 accent-[var(--primary)]"
+            />
+            <div className="min-w-0 flex-1">
+              <label
+                htmlFor={`keep-${index}`}
+                className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-medium"
+              >
+                <span className="break-words">{placeName}</span>
+                <span className="text-xs font-normal text-muted-foreground">
+                  giữ điểm này
+                </span>
+              </label>
+              <p className="text-xs text-muted-foreground">{stop.placeId}</p>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-            <label className="flex items-center gap-1">
-              <span className="text-zinc-600">Từ</span>
-              <input
-                type="time"
-                name={`startAt-${index}`}
-                defaultValue={stop.startAt.slice(11, 16)}
-                className="rounded border border-zinc-300 px-2 py-1"
-              />
-            </label>
-            <label className="flex items-center gap-1">
-              <span className="text-zinc-600">đến</span>
-              <input
-                type="time"
-                name={`endAt-${index}`}
-                defaultValue={stop.endAt.slice(11, 16)}
-                className="rounded border border-zinc-300 px-2 py-1"
-              />
-            </label>
+              <div className="mt-2 flex flex-wrap items-end gap-x-3 gap-y-2 text-sm">
+                <label className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">Từ</span>
+                  <Input
+                    type="time"
+                    name={`startAt-${index}`}
+                    defaultValue={formatClock(stop.startAt)}
+                    className="w-auto py-1"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">đến</span>
+                  <Input
+                    type="time"
+                    name={`endAt-${index}`}
+                    defaultValue={formatClock(stop.endAt)}
+                    className="w-auto py-1"
+                  />
+                </label>
+              </div>
+
+              {stop.selectedItems.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  {stop.selectedItems.map((item) => (
+                    <li key={item.itemId}>
+                      {item.itemId} × {item.quantity}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
-
-          {stop.selectedItems.length > 0 && (
-            <ul className="mt-2 text-xs text-zinc-600">
-              {stop.selectedItems.map((item) => (
-                <li key={item.itemId}>
-                  {item.itemId} × {item.quantity}
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       </div>
     </li>
