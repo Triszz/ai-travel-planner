@@ -107,10 +107,10 @@ export function validatePlanForm(
   const groupId = values.groupId.trim();
 
   if (groupId === "") {
-    errors.groupId = "Nhập id nhóm: lịch trình luôn thuộc về một nhóm.";
+    errors.groupId = "Chọn một nhóm: lịch trình luôn thuộc về một nhóm.";
   } else if (!isValidUuid(groupId)) {
     errors.groupId =
-      "Id nhóm phải là một UUID (ví dụ 3f2b1c9e-…, lấy từ trang nhóm của bạn).";
+      "Chọn một nhóm trong danh sách nhóm của bạn, không dán id lạ.";
   }
 
   return errors;

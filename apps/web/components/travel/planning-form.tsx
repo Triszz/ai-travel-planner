@@ -7,10 +7,11 @@ import type { FormEvent } from "react";
 import { Alert } from "../ui/alert";
 import { Card } from "../ui/card";
 import { Field } from "../ui/field";
-import { Input, Textarea } from "../ui/input";
+import { Input, Select, Textarea } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { SubmitButton } from "../ui/submit-button";
 import { PLANNING_TIMEOUT_SECONDS } from "../../lib/constants";
+import type { GroupChoice } from "../../lib/group-selection";
 import {
   initialPlanFormState,
   limitSummary,
@@ -38,9 +39,15 @@ import type { PlanField, PlanFormState } from "../../lib/plan-form";
 export function PlanningForm({
   action,
   today,
+  groups,
+  choice,
 }: {
   action: (state: PlanFormState, formData: FormData) => Promise<PlanFormState>;
   today: string;
+  /** The caller's groups, from `GET /groups`: the only selectable ones. */
+  groups: readonly { readonly id: string; readonly name: string }[];
+  /** The resolved selection: a group from the list, none, or a stale id. */
+  choice: GroupChoice;
 }) {
   const [state, formAction, pending] = useActionState(
     action,
@@ -135,20 +142,43 @@ export function PlanningForm({
 
           <Field
             label="Nhóm"
-            hint="Lịch trình luôn thuộc về một nhóm. Dán id nhóm (UUID) mà bạn là thành viên đang hoạt động."
+            hint="Lịch trình luôn thuộc về một nhóm. Chọn nhóm ở trang Nhóm nếu chưa có."
             error={fieldErrors("groupId")}
           >
-            <Input
-              type="text"
-              name="groupId"
-              required
-              defaultValue={state.values.groupId}
-              placeholder="3f2b1c9e-8a4d-4c1b-9e7f-2d6a5b8c1e04"
-              aria-invalid={fieldErrors("groupId") !== undefined}
-            />
+            {groups.length === 0 ? (
+              <p className="rounded-md border border-dashed border-border px-3 py-2 text-sm text-muted-foreground">
+                Bạn chưa ở trong nhóm nào.{" "}
+                <Link href="/groups" className="underline">
+                  Tạo hoặc tham gia một nhóm
+                </Link>{" "}
+                trước.
+              </p>
+            ) : (
+              <Select
+                name="groupId"
+                required
+                defaultValue={
+                  choice.status === "selected" ? choice.group.id : ""
+                }
+                aria-invalid={fieldErrors("groupId") !== undefined}
+              >
+                <option value="" disabled>
+                  Chọn nhóm
+                </option>
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))}
+              </Select>
+            )}
           </Field>
 
-          <GroupHelp />
+          {choice.status === "stale" && (
+            <p className="text-xs text-warning">
+              Nhóm đang chọn không còn trong danh sách của bạn. Hãy chọn lại.
+            </p>
+          )}
 
           <div className="mt-1 flex flex-col gap-2 border-t border-border/70 pt-4">
             <SubmitButton
@@ -294,30 +324,6 @@ function Confirmation({
       >
         Vẫn dùng bản nháp này
       </SubmitButton>
-    </div>
-  );
-}
-
-/**
- * How to find a group id.
- *
- * There is no group list endpoint yet, so the form cannot offer a dropdown.
- * It says where the id comes from instead of pretending to know the user's
- * groups.
- */
-function GroupHelp() {
-  return (
-    <div className="rounded-md border border-border bg-surface-muted/60 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-      <p className="font-medium text-foreground">Lấy id nhóm ở đâu?</p>
-      <p className="mt-1">
-        Id nhóm là một UUID, ví dụ <code>3f2b1c9e-…</code>. Nó nằm trong địa chỉ
-        trang nhóm của bạn (<code>/groups/&lt;id&gt;</code>), hoặc trong link
-        mời mà chủ nhóm gửi. Hiện chưa có danh sách nhóm để chọn, nên hãy dán id
-        vào ô trên.
-      </p>
-      <p className="mt-1">
-        Nếu bạn có link mời, hãy mở nó để tham gia nhóm trước.
-      </p>
     </div>
   );
 }

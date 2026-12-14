@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
+import { ApiError, listGroups } from "../../lib/api";
+import { loadActiveGroup } from "../../lib/active-group";
+import type { GroupChoice } from "../../lib/group-selection";
 import { getAccessToken } from "../../lib/session";
 import { todayInVietnam } from "../../lib/validation";
 import { PlanningForm } from "../../components/travel/planning-form";
@@ -36,6 +39,21 @@ export default async function PlanPage() {
     redirect("/login?next=%2Fplan");
   }
 
+  // The groups come from the API for this session, and the selection is kept
+  // only if it is one of them: a stale id is shown as stale, never swapped.
+  let choice: GroupChoice;
+  let groups: Awaited<ReturnType<typeof listGroups>>;
+
+  try {
+    ({ groups, choice } = await loadActiveGroup(token));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      redirect("/login?next=%2Fplan");
+    }
+
+    throw error;
+  }
+
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-8">
       <header className="mb-6 border-b border-border/70 pb-5">
@@ -47,7 +65,15 @@ export default async function PlanPage() {
         </p>
       </header>
 
-      <PlanningForm action={startPlanning} today={todayInVietnam()} />
+      <PlanningForm
+        action={startPlanning}
+        today={todayInVietnam()}
+        groups={groups.map((group) => ({
+          id: group.id,
+          name: group.name,
+        }))}
+        choice={choice}
+      />
     </div>
   );
 }

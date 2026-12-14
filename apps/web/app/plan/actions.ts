@@ -141,7 +141,8 @@ export async function startPlanning(
       return {
         ...initialPlanFormState(values),
         fieldErrors: {
-          groupId: "Id nhóm phải là một UUID, lấy từ trang nhóm của bạn.",
+          groupId:
+            "Chọn một nhóm trong danh sách nhóm của bạn trước khi lập lịch trình.",
         },
       };
     }
@@ -181,7 +182,7 @@ export async function startPlanning(
         ...initialPlanFormState(values),
         fieldErrors: {
           groupId:
-            "Không tìm thấy nhóm này, hoặc bạn không còn là thành viên. Hãy kiểm tra lại id nhóm.",
+            "Không tìm thấy nhóm này, hoặc bạn không còn là thành viên. Chọn lại nhóm ở trang Nhóm.",
         },
       };
     }
