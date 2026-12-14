@@ -6,6 +6,7 @@ import { UserMenu } from "./user-menu";
 
 const NAV = [
   { href: "/places", label: "Khám phá" },
+  { href: "/groups", label: "Nhóm" },
   { href: "/plan", label: "Lập lịch trình" },
 ] as const;
 
