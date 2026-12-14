@@ -2,11 +2,17 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { WEEKDAYS, formatVnd, getPlace } from "../../../lib/api";
+import { ApiError, getPlace } from "../../../lib/api";
+import { formatVnd } from "../../../lib/format";
+import { messageForProblem } from "../../../lib/problems";
+import { WEEKDAYS } from "../../../lib/constants";
 import { Attribution } from "../../../components/attribution";
+import { PlaceImage } from "../../../components/travel/place-image";
+import { Badge } from "../../../components/ui/badge";
+import { ErrorState } from "../../../components/ui/error-state";
 
 export const metadata: Metadata = {
-  title: "Chi tiết địa điểm — AI Travel Planner",
+  title: "Chi tiết địa điểm",
 };
 
 /**
@@ -24,6 +30,15 @@ export const instant = false;
  *
  * The place and its menu items are returned in a single API response, so the
  * page needs exactly one request.
+ *
+ * Only a real `404` becomes `notFound()`. Any other failure (a `500`, a
+ * network error) is shown as an error page instead: turning it into "this
+ * place does not exist" would hide a broken backend as missing data.
+ *
+ * Layout: the hero and the identity of the place span the page, then the
+ * description sits beside a sticky facts column on desktop and stacks under it
+ * on mobile. Opening hours and the menu come last, because they are reference
+ * material rather than the reason someone opened the page.
  */
 export default async function PlaceDetailPage({
   params,
@@ -32,16 +47,27 @@ export default async function PlaceDetailPage({
 }) {
   const { placeId } = await params;
 
-  let detail: Awaited<ReturnType<typeof getPlace>> | null = null;
+  let detail: Awaited<ReturnType<typeof getPlace>>;
 
   try {
     detail = await getPlace(placeId);
-  } catch {
-    detail = null;
-  }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      notFound();
+    }
 
-  if (detail === null) {
-    notFound();
+    return (
+      <div className="mx-auto w-full max-w-5xl px-4 py-8">
+        <ErrorState
+          description={
+            error instanceof ApiError
+              ? messageForProblem(error)
+              : "Không kết nối được tới máy chủ."
+          }
+          homeHref="/places"
+        />
+      </div>
+    );
   }
 
   const { place, menuItems, openingHours } = detail;
@@ -50,165 +76,295 @@ export default async function PlaceDetailPage({
     WEEKDAYS.map((weekday) => [weekday.value, weekday.label]),
   );
 
-  return (
-    <main className="mx-auto w-full max-w-3xl px-4 py-8">
-      <Link href="/places" className="text-sm underline">
-        ← Tìm địa điểm
-      </Link>
+  const openDays = openingHours?.filter((day) => day.periods.length > 0).length;
 
-      <header className="mb-6">
-        <h1 className="mt-2 text-2xl font-semibold">{place.name}</h1>
+  return (
+    <div className="mx-auto w-full max-w-5xl px-4 py-8">
+      {/* 1. Back navigation */}
+      <nav aria-label="Đường dẫn" className="text-sm">
+        <ol className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+          <li>
+            <Link href="/" className="hover:text-foreground hover:underline">
+              Trang chủ
+            </Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li>
+            <Link
+              href="/places"
+              className="hover:text-foreground hover:underline"
+            >
+              Địa điểm
+            </Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li aria-current="page" className="min-w-0 truncate text-foreground">
+            {place.name}
+          </li>
+        </ol>
+      </nav>
+
+      {/* 2. Hero */}
+      <PlaceImage
+        category={place.category}
+        categoryLabel={place.categoryVi}
+        name={place.name}
+        size="hero"
+        className="mt-4 rounded-lg shadow-lifted"
+      />
+
+      {/* 3. Identity */}
+      <header className="mt-6 border-b border-border/70 pb-6">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span className="font-medium text-primary">{place.categoryVi}</span>
+          <span aria-hidden="true">·</span>
+          <span>{place.district}</span>
+          <Badge tone="neutral" className="ml-auto">
+            {place.indoorOutdoor === "indoor" ? "Trong nhà" : "Ngoài trời"}
+          </Badge>
+        </div>
+
+        <h1 className="display-title mt-2 text-3xl sm:text-4xl">
+          {place.name}
+        </h1>
         {place.nameEn !== null && (
-          <p className="text-sm text-zinc-600">{place.nameEn}</p>
+          <p className="mt-1 text-base text-muted-foreground italic">
+            {place.nameEn}
+          </p>
         )}
       </header>
 
-      <section className="mb-6">
-        <h2 className="mb-2 text-lg font-semibold">Thông tin</h2>
-        <dl className="space-y-1 text-sm">
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Loại</dt>
-            <dd>
-              {place.categoryVi} ({place.category})
-            </dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Quận</dt>
-            <dd>{place.district}</dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Địa chỉ</dt>
-            <dd>{place.address}</dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Vé</dt>
-            <dd>
-              {place.ticketPriceVnd === 0
-                ? "Miễn phí"
-                : formatVnd(place.ticketPriceVnd)}
-            </dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Mức giá</dt>
-            <dd>{place.priceLevel}</dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Trong/ngoài</dt>
-            <dd>
-              {place.indoorOutdoor === "indoor" ? "Trong nhà" : "Ngoài trời"}
-            </dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Thời gian</dt>
-            <dd>{place.typicalDurationMin} phút</dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="w-32 shrink-0 text-zinc-600">Toạ độ</dt>
-            <dd>
-              {place.lat}, {place.lon} ({place.coordPrecision})
-            </dd>
-          </div>
-        </dl>
+      {/* 4-5. Description beside the facts */}
+      <div className="mt-8 grid gap-10 lg:grid-cols-[1.6fr_1fr]">
+        <div>
+          {/* 4. Description */}
+          <section aria-labelledby="gioi-thieu">
+            <h2 id="gioi-thieu" className="font-display text-xl font-semibold">
+              Giới thiệu
+            </h2>
+            <p className="mt-3 leading-relaxed text-foreground/90">
+              {place.description}
+            </p>
 
-        <p className="mt-3 text-sm">{place.description}</p>
+            {place.openingHoursNote !== null && (
+              <p className="mt-4 rounded-md border border-warning/40 bg-warning/8 px-4 py-3 text-sm text-warning">
+                Lưu ý giờ mở cửa: {place.openingHoursNote}
+              </p>
+            )}
+          </section>
 
-        {place.openingHoursNote !== null && (
-          <p className="mt-2 text-sm text-amber-800">
-            Lưu ý giờ mở cửa: {place.openingHoursNote}
-          </p>
-        )}
-      </section>
+          {/* 7. Menu */}
+          <section aria-labelledby="menu" className="mt-10">
+            <h2 id="menu" className="font-display text-xl font-semibold">
+              Menu &amp; giá
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Giá vé đã nằm trong menu, không cộng thêm vào giá vé của địa điểm.
+            </p>
 
-      <section className="mb-6">
-        <h2 className="mb-2 text-lg font-semibold">Giờ mở cửa</h2>
-        <p className="mb-2 text-xs text-zinc-600">
-          Theo giờ Việt Nam (UTC+7). Khung giờ kết thúc sau 24:00 nghĩa là sang
-          ngày hôm sau.
-        </p>
+            {menuItems.length === 0 ? (
+              <p className="mt-3 text-sm text-muted-foreground">
+                Địa điểm này không có menu.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-border rounded-lg border border-border bg-surface px-5">
+                {menuItems.map((item) => (
+                  <li
+                    key={item.itemId}
+                    className="flex items-baseline justify-between gap-4 py-3 text-sm"
+                  >
+                    <span className="min-w-0">
+                      {item.name}{" "}
+                      <span className="text-xs text-muted-foreground">
+                        ({item.kind})
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-medium tabular-nums">
+                      {item.priceVnd === 0
+                        ? "Miễn phí"
+                        : formatVnd(item.priceVnd)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-        {openingHours === null ? (
-          <p className="text-sm text-zinc-600">
-            Địa điểm này không có dữ liệu giờ mở cửa.
-          </p>
-        ) : (
-          <table className="w-full text-sm">
-            <tbody>
-              {openingHours.map((day) => (
-                <tr key={day.weekday} className="border-b border-zinc-100">
-                  <th scope="row" className="w-28 py-1 text-left font-medium">
-                    {weekdayLabels.get(day.weekday) ?? day.weekday}
-                  </th>
-                  <td className="py-1">
-                    {day.periods.length === 0
-                      ? "Nghỉ"
-                      : day.periods
-                          .map(
-                            (period) =>
-                              `${period.start}–${period.end}${
-                                period.overnight ? " (hôm sau)" : ""
-                              }`,
-                          )
-                          .join(", ")}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
-
-      <section className="mb-6">
-        <h2 className="mb-2 text-lg font-semibold">Menu & giá</h2>
-        <p className="mb-2 text-xs text-zinc-600">
-          Giá vé đã nằm trong menu, không cộng thêm vào giá vé của địa điểm.
-        </p>
-
-        {menuItems.length === 0 ? (
-          <p className="text-sm text-zinc-600">Địa điểm này không có menu.</p>
-        ) : (
-          <ul className="divide-y divide-zinc-100">
-            {menuItems.map((item) => (
-              <li
-                key={item.itemId}
-                className="flex items-baseline justify-between gap-4 py-2 text-sm"
+          {/* 6. Opening hours */}
+          <section aria-labelledby="gio-mo-cua" className="mt-10">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2
+                id="gio-mo-cua"
+                className="font-display text-xl font-semibold"
               >
-                <span>
-                  {item.name}{" "}
-                  <span className="text-xs text-zinc-500">({item.kind})</span>
-                </span>
-                <span className="shrink-0 font-medium">
-                  {item.priceVnd === 0 ? "Miễn phí" : formatVnd(item.priceVnd)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                Giờ mở cửa
+              </h2>
+              {openDays !== undefined && openingHours !== null && (
+                <p className="text-xs text-muted-foreground">
+                  Mở {openDays}/{openingHours.length} ngày
+                </p>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Theo giờ Việt Nam (UTC+7). Khung giờ kết thúc sau 24:00 nghĩa là
+              sang ngày hôm sau.
+            </p>
 
-      {place.sources.length > 0 && (
-        <section className="mb-6">
-          <h2 className="mb-2 text-lg font-semibold">Nguồn</h2>
-          <ul className="list-inside list-disc text-sm">
-            {place.sources.map((source) => (
-              <li key={source.url}>
-                <a
-                  href={source.url}
-                  className="underline"
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  {source.url}
-                </a>{" "}
-                <span className="text-xs text-zinc-500">
-                  ({source.covers.join(", ")})
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+            {openingHours === null ? (
+              <p className="mt-3 text-sm text-muted-foreground">
+                Địa điểm này không có dữ liệu giờ mở cửa.
+              </p>
+            ) : (
+              <dl className="mt-3 overflow-hidden rounded-lg border border-border bg-surface">
+                {openingHours.map((day) => (
+                  <div
+                    key={day.weekday}
+                    className="flex items-baseline justify-between gap-4 border-b border-border/70 px-5 py-2.5 text-sm last:border-b-0"
+                  >
+                    <dt className="text-muted-foreground">
+                      {weekdayLabels.get(day.weekday) ?? day.weekday}
+                    </dt>
+                    <dd
+                      className={
+                        day.periods.length === 0
+                          ? "text-muted-foreground"
+                          : "font-medium tabular-nums"
+                      }
+                    >
+                      {day.periods.length === 0
+                        ? "Nghỉ"
+                        : day.periods
+                            .map(
+                              (period) =>
+                                `${period.start}–${period.end}${
+                                  period.overnight ? " (hôm sau)" : ""
+                                }`,
+                            )
+                            .join(", ")}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </section>
+        </div>
+
+        {/*
+          The facts column: sticky on desktop so it stays visible while the
+          long sections scroll, and simply stacked on mobile.
+        */}
+        <aside className="lg:sticky lg:top-24 lg:self-start">
+          <div className="rounded-lg border border-border bg-surface p-5 shadow-soft">
+            <h2 className="font-display text-lg font-semibold">
+              Thông tin nhanh
+            </h2>
+
+            {/* The three numbers a visitor scans first. */}
+            <dl className="mt-4 grid grid-cols-2 gap-4">
+              <div>
+                <dt className="eyebrow">Vé</dt>
+                <dd className="mt-1 font-display text-lg font-semibold">
+                  {place.ticketPriceVnd === 0
+                    ? "Miễn phí"
+                    : formatVnd(place.ticketPriceVnd)}
+                </dd>
+              </div>
+              <div>
+                <dt className="eyebrow">Thời gian</dt>
+                <dd className="mt-1 font-display text-lg font-semibold">
+                  {place.typicalDurationMin} phút
+                </dd>
+              </div>
+              <div>
+                <dt className="eyebrow">Mức giá</dt>
+                <dd className="mt-1 text-sm">
+                  <span className="text-foreground">
+                    {"₫".repeat(place.priceLevel)}
+                  </span>
+                  <span className="text-border">
+                    {"₫".repeat(Math.max(0, 4 - place.priceLevel))}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt className="eyebrow">Không gian</dt>
+                <dd className="mt-1 text-sm">
+                  {place.indoorOutdoor === "indoor"
+                    ? "Trong nhà"
+                    : "Ngoài trời"}
+                </dd>
+              </div>
+            </dl>
+
+            <dl className="mt-5 space-y-2.5 border-t border-border/70 pt-4 text-sm">
+              <div className="flex gap-3">
+                <dt className="w-20 shrink-0 text-muted-foreground">Loại</dt>
+                <dd className="min-w-0">
+                  {place.categoryVi}{" "}
+                  <span className="text-xs text-muted-foreground">
+                    ({place.category})
+                  </span>
+                </dd>
+              </div>
+              <div className="flex gap-3">
+                <dt className="w-20 shrink-0 text-muted-foreground">Quận</dt>
+                <dd className="min-w-0">{place.district}</dd>
+              </div>
+              <div className="flex gap-3">
+                <dt className="w-20 shrink-0 text-muted-foreground">Địa chỉ</dt>
+                <dd className="min-w-0 break-words">{place.address}</dd>
+              </div>
+              <div className="flex gap-3">
+                <dt className="w-20 shrink-0 text-muted-foreground">Toạ độ</dt>
+                <dd className="min-w-0 tabular-nums">
+                  {place.lat}, {place.lon}
+                  <span className="ml-1 text-xs text-muted-foreground">
+                    ({place.coordPrecision})
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          {/* 8. Sources */}
+          {place.sources.length > 0 && (
+            <section
+              aria-labelledby="nguon"
+              className="mt-4 rounded-lg border border-border bg-surface p-5"
+            >
+              <h2 id="nguon" className="font-display text-lg font-semibold">
+                Nguồn
+              </h2>
+              <ul className="mt-3 space-y-2 text-sm">
+                {place.sources.map((source) => (
+                  <li key={source.url}>
+                    <a
+                      href={source.url}
+                      className="break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      {source.url}
+                    </a>{" "}
+                    <Badge>{source.covers.join(", ")}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <div className="mt-6">
+            <Link
+              href="/places"
+              className="text-sm text-muted-foreground hover:text-foreground hover:underline"
+            >
+              ← Về danh sách địa điểm
+            </Link>
+          </div>
+        </aside>
+      </div>
 
       <Attribution />
-    </main>
+    </div>
   );
 }

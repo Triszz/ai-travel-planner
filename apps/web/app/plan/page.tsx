@@ -1,13 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 
 import { getAccessToken } from "../../lib/session";
-import { signOut } from "../auth-actions";
+import { messageForProblem } from "../../lib/problems";
+import { Alert } from "../../components/ui/alert";
+import { Card } from "../../components/ui/card";
+import { Field } from "../../components/ui/field";
+import { Input, Textarea } from "../../components/ui/input";
+import { SubmitButton } from "../../components/ui/submit-button";
 import { startPlanning } from "./actions";
 
 export const metadata: Metadata = {
-  title: "Lập lịch trình — AI Travel Planner",
+  title: "Lập lịch trình",
 };
 
 /** Kept out of the static shell: it reads the session cookie. */
@@ -25,7 +31,11 @@ const ERROR_MESSAGES: Record<string, string> = {
  * The planning request.
  *
  * One form starts the run: the agent's draft is stored as a private plan, and
- * the user is sent to confirmation 1. Nothing is shared at this point.
+ * the user is sent to confirmation 1. Nothing is shared at this point, and a
+ * group is optional here: it is only required before Save.
+ *
+ * An agent run can take up to 90 seconds, so the page says so and the submit
+ * button cannot be pressed twice.
  */
 export default async function PlanPage({
   searchParams,
@@ -35,83 +45,65 @@ export default async function PlanPage({
   const token = await getAccessToken();
 
   if (token === null) {
-    redirect("/login");
+    redirect("/login?next=%2Fplan");
   }
 
-  const { error } = await searchParams;
-  const message =
-    error === undefined
-      ? null
-      : (ERROR_MESSAGES[error] ?? `Yêu cầu không được xử lý (${error}).`);
-
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-8">
-      <header className="mb-6 flex flex-wrap items-baseline justify-between gap-2">
+    <div className="mx-auto w-full max-w-2xl px-4 py-8">
+      <header className="mb-6">
         <h1 className="text-2xl font-semibold">Lập lịch trình</h1>
-        <form action={signOut}>
-          <button type="submit" className="text-sm underline">
-            Đăng xuất
-          </button>
-        </form>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Mô tả chuyến đi, agent sẽ gợi ý các điểm dừng. Bạn xem lại ở hai bước
+          tiếp theo trước khi lưu.
+        </p>
       </header>
 
-      {message !== null && (
-        <p
-          role="alert"
-          className="mb-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800"
-        >
-          {message}
-        </p>
-      )}
+      <Suspense fallback={null}>
+        <PlanError searchParams={searchParams} />
+      </Suspense>
 
-      <form
-        action={startPlanning}
-        className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4"
-      >
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Bạn muốn đi đâu, làm gì?</span>
-          <textarea
-            name="prompt"
-            required
-            rows={3}
-            maxLength={2000}
-            placeholder="Một ngày bảo tàng và quán cà phê ở Quận 1, khoảng 4 tiếng."
-            className="rounded border border-zinc-300 px-2 py-1.5"
-          />
-        </label>
+      <Card>
+        <form action={startPlanning} className="flex flex-col gap-4">
+          <Field label="Bạn muốn đi đâu, làm gì?">
+            <Textarea
+              name="prompt"
+              required
+              rows={3}
+              maxLength={2000}
+              placeholder="Một ngày bảo tàng và quán cà phê ở Quận 1, khoảng 4 tiếng."
+            />
+          </Field>
 
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Ngày đi</span>
-          <input
-            type="date"
-            name="date"
-            required
-            className="rounded border border-zinc-300 px-2 py-1.5"
-          />
-        </label>
+          <Field label="Ngày đi">
+            <Input type="date" name="date" required />
+          </Field>
 
-        <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Nhóm (tuỳ chọn)</span>
-          <input
-            type="text"
-            name="groupId"
-            placeholder="Id của nhóm nếu đi theo nhóm"
-            className="rounded border border-zinc-300 px-2 py-1.5"
-          />
-          <span className="text-xs text-zinc-500">
-            Chỉ nhóm bạn là thành viên đang hoạt động mới dùng được.
-          </span>
-        </label>
+          <Field
+            label="Nhóm (tuỳ chọn)"
+            hint="Có thể để trống ở bước này, nhưng phải chọn nhóm trước khi Lưu. Chỉ nhóm bạn là thành viên đang hoạt động mới dùng được."
+          >
+            <Input
+              type="text"
+              name="groupId"
+              placeholder="Id của nhóm nếu đi theo nhóm"
+            />
+          </Field>
 
-        <button
-          type="submit"
-          className="mt-1 self-start rounded bg-zinc-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Tạo lịch trình nháp
-        </button>
-      </form>
+          <SubmitButton
+            pendingLabel="Đang lập lịch trình…"
+            className="self-start"
+          >
+            Tạo lịch trình nháp
+          </SubmitButton>
 
-      <p className="mt-4 text-xs text-zinc-500">
+          <p className="text-xs text-muted-foreground">
+            Quá trình này có thể mất tới 90 giây. Đừng tải lại trang khi đang
+            chờ.
+          </p>
+        </form>
+      </Card>
+
+      <p className="mt-4 text-xs text-muted-foreground">
         Kết quả là bản nháp riêng của bạn. Chưa ai khác trong nhóm thấy được cho
         tới khi bạn bấm Lưu.
       </p>
@@ -121,6 +113,31 @@ export default async function PlanPage({
           Về trang chủ
         </Link>
       </p>
-    </main>
+    </div>
+  );
+}
+
+async function PlanError({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const { error } = await searchParams;
+
+  if (error === undefined) {
+    return null;
+  }
+
+  const message =
+    ERROR_MESSAGES[error] ??
+    messageForProblem({
+      status: 400,
+      code: error,
+    });
+
+  return (
+    <Alert tone="error" className="mb-4">
+      {message}
+    </Alert>
   );
 }

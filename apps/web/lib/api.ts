@@ -12,37 +12,11 @@
 
 const DEFAULT_API_URL = "http://127.0.0.1:3001";
 
-export const PLACE_CATEGORIES = [
-  { value: "art_culture", label: "Nghệ thuật & workshop" },
-  { value: "cafe", label: "Cà phê & trà" },
-  { value: "entertainment", label: "Vui chơi giải trí" },
-  { value: "landmark", label: "Địa danh & công trình" },
-  { value: "market", label: "Chợ" },
-  { value: "museum", label: "Bảo tàng" },
-  { value: "nightlife", label: "Bar & về đêm" },
-  { value: "park_nature", label: "Công viên & thiên nhiên" },
-  { value: "religious_site", label: "Chùa, nhà thờ, đền" },
-  { value: "restaurant", label: "Nhà hàng" },
-  { value: "shopping_mall", label: "Trung tâm thương mại" },
-  { value: "street_food", label: "Ăn vặt & quán bình dân" },
-] as const;
-
-export const WEEKDAYS = [
-  { value: "mon", label: "Thứ Hai" },
-  { value: "tue", label: "Thứ Ba" },
-  { value: "wed", label: "Thứ Tư" },
-  { value: "thu", label: "Thứ Năm" },
-  { value: "fri", label: "Thứ Sáu" },
-  { value: "sat", label: "Thứ Bảy" },
-  { value: "sun", label: "Chủ Nhật" },
-] as const;
-
-export const PRICE_LEVELS = [
-  { value: "1", label: "1 — dưới 50k" },
-  { value: "2", label: "2 — 50k–150k" },
-  { value: "3", label: "3 — 150k–400k" },
-  { value: "4", label: "4 — trên 400k" },
-] as const;
+// The vocabularies live in `lib/constants.ts` and the formatters in
+// `lib/format.ts`; they are re-exported here so existing pages keep importing
+// them from one place.
+export { PLACE_CATEGORIES, PRICE_LEVELS, WEEKDAYS } from "./constants";
+export { formatVnd } from "./format";
 
 /** The menu item kinds returned by the API. */
 export type MenuItemKind = "ticket" | "food" | "drink" | "service";
@@ -313,9 +287,6 @@ export async function getDistricts(): Promise<string[]> {
 }
 
 /** Formats an amount in VND. */
-export function formatVnd(amount: number): string {
-  return `${new Intl.NumberFormat("vi-VN").format(amount)}đ`;
-}
 
 /* -------------------------------------------------------------------------
  * Authenticated calls

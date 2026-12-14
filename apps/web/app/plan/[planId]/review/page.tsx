@@ -1,14 +1,21 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
 
-import { formatVnd, getGroup, getPlace } from "../../../../lib/api";
+import { formatVnd } from "../../../../lib/format";
+import { messageForProblem } from "../../../../lib/problems";
+import { getGroup, getPlace } from "../../../../lib/api";
 import { getAccessToken } from "../../../../lib/session";
 import { scheduleRows, StopRow } from "../../../../components/stop-row";
+import { Alert } from "../../../../components/ui/alert";
+import { Badge } from "../../../../components/ui/badge";
+import { Card } from "../../../../components/ui/card";
+import { SubmitButton } from "../../../../components/ui/submit-button";
 import { confirmAndSave } from "../../actions";
 import { requireDraft } from "../load-draft";
 
 export const metadata: Metadata = {
-  title: "Xem lại và lưu — AI Travel Planner",
+  title: "Xem lại và lưu",
 };
 
 /** Kept out of the static shell: it reads the session cookie. */
@@ -16,6 +23,8 @@ export const instant = false;
 
 const ERROR_MESSAGES: Record<string, string> = {
   empty: "Cần giữ lại ít nhất một điểm dừng.",
+  "group-required":
+    "Chọn nhóm trước khi lưu: lịch trình chỉ được chia sẻ trong một nhóm.",
   PLAN_REVISION_CONFLICT:
     "Bản nháp đã thay đổi ở nơi khác. Mở lại trang này rồi xem lại.",
   PLAN_STATE_CONFLICT: "Bản nháp không còn ở trạng thái lưu được.",
@@ -35,8 +44,7 @@ export default async function ReviewPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { planId } = await params;
-  const { error } = await searchParams;
-  const draft = await requireDraft(planId);
+  const draft = await requireDraft(planId, `/plan/${planId}/review`);
   const rows = scheduleRows(draft.schedule);
   const token = await getAccessToken();
 
@@ -68,29 +76,22 @@ export default async function ReviewPage({
     }
   }
 
-  const message =
-    error === undefined
-      ? null
-      : (ERROR_MESSAGES[error] ?? `Yêu cầu không được xử lý (${error}).`);
-
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 py-8">
-      <h1 className="text-2xl font-semibold">Bước 2: xem lại và lưu</h1>
-      <p className="mt-1 text-sm text-zinc-600">
+    <div className="mx-auto w-full max-w-3xl px-4 py-8">
+      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        Bước 2 / 2
+      </p>
+      <h1 className="mt-1 text-2xl font-semibold">Xem lại và lưu</h1>
+      <p className="mt-1 text-sm text-muted-foreground">
         Kiểm tra lịch trình và chi phí từng thành viên. Sửa nếu cần, rồi bấm Lưu
         để chia sẻ cho nhóm.
       </p>
 
-      {message !== null && (
-        <p
-          role="alert"
-          className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800"
-        >
-          {message}
-        </p>
-      )}
+      <Suspense fallback={null}>
+        <ErrorMessage searchParams={searchParams} />
+      </Suspense>
 
-      <section className="mt-6 rounded-lg border border-zinc-200 p-4">
+      <Card className="mt-6">
         <h2 className="text-lg font-medium">Chi phí dự kiến</h2>
         {draft.cost.status === "computed" ? (
           <>
@@ -106,60 +107,99 @@ export default async function ReviewPage({
                   <span>
                     {memberNames.get(entry.memberId) ?? entry.memberId}
                   </span>
-                  <span>
+                  <span className="flex items-center gap-2">
                     {formatVnd(entry.amount)}
-                    {entry.withinCap ? "" : " — vượt mức"}
+                    {entry.withinCap ? (
+                      <Badge tone="success">trong mức</Badge>
+                    ) : (
+                      <Badge tone="danger">vượt mức</Badge>
+                    )}
                   </span>
                 </li>
               ))}
             </ul>
             {!draft.cost.passed && (
-              <p className="mt-2 text-sm text-amber-700">
+              <p className="mt-2 text-sm text-warning">
                 Lịch trình vượt ngân sách nhóm hoặc mức chi của một thành viên.
               </p>
             )}
           </>
         ) : (
-          <p className="mt-1 text-sm text-amber-700">
+          <p className="mt-1 text-sm text-warning">
             Chưa tính được chi phí: {draft.cost.reason}
           </p>
         )}
-        <p className="mt-2 text-xs text-zinc-500">
+        <p className="mt-2 text-xs text-muted-foreground">
           Chi phí do backend tính bằng giá của dữ liệu, không do model.
         </p>
-      </section>
+      </Card>
 
-      <form action={confirmAndSave} className="mt-6">
-        <input type="hidden" name="planId" value={draft.planId} />
-        <input type="hidden" name="etag" value={draft.etag} />
-        <input type="hidden" name="groupId" value={draft.groupId ?? ""} />
-        <input type="hidden" name="stopCount" value={rows.length} />
+      <Card className="mt-4">
+        <form action={confirmAndSave}>
+          <input type="hidden" name="planId" value={draft.planId} />
+          <input type="hidden" name="etag" value={draft.etag} />
+          <input type="hidden" name="groupId" value={draft.groupId ?? ""} />
+          <input type="hidden" name="stopCount" value={rows.length} />
 
-        <ul className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <StopRow
-              key={`${row.date}-${row.index}`}
-              index={row.index}
-              date={row.date}
-              stop={row.stop}
-              placeName={names.get(row.stop.placeId) ?? row.stop.placeId}
-            />
-          ))}
-        </ul>
+          <ul className="flex flex-col gap-2">
+            {rows.map((row) => (
+              <StopRow
+                key={`${row.date}-${row.index}`}
+                index={row.index}
+                date={row.date}
+                stop={row.stop}
+                placeName={names.get(row.stop.placeId) ?? row.stop.placeId}
+              />
+            ))}
+          </ul>
 
-        <button
-          type="submit"
-          className="mt-4 rounded bg-zinc-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Lưu và chia sẻ cho nhóm
-        </button>
-      </form>
+          {draft.groupId === null && (
+            <Alert tone="warning" className="mt-4" title="Chưa chọn nhóm">
+              Lịch trình này chưa thuộc nhóm nào. Quay lại bước tạo và nhập id
+              nhóm trước khi lưu, nếu không backend sẽ từ chối.
+            </Alert>
+          )}
+
+          <SubmitButton pendingLabel="Đang lưu…" className="mt-4">
+            Lưu và chia sẻ cho nhóm
+          </SubmitButton>
+        </form>
+      </Card>
 
       <p className="mt-6 text-sm">
         <Link href={`/plan/${draft.planId}/candidates`} className="underline">
           Quay lại bước 1
         </Link>
+        {draft.groupId !== null && (
+          <>
+            {" · "}
+            <Link href={`/groups/${draft.groupId}`} className="underline">
+              Xem nhóm
+            </Link>
+          </>
+        )}
       </p>
-    </main>
+    </div>
+  );
+}
+
+async function ErrorMessage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const { error } = await searchParams;
+
+  if (error === undefined) {
+    return null;
+  }
+
+  const message =
+    ERROR_MESSAGES[error] ?? messageForProblem({ status: 400, code: error });
+
+  return (
+    <Alert tone="error" className="mt-4">
+      {message}
+    </Alert>
   );
 }
