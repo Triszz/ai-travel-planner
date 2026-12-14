@@ -34,6 +34,11 @@ export class GroupsController {
     );
   }
 
+  @Get()
+  list(@Req() request: AuthenticatedRequest) {
+    return this.groupsService.list(callerId(request));
+  }
+
   @Get(':groupId')
   get(@Req() request: AuthenticatedRequest, @Param('groupId') groupId: string) {
     return this.groupsService.get(callerId(request), groupId);

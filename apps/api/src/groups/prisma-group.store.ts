@@ -117,6 +117,19 @@ export class PrismaGroupStore implements GroupStore {
     return row ? toGroup(row) : null;
   }
 
+  async findActiveByMember(userId: string): Promise<StoredGroup[]> {
+    // The filter is on the membership row, not on the caller's claim: only an
+    // active GroupMember of this user makes a group visible. The order is by
+    // group id so the list is stable; the UI shows the name anyway.
+    const rows = await this.clientSource().group.findMany({
+      where: { members: { some: { userId, status: 'active' } } },
+      include: WITH_MEMBERS,
+      orderBy: { id: 'asc' },
+    });
+
+    return rows.map(toGroup);
+  }
+
   async updateTotal(
     groupId: string,
     totalBudgetVnd: number,
