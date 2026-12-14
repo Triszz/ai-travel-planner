@@ -16,12 +16,17 @@ export const metadata: Metadata = {
 };
 
 /**
- * The route is a blocking route.
+ * The route is allowed to block.
  *
- * The page has to be able to answer `404` for an unknown place. With Cache
- * Components the prerendered shell would already have started the response
- * with `200`, so the status could no longer be changed. `instant = false` lets
- * the route render per request, which keeps the status code correct.
+ * `instant = false` only opts the segment out of instant-navigation
+ * validation: it says a navigation into this page may wait for data. It does
+ * **not** control the HTTP status. With Cache Components the prerendered shell
+ * is sent first and fixes the status at `200`, and a request-time `notFound()`
+ * inside the page runs after that, so it cannot change the status any more.
+ *
+ * The real `404` for an unknown place therefore comes from `proxy.ts`, which
+ * checks the id before rendering. The `notFound()` below still renders the
+ * not-found UI for the same case.
  */
 export const instant = false;
 
