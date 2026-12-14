@@ -4,7 +4,12 @@ import { Suspense } from "react";
 
 import { getDistricts, searchPlaces } from "../../lib/api";
 import type { PlaceSearchFilters } from "../../lib/api";
-import { PLACE_CATEGORIES, PRICE_LEVELS, WEEKDAYS } from "../../lib/constants";
+import {
+  PLACE_CATEGORIES,
+  PLACES_MAX_LIMIT,
+  PRICE_LEVELS,
+  WEEKDAYS,
+} from "../../lib/constants";
 import { messageForProblem } from "../../lib/problems";
 import { ApiError } from "../../lib/api";
 import { Attribution } from "../../components/attribution";
@@ -111,6 +116,12 @@ async function SearchPanel({
 
   const hasOpeningFilter = filters.weekday !== "" && filters.time !== "";
 
+  // The caption is prose, so it shows the Vietnamese label. An unknown value
+  // falls back to the raw parameter instead of an empty string.
+  const weekdayLabel =
+    WEEKDAYS.find((weekday) => weekday.value === filters.weekday)?.label ??
+    filters.weekday;
+
   let results: Awaited<ReturnType<typeof searchPlaces>> | null = null;
   let errorMessage: string | null = null;
   let districts: string[] = [];
@@ -121,7 +132,7 @@ async function SearchPanel({
     // list must not shrink when a filter is applied, so it cannot be derived
     // from the filtered result. Merging them is a Giai đoạn 2 concern.
     [results, districts] = await Promise.all([
-      searchPlaces({ ...filters, limit: "150" }),
+      searchPlaces({ ...filters, limit: String(PLACES_MAX_LIMIT) }),
       getDistricts(),
     ]);
   } catch (error) {
@@ -236,7 +247,7 @@ async function SearchPanel({
             </h2>
             {hasOpeningFilter && (
               <p className="text-sm text-muted-foreground">
-                Đang mở cửa {filters.weekday} lúc {filters.time}
+                Đang mở cửa {weekdayLabel} lúc {filters.time}
               </p>
             )}
           </div>
@@ -246,6 +257,7 @@ async function SearchPanel({
               <EmptyState
                 title="Không có địa điểm nào khớp"
                 description="Hãy bỏ bớt điều kiện lọc, hoặc thử một quận khác."
+                headingLevel={2}
                 action={
                   <Link
                     href="/places"

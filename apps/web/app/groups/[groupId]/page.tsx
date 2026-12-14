@@ -70,6 +70,7 @@ export default async function GroupPage({
             <EmptyState
               title="Nhóm chưa có lịch trình nào"
               description="Lịch trình sẽ xuất hiện ở đây sau khi một thành viên bấm Lưu."
+              headingLevel={3}
               action={
                 <Link
                   href="/plan"

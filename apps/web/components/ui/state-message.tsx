@@ -14,14 +14,26 @@ export function StateMessage({
   description,
   action,
   tone = "neutral",
+  headingLevel = 1,
   className,
 }: {
   title: string;
   description: string;
   action?: ReactNode;
   tone?: "neutral" | "warning";
+  /**
+   * The heading level of the title.
+   *
+   * Defaults to `1`, which is right when the message *is* the page (a
+   * not-found or unauthorized screen). A message shown inside a page that
+   * already has its own `h1` passes a deeper level, so the document keeps one
+   * outline instead of two competing top-level headings.
+   */
+  headingLevel?: 1 | 2 | 3;
   className?: string;
 }) {
+  const Heading = `h${headingLevel}` as "h1" | "h2" | "h3";
+
   return (
     <div
       className={cn(
@@ -29,14 +41,14 @@ export function StateMessage({
         className,
       )}
     >
-      <h1
+      <Heading
         className={cn(
           "font-display text-xl font-semibold",
           tone === "warning" ? "text-warning" : "text-foreground",
         )}
       >
         {title}
-      </h1>
+      </Heading>
       <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
         {description}
       </p>
@@ -50,13 +62,21 @@ export function EmptyState({
   title = "Chưa có gì ở đây",
   description,
   action,
+  headingLevel,
 }: {
   title?: string;
   description: string;
   action?: ReactNode;
+  /** Defaults to `h1`; pass `2` inside a page that already has a title. */
+  headingLevel?: 1 | 2 | 3;
 }) {
   return (
-    <StateMessage title={title} description={description} action={action} />
+    <StateMessage
+      title={title}
+      description={description}
+      action={action}
+      headingLevel={headingLevel}
+    />
   );
 }
 

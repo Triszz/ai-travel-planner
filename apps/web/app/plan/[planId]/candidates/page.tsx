@@ -77,6 +77,7 @@ export default async function CandidatesPage({
           <EmptyState
             title="Chưa có điểm dừng"
             description="Lịch trình nháp này không có điểm dừng nào. Hãy tạo lại với mô tả khác."
+            headingLevel={2}
             action={
               <Link
                 href="/plan"
