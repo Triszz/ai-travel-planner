@@ -17,6 +17,11 @@ export interface PlanFormValues {
   readonly prompt: string;
   readonly date: string;
   readonly groupId: string;
+  /** Clock time `HH:MM`, Vietnam local time: the day's window. */
+  readonly hoursFrom: string;
+  readonly hoursTo: string;
+  /** The place id every day starts from. */
+  readonly startingPoint: string;
 }
 
 export type PlanField = keyof PlanFormValues;
@@ -64,6 +69,9 @@ export function initialPlanFormState(
       prompt: values.prompt ?? "",
       date: values.date ?? "",
       groupId: values.groupId ?? "",
+      hoursFrom: values.hoursFrom ?? "09:00",
+      hoursTo: values.hoursTo ?? "17:00",
+      startingPoint: values.startingPoint ?? "",
     },
     fieldErrors: {},
     error: null,
@@ -111,6 +119,22 @@ export function validatePlanForm(
   } else if (!isValidUuid(groupId)) {
     errors.groupId =
       "Chọn một nhóm trong danh sách nhóm của bạn, không dán id lạ.";
+  }
+
+  // The window and the start are required by the backend: the M6 rules cannot
+  // check the first travel leg or the requested hours without them.
+  if (!/^\d{2}:\d{2}$/.test(values.hoursFrom)) {
+    errors.hoursFrom = "Giờ bắt đầu phải có dạng HH:MM.";
+  }
+
+  if (!/^\d{2}:\d{2}$/.test(values.hoursTo)) {
+    errors.hoursTo = "Giờ kết thúc phải có dạng HH:MM.";
+  } else if (values.hoursTo <= values.hoursFrom) {
+    errors.hoursTo = "Giờ kết thúc phải sau giờ bắt đầu.";
+  }
+
+  if (values.startingPoint.trim() === "") {
+    errors.startingPoint = "Nhập điểm xuất phát (id địa điểm).";
   }
 
   return errors;

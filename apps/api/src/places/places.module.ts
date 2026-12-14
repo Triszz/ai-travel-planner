@@ -50,6 +50,6 @@ import type { PlaceRepository } from './repositories/place.repository.js';
       inject: [PLACE_REPOSITORY],
     },
   ],
-  exports: [PlacesService, PLACE_REPOSITORY],
+  exports: [PlacesService, PLACE_REPOSITORY, MENU_ITEM_REPOSITORY],
 })
 export class PlacesModule {}

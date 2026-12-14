@@ -3,11 +3,17 @@ import { join } from 'node:path';
 
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthenticationGuard } from '../auth/authentication.guard.js';
+import { DatabaseModule } from '../database/database.module.js';
 import { GroupsModule } from '../groups/groups.module.js';
 import { GROUP_STORE, type GroupStore } from '../groups/group.store.js';
 import { PlacesModule } from '../places/places.module.js';
-import { PLACE_REPOSITORY } from '../places/repositories/repository.tokens.js';
+import {
+  MENU_ITEM_REPOSITORY,
+  PLACE_REPOSITORY,
+} from '../places/repositories/repository.tokens.js';
 import type { PlaceRepository } from '../places/repositories/place.repository.js';
+import type { MenuItemRepository } from '../places/repositories/place.repository.js';
+import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { createReferenceDataLoader } from '../agent/http/reference-data.js';
 import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-matrix.js';
 import { rainAt as lookupRain } from '../agent/domain/weather.js';
@@ -15,9 +21,10 @@ import { PlansController } from './plans.controller.js';
 import { GroupPublicationsController } from './group-publications.controller.js';
 
 import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
-import { InMemoryPlanRepository } from './repositories/in-memory/in-memory-plan.repository.js';
-import { InMemoryPlanRevisionRepository } from './repositories/in-memory/in-memory-plan-revision.repository.js';
-import { InMemoryPublicationRepository } from './repositories/in-memory/in-memory-publication.repository.js';
+import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
+import { PrismaPlanRevisionRepository } from './repositories/prisma/prisma-plan-revision.repository.js';
+import { PrismaPublicationRepository } from './repositories/prisma/prisma-publication.repository.js';
+import { MenuItemPricedItemProvider } from './repositories/prisma/menu-item-priced-item.provider.js';
 import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
 import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
 
@@ -33,8 +40,6 @@ import {
   BUDGET_DATA_PROVIDER,
   PLAN_RULE_SOURCES,
 } from './repositories/repository.tokens.js';
-
-import { InMemoryPricedItemProvider } from './repositories/in-memory/in-memory-priced-item.provider.js';
 
 import { InMemoryBudgetDataProvider } from './repositories/in-memory/in-memory-budget-data-provider.js';
 
@@ -65,31 +70,35 @@ function defaultDataDir(): string {
 }
 
 @Module({
-  imports: [AuthModule, GroupsModule, PlacesModule],
+  imports: [AuthModule, GroupsModule, PlacesModule, DatabaseModule],
   controllers: [PlansController, GroupPublicationsController],
   providers: [
     AuthenticationGuard,
 
+    // The in-memory store is kept only for the idempotency records of Save,
+    // which are not (yet) persisted. Plans, revisions, publications and
+    // prices all come from PostgreSQL.
     InMemoryStore,
 
     {
       provide: PLAN_REPOSITORY,
-      useFactory: (store: InMemoryStore) => new InMemoryPlanRepository(store),
-      inject: [InMemoryStore],
+      useFactory: (provider: PrismaClientProvider): PlanRepository =>
+        new PrismaPlanRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
 
     {
       provide: PLAN_REVISION_REPOSITORY,
-      useFactory: (store: InMemoryStore) =>
-        new InMemoryPlanRevisionRepository(store),
-      inject: [InMemoryStore],
+      useFactory: (provider: PrismaClientProvider): PlanRevisionRepository =>
+        new PrismaPlanRevisionRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
 
     {
       provide: PUBLICATION_REPOSITORY,
-      useFactory: (store: InMemoryStore) =>
-        new InMemoryPublicationRepository(store),
-      inject: [InMemoryStore],
+      useFactory: (provider: PrismaClientProvider): PublicationRepository =>
+        new PrismaPublicationRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
     {
       // Read through the one group store of the application, so a group
@@ -107,10 +116,12 @@ function defaultDataDir(): string {
     },
 
     {
+      // The same persisted menu items the places API serves: one price
+      // source for the agent's `compute_cost` and for Save's validator.
       provide: PRICED_ITEM_PROVIDER,
-      useFactory: (store: InMemoryStore) =>
-        new InMemoryPricedItemProvider(store),
-      inject: [InMemoryStore],
+      useFactory: (menuItems: MenuItemRepository): PricedItemProvider =>
+        new MenuItemPricedItemProvider(menuItems),
+      inject: [MENU_ITEM_REPOSITORY],
     },
 
     {

@@ -121,6 +121,9 @@ export async function startPlanning(
     prompt: String(formData.get("prompt") ?? ""),
     date: String(formData.get("date") ?? ""),
     groupId: String(formData.get("groupId") ?? ""),
+    hoursFrom: String(formData.get("hoursFrom") ?? ""),
+    hoursTo: String(formData.get("hoursTo") ?? ""),
+    startingPoint: String(formData.get("startingPoint") ?? ""),
   };
 
   // The second step: the user confirmed an incomplete draft. Nothing is
@@ -204,7 +207,14 @@ export async function startPlanning(
   let run: PlanningRunResult;
 
   try {
-    run = await runAgent(token, { prompt, date: values.date, groupId });
+    run = await runAgent(token, {
+      prompt,
+      date: values.date,
+      groupId,
+      hoursFrom: values.hoursFrom,
+      hoursTo: values.hoursTo,
+      startingPoint: values.startingPoint.trim(),
+    });
   } catch (error) {
     // A deadline is not an HTTP answer: the run may have completed on the
     // server, so the user is told to wait, not to press the button again.
@@ -272,7 +282,16 @@ async function createPlanFromRun(
   let planId: string;
 
   try {
-    const draft = await createDraft(token, { schedule, groupId });
+    const draft = await createDraft(token, {
+      schedule,
+      groupId,
+      // The trip the plan was made for, so Save validates the revision
+      // against the same window and starting point instead of guessing.
+      tripDate: values.date,
+      hoursFrom: values.hoursFrom,
+      hoursTo: values.hoursTo,
+      startingPoint: values.startingPoint.trim(),
+    });
 
     planId = draft.planId;
   } catch (error) {

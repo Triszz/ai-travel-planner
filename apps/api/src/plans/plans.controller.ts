@@ -536,12 +536,25 @@ export class PlansController {
       }
 
       // Validate the exact revision identified by If-Match.
+      //
+      // The trip context is the plan's own persisted request intent, so V2
+      // (requested window), V3 (first leg from the starting point) and V5 (the
+      // forecast anchor) judge the revision against the trip it was made for.
+      // It is *not* authorization: the owner, the membership and the budget
+      // were re-read from the database above, and are read again below.
       const validationResult = await this.planValidator.validate(
         revision.content,
         {
           planId,
           revisionId: revision.id,
           revisionNumber: revision.revisionNumber,
+          ...(plan.trip === null || plan.trip === undefined
+            ? {}
+            : {
+                startingPoint: plan.trip.startingPoint,
+                hoursFrom: plan.trip.hoursFrom,
+                asOf: plan.trip.date,
+              }),
         },
       );
 

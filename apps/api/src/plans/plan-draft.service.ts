@@ -129,10 +129,12 @@ export class PlanDraftService {
       currentRevisionId: revision.id,
       currentRevisionNumber: revision.revisionNumber,
       status: 'draft',
+      trip: input.trip,
     };
 
-    await this.dependencies.revisions.create(revision);
-    await this.dependencies.plans.create(plan);
+    // One write: a revision belongs to a plan, so neither row can be stored
+    // alone. A failure leaves no half-created draft.
+    await this.dependencies.plans.createWithFirstRevision(plan, revision);
 
     return this.toView(plan, revision);
   }

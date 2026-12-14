@@ -91,8 +91,10 @@ model User {
   passwordHash String
   createdAt    DateTime @default(now())
 
-  ownedGroups Group[]       @relation("GroupOwner")
+  ownedGroups Group[]          @relation("GroupOwner")
   memberships GroupMember[]
+  plans       Plan[]
+  publications Publication[]
 }
 
 /// A group of travellers with one shared budget.
@@ -108,6 +110,8 @@ model Group {
   owner   User          @relation("GroupOwner", fields: [ownerId], references: [id])
   members GroupMember[]
   invites GroupInvite[]
+  plans       Plan[]
+  publications Publication[]
 }
 
 /// A user's membership of a group. Leaving a group sets `status` to
@@ -143,4 +147,85 @@ model GroupInvite {
   group Group @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
   @@index([groupId])
+}
+
+/// A traveller's plan. The owner is the only caller who can read or edit it
+/// before Save; a publication makes one revision visible to the group.
+model Plan {
+  id                     String   @id
+  ownerId                String
+  /// Null while the plan is not associated with a group yet.
+  groupId                String?
+  /// Points at the current revision. Null only between the plan insert and the
+  /// revision insert of a brand-new draft: a revision row needs its plan row
+  /// first, so a plan cannot name its first revision at insert time. Every
+  /// read treats a null current revision as `plan-not-found`.
+  currentRevisionId      String?  @unique
+  currentRevisionNumber  Int
+  /// `draft`, `published`, `archived` or `deleted`.
+  status                 String
+  /// The trip context the plan was planned with, from `POST /planning-runs` or
+  /// `POST /plans`: the requested date, hours window and starting point. Null
+  /// for a plan created without one, so Save never invents a trip window.
+  /// It is planning intent, not authorization: owner, group and membership
+  /// are always re-read at Save.
+  tripDate        String?
+  hoursFrom       String?
+  hoursTo         String?
+  startingPoint   String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  owner         User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  group         Group?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  revisions     PlanRevision[] @relation("PlanRevisions")
+  currentRevision PlanRevision? @relation("CurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
+  publications  Publication[]
+
+  @@index([ownerId])
+  @@index([groupId])
+}
+
+/// One immutable revision of a plan's schedule.
+model PlanRevision {
+  id             String   @id
+  planId         String
+  revisionNumber Int
+  /// The schedule as JSON. A revision is never updated in place.
+  content        Json
+  /// Strong ETag of this revision, unique per plan.
+  etag           String
+  createdAt      DateTime @default(now())
+
+  plan          Plan   @relation("PlanRevisions", fields: [planId], references: [id], onDelete: Cascade)
+  currentOf     Plan?  @relation("CurrentRevision")
+  publications  Publication[]
+
+  @@unique([planId, etag])
+  @@unique([planId, revisionNumber])
+  @@index([planId])
+}
+
+/// A saved and group-visible snapshot of exactly one plan revision.
+model Publication {
+  id           String   @id @default(uuid())
+  planId       String
+  groupId      String
+  revisionId   String
+  publishedBy  String
+  /// The immutable copy of the published revision content.
+  snapshot     Json
+  publishedAt  DateTime @default(now())
+  /// The exact response body returned by Save, replayed on retry.
+  responseBody Json
+
+  plan     Plan         @relation(fields: [planId], references: [id], onDelete: Cascade)
+  group    Group        @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  revision PlanRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  publisher User        @relation(fields: [publishedBy], references: [id], onDelete: Cascade)
+
+  /// At most one publication per plan revision, independent of idempotency
+  /// record retention.
+  @@unique([planId, revisionId])
+  @@index([groupId, publishedAt])
 }

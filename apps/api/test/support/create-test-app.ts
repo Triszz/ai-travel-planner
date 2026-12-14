@@ -7,15 +7,29 @@ import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { PLAN_RULE_SOURCES } from '../../src/plans/repositories/repository.tokens.js';
 import type { PlanRuleSources } from '../../src/plans/domain/plan-validator.js';
+import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
+import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
+import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
+import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
+import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
+import {
+  PLAN_REPOSITORY,
+  PLAN_REVISION_REPOSITORY,
+  PUBLICATION_REPOSITORY,
+} from '../../src/plans/repositories/repository.tokens.js';
 import { configureApp } from '../../src/configure-app.js';
 
 /**
  * The HTTP test application.
  *
+ * The production API composes PostgreSQL-backed plan, revision, publication
+ * and price providers. These tests use the in-memory implementations instead,
+ * so they can seed exact data without a database; that substitution exists
+ * only here, in the test harness, never in `PlansModule`.
+ *
  * `ruleSources` replaces the M6 rule lookups (places, travel time, rain) when
  * a test needs controlled data; the real `DefaultPlanValidator` still runs.
- * The Save suites pass the synthetic places their schedules name, so Save is
- * exercised end to end without a database.
  */
 export async function createTestApp(
   options: { readonly ruleSources?: PlanRuleSources } = {},
@@ -24,6 +38,9 @@ export async function createTestApp(
   // Groups, drafts and Save all read it, so a group created through the API
   // is the group a plan is checked against.
   const groupStore = new InMemoryGroupStore();
+  // The one in-memory store of these tests, shared by every plan adapter so
+  // a draft written by one route is the draft Save reads.
+  const store = new InMemoryStore();
 
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
@@ -49,6 +66,19 @@ export async function createTestApp(
     })
     .overrideProvider(GROUP_STORE)
     .useValue(groupStore)
+    // The store the suites seed through `app.get(InMemoryStore)` must be the
+    // exact instance the in-memory adapters below read.
+    .overrideProvider(InMemoryStore)
+    .useValue(store)
+    // In-memory plan persistence: this harness only, never production.
+    .overrideProvider(PLAN_REPOSITORY)
+    .useValue(new InMemoryPlanRepository(store))
+    .overrideProvider(PLAN_REVISION_REPOSITORY)
+    .useValue(new InMemoryPlanRevisionRepository(store))
+    .overrideProvider(PUBLICATION_REPOSITORY)
+    .useValue(new InMemoryPublicationRepository(store))
+    .overrideProvider(PRICED_ITEM_PROVIDER)
+    .useValue(new InMemoryPricedItemProvider(store))
     .overrideProvider(PLAN_RULE_SOURCES)
     .useValue(options.ruleSources ?? createDefaultRuleSources())
     .compile();

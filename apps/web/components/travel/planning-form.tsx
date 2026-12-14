@@ -86,6 +86,9 @@ export function PlanningForm({
         prompt: String(data.get("prompt") ?? ""),
         date: String(data.get("date") ?? ""),
         groupId: String(data.get("groupId") ?? ""),
+        hoursFrom: String(data.get("hoursFrom") ?? ""),
+        hoursTo: String(data.get("hoursTo") ?? ""),
+        startingPoint: String(data.get("startingPoint") ?? ""),
       },
       today,
     );
@@ -137,6 +140,44 @@ export function PlanningForm({
                 state.values.date === "" ? today : state.values.date
               }
               aria-invalid={fieldErrors("date") !== undefined}
+            />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Từ giờ" error={fieldErrors("hoursFrom")}>
+              <Input
+                type="time"
+                name="hoursFrom"
+                required
+                defaultValue={state.values.hoursFrom}
+                aria-invalid={fieldErrors("hoursFrom") !== undefined}
+              />
+            </Field>
+
+            <Field label="Đến giờ" error={fieldErrors("hoursTo")}>
+              <Input
+                type="time"
+                name="hoursTo"
+                required
+                defaultValue={state.values.hoursTo}
+                aria-invalid={fieldErrors("hoursTo") !== undefined}
+              />
+            </Field>
+          </div>
+
+          <Field
+            label="Điểm xuất phát"
+            hint="Id địa điểm bạn bắt đầu mỗi ngày (ví dụ p001)."
+            error={fieldErrors("startingPoint")}
+          >
+            <Input
+              type="text"
+              name="startingPoint"
+              required
+              maxLength={200}
+              defaultValue={state.values.startingPoint}
+              placeholder="p001"
+              aria-invalid={fieldErrors("startingPoint") !== undefined}
             />
           </Field>
 

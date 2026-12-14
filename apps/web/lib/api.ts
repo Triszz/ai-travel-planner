@@ -517,7 +517,14 @@ export async function register(
  */
 export async function runAgent(
   token: string,
-  input: { prompt: string; date: string; groupId?: string },
+  input: {
+    prompt: string;
+    date: string;
+    groupId?: string;
+    hoursFrom: string;
+    hoursTo: string;
+    startingPoint: string;
+  },
 ): Promise<PlanningRunResult> {
   const timeoutSeconds =
     PLANNING_TIMEOUT_SECONDS + PLANNING_FETCH_GRACE_SECONDS;
@@ -553,7 +560,14 @@ export async function runAgent(
 /** `POST /plans`: stores the draft the user is about to review. */
 export async function createDraft(
   token: string,
-  input: { schedule: Schedule; groupId?: string },
+  input: {
+    schedule: Schedule;
+    groupId?: string;
+    tripDate?: string;
+    hoursFrom?: string;
+    hoursTo?: string;
+    startingPoint?: string;
+  },
 ): Promise<PlanDraft> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/plans`,
