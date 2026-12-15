@@ -17,6 +17,12 @@ export function createFileRunLogSink(
   path: string,
 ): (entry: RunLogEntry) => void {
   return (entry) => {
+    // Opt-in: on a host with a read-only file system (e.g. Vercel) the platform
+    // log is the run log. The line holds the same fields as the file.
+    if (process.env.AGENT_RUN_LOG_STDOUT === '1') {
+      process.stdout.write(runLogLine(entry));
+    }
+
     try {
       mkdirSync(dirname(path), { recursive: true });
       appendFileSync(path, runLogLine(entry), 'utf8');

@@ -66,7 +66,7 @@ import { PlanDraftService } from './plan-draft.service.js';
  * as a violation rather than treating as zero.
  */
 function defaultDataDir(): string {
-  return join(process.cwd(), '..', '..', 'data');
+  return process.env.DATA_DIR ?? join(process.cwd(), '..', '..', 'data');
 }
 
 @Module({
