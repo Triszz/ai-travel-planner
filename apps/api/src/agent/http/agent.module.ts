@@ -33,7 +33,7 @@ export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
 
 /** The repository root, four levels above `apps/api/src/agent/http`. */
 function defaultDataDir(): string {
-  return join(process.cwd(), '..', '..', 'data');
+  return process.env.DATA_DIR ?? join(process.cwd(), '..', '..', 'data');
 }
 
 @Module({
