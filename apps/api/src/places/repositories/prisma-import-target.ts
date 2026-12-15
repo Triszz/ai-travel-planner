@@ -13,6 +13,17 @@ import { toDomainPlace } from './prisma-place.repository.js';
  * appear. The opening periods are fully derived from the dataset and are
  * therefore rewritten. A record that disappeared upstream is deleted.
  */
+/**
+ * The import is one all-or-nothing transaction of a few hundred upserts. Prisma's
+ * default interactive-transaction timeout is 5 s, which a remote database
+ * (round trip of tens of milliseconds per query) exceeds. The limits are
+ * generous because this is an operator command, not a request handler.
+ */
+const IMPORT_TRANSACTION_OPTIONS = {
+  maxWait: 30_000,
+  timeout: 300_000,
+} as const;
+
 export class PrismaImportTarget implements ImportTarget {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -110,6 +121,6 @@ export class PrismaImportTarget implements ImportTarget {
       await tx.place.deleteMany({
         where: { id: { notIn: input.places.map((place) => place.id) } },
       });
-    });
+    }, IMPORT_TRANSACTION_OPTIONS);
   }
 }
