@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+**/.next
+**/.env
+**/.env.*
+!**/.env.example
+.git
+m7-run/probe*
+m7-run/baseline
+m7-run/after
+apps/api/logs
+**/*.tsbuildinfo
+atp-data-export

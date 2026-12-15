@@ -1,29 +1,27 @@
-# Self-assessment — PA#2
+# Self-assessment — PA#3
 
-**Submitted by:**
+**Submitted by:** 23127376 — Hồ Gia Huy; 23127503 — Trần Thanh Trí
 
-- 23127376 — Hồ Gia Huy
-- 23127503 — Trần Thanh Trí
+**Total I claim: 85 / 100** (this must equal the number in the zip file name)
 
-**Total I claim: 88 / 100**
+| Criterion | Max | I claim | Evidence |
+| --- | ---: | ---: | --- |
+| 1. Search and groups, on the deployment | 20 | 16 | `docs/contract/GET-places-search-contract.md`, `groups-contract.md`; `apps/api/src/places`, `apps/api/src/groups`; e2e specs under `apps/api/test`; attribution in `apps/web/components/attribution.tsx`; deployment URL and accounts in `PA3.md`. Held back 4: <FILL after trying every filter on the live deployment>. |
+| 2. The agent, through the seven tools | 25 | 22 | `docs/contract/agent-tools-contract.md`; `apps/api/src/agent/**`; limit tests in `agent/loop/agent-loop.spec.ts` (fake model, no network); aliases in `agent/domain/member-aliases.ts`; money only via `calculateBudget`/`compute_cost`; run log in README. Held back 3: free-tier model runs close to the 12-call limit on some requests (see M7 report). |
+| 3. The two confirmations | 15 | 13 | `apps/api/test/plans/draft-lifecycle.e2e-spec.ts` (D-01…D-22: owner-only draft, other member gets 404 before Save, pin/remove, Save on the edited revision); web pages under `apps/web/app/plan/[planId]/`. Held back 2: no browser-level test of the screens. |
+| 4. The validator in the backend | 20 | 17 | `apps/api/src/plans/domain/*`; `docs/contract/plan-save-test-matrix.md`; Save-time e2e specs; schema check of the model output in `apps/api/src/agent`. Held back 3: <FILL after sending the five bad schedules to the deployment>. |
+| 5. Agent command and a first eval | 10 | 9 | `apps/api/src/cli/**`; `m7-run/dev-set-run/` (plans, tool log, `eval-report.txt`); `M7_CLI_EVAL_REPORT.md`; `eval.mjs` and `data/` unchanged. Eval verdict is FAIL (3 missing plans, p90 61.6 s) and is reported as is. |
+| 6. Tests first, one part per commit | 5 | 3 | `git log` — several features put tests first in separate commits (`10b6494` before `2775825`, `ca39bd7` before `5d43d6f`, `56bd4f9`), while some earlier/later commits placed code before tests (`927902b` before `f9af106`, `ec1c215` before `4e8f900`) or combined code and tests (`0e22f64`, `e893e22`, `aa221ca`). |
+| 7. AI-LOG.md | 5 | 5 | `AI-LOG.md`: tool, asked for, Kept / Changed / Rejected and "found by running" entries per milestone, including the `stops` string-vs-array defect found by the eval. |
+| **Total** | **100** | **85** | |
 
-| Criterion                                         |     Max | I claim | Evidence                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------- | ------: | ------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1. Rules file                                     |      15 |      13 | `AGENTS.md` — Stack, Commands, Conventions and Never sections; `AI-LOG.md` entries dated 2026-11-18 and 2026-11-19 trace rule changes to actual issues, including the incomplete Observe removal and fresh-clone check failures.                                                                                                                 |
-| 2. Permissions and secrets                        |      10 |       8 | `AGENTS.md` — three permission tiers; `.env.example`, `apps/api/.env.example`, `apps/web/.env.example`; `.gitignore`; `README.md` — environment setup and model-key spending-cap guidance. The score is not full because the submitted evidence index does not itself prove the absence of secrets throughout the complete Git history.          |
-| 3. One command for every check                    |      10 |       9 | `package.json` — root scripts `npm run lint`, `npm run format:check`, `npm run typecheck`, and `npm test`; `.github/workflows/ci.yml` — the same commands; `docs/evidence/fresh-clone-verification.md` — fresh-clone results.                                                                                                                    |
-| 4. CI that blocks a merge                         |      20 |      18 | `docs/evidence/ci-and-branch-protection.md` and `docs/evidence/branch-protection-1.png` through `branch-protection-3.png` — `main` protection and required `check`; `PA2.md` §3–4 — PR #16, failing CI run, repair commit `2e8c3aa`, and successful CI run; direct-push history check documented in `docs/evidence/ci-and-branch-protection.md`. |
-| 5. The contract of one AI Travel Planner endpoint |      25 |      22 | `docs/contract/POST-plans-planId-save-contract.md` — caller ownership and active-membership rules, request/response behavior, RFC 9457 errors, revision preconditions, idempotency, publication lifecycle and failure behavior.                                                                                                                  |
-| 6. Contract tests that bite                       |      15 |      13 | Unit tests across the relevant `apps/api` source directories; E2E tests under `apps/api/test`, including authorization, validation, publication and idempotency scenarios; `.github/workflows/ci.yml`; `PA2.md` §§3–4 and §6; PR #16 deliberate-break commit `4602f5e`, red CI run, repair commit `2e8c3aa`, and green CI run.                   |
-| 7. AI-LOG.md                                      |       5 |       5 | `AI-LOG.md` — dated entries identify the tool, requested work, what was kept, changed and rejected, and work performed by the team. The Phase 5 entries link the deliberate break and repair to PR #16 and its CI evidence.                                                                                                                      |
-| **Total**                                         | **100** |  **88** |                                                                                                                                                                                                                                                                                                                                                  |
+## What we did not manage
 
-## What I did not manage
+- The committed eval run fails: 3 of 12 dev requests produced no plan (12-call limit or free-tier 429) and p90 is just above 60 s.
+- Save idempotency records are in memory (single instance); a restart loses replay records, not published schedules.
+- The web screens have no browser-level tests.
+- The model is sampled, so a re-run does not reproduce per-request outcomes exactly.
 
-The PA#2 implementation uses in-memory repositories for the Save endpoint test path. It does not establish PostgreSQL transaction atomicity, database-level concurrency guarantees, or correctness across multiple API instances. Those guarantees must not be inferred from the current in-memory tests.
+## What we would do differently
 
-The submission also does not claim that the first-parent history command proves the absence of every possible direct push; it records only that no non-merge commit was observed on that history after branch protection was enabled.
-
-## What I would do differently
-
-I would define the evidence required for each rubric criterion before implementation and keep the evidence index updated as each gate is completed. I would also add a PostgreSQL-backed integration test layer before making any claims about transaction atomicity or concurrency beyond the current single-process, in-memory implementation.
+Deploy a skeleton in the first week and keep it running, instead of deploying after the agent was finished.
