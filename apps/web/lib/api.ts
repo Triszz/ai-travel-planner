@@ -157,6 +157,22 @@ export interface PlanDraft {
   readonly cost: CostPreview;
 }
 
+/** The cost frozen into a saved schedule at the moment it was saved. */
+export interface PublishedCost {
+  readonly currency: "VND";
+  readonly groupTotal: number;
+  /** `null` when the plan had no group budget to compare against. */
+  readonly groupBudget: number | null;
+  readonly lowestMemberSpendingCap: number | null;
+  readonly memberSpending: readonly {
+    readonly memberId: string;
+    readonly amount: number;
+    readonly withinCap: boolean;
+  }[];
+  readonly withinGroupBudget: boolean;
+  readonly withinMemberCaps: boolean;
+}
+
 /** One saved schedule of a group. */
 export interface GroupPublication {
   readonly publicationId: string;
@@ -165,6 +181,11 @@ export interface GroupPublication {
   readonly planRevision: number;
   readonly publishedAt: string;
   readonly schedule: Schedule | null;
+  /**
+   * `null` for a saved schedule whose cost could not be read, and absent when
+   * the API predates the field.
+   */
+  readonly cost?: PublishedCost | null;
 }
 
 /** The private draft of one agent run. */
@@ -773,12 +794,14 @@ export async function createGroup(
   token: string,
   input: { readonly name: string; readonly totalBudgetVnd: number },
 ): Promise<GroupView> {
-  const response = await fetch(`${getApiUrl()}/api/v1/groups`, {
-    ...authorized(token),
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/groups`,
+    authorized(token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
 
   if (!response.ok) {
     throw await readProblem(response);
@@ -807,7 +830,7 @@ export async function createInvite(
 ): Promise<CreatedInvite> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/groups/${encodeURIComponent(groupId)}/invites`,
-    { ...authorized(token), method: "POST" },
+    authorized(token, { method: "POST" }),
   );
 
   if (!response.ok) {
@@ -836,7 +859,7 @@ export async function acceptInvite(
 ): Promise<AcceptedInvite> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/invites/${encodeURIComponent(inviteToken)}/accept`,
-    { ...authorized(token), method: "POST" },
+    authorized(token, { method: "POST" }),
   );
 
   if (!response.ok) {
@@ -860,12 +883,11 @@ export async function setMemberCap(
 ): Promise<GroupView["members"][number]> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/cap`,
-    {
-      ...authorized(token),
+    authorized(token, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ spendingCapVnd }),
-    },
+    }),
   );
 
   if (!response.ok) {

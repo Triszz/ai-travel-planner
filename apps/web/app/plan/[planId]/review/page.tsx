@@ -60,12 +60,17 @@ export default async function ReviewPage({
   );
 
   const names = new Map<string, string>();
+  const itemNames = new Map<string, string>();
   await Promise.all(
     [...new Set(rows.map((row) => row.stop.placeId))].map(async (placeId) => {
       try {
         const detail = await getPlace(placeId);
 
         names.set(placeId, detail.place.name);
+
+        for (const item of detail.menuItems) {
+          itemNames.set(item.itemId, item.name);
+        }
       } catch {
         names.set(placeId, placeId);
       }
@@ -212,6 +217,8 @@ export default async function ReviewPage({
                       placeName={
                         names.get(view.stop.placeId) ?? view.stop.placeId
                       }
+                      itemNames={itemNames}
+                      memberNames={memberNames}
                     />
                   ))}
                 </ul>

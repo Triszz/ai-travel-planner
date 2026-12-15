@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
-import { ApiError, listGroups } from "../../lib/api";
+import { ApiError, listGroups, searchPlaces } from "../../lib/api";
 import { loadActiveGroup } from "../../lib/active-group";
 import type { GroupChoice } from "../../lib/group-selection";
 import { getAccessToken } from "../../lib/session";
@@ -54,6 +54,25 @@ export default async function PlanPage() {
     throw error;
   }
 
+  // The starting point is picked by name. Place information is public and the
+  // dataset fits in one page; if the list cannot be loaded the form falls back
+  // to typing an id, so planning is never blocked by it.
+  let places: { id: string; name: string; district: string }[] = [];
+
+  try {
+    const result = await searchPlaces({ limit: "200" });
+
+    places = result.items
+      .map((place) => ({
+        id: place.id,
+        name: place.name,
+        district: place.district,
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name, "vi"));
+  } catch {
+    places = [];
+  }
+
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-8">
       <header className="mb-6 border-b border-border/70 pb-5">
@@ -73,6 +92,7 @@ export default async function PlanPage() {
           name: group.name,
         }))}
         choice={choice}
+        places={places}
       />
     </div>
   );

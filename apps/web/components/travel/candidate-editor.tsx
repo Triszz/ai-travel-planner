@@ -43,6 +43,8 @@ export interface CandidateStop {
   readonly items: readonly {
     readonly itemId: string;
     readonly quantity: number;
+    /** Who the item is for. It travels with the item: Save rejects an item without it. */
+    readonly memberIds: readonly string[];
   }[];
   readonly place: CandidatePlace;
 }

@@ -41,6 +41,7 @@ export function PlanningForm({
   today,
   groups,
   choice,
+  places,
 }: {
   action: (state: PlanFormState, formData: FormData) => Promise<PlanFormState>;
   today: string;
@@ -48,6 +49,12 @@ export function PlanningForm({
   groups: readonly { readonly id: string; readonly name: string }[];
   /** The resolved selection: a group from the list, none, or a stale id. */
   choice: GroupChoice;
+  /** The places a day can start from; empty when they could not be loaded. */
+  places: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly district: string;
+  }[];
 }) {
   const [state, formAction, pending] = useActionState(
     action,
@@ -167,18 +174,40 @@ export function PlanningForm({
 
           <Field
             label="Điểm xuất phát"
-            hint="Id địa điểm bạn bắt đầu mỗi ngày (ví dụ p001)."
+            hint={
+              places.length > 0
+                ? "Địa điểm bạn bắt đầu mỗi ngày."
+                : "Không tải được danh sách địa điểm. Nhập id địa điểm (ví dụ p001)."
+            }
             error={fieldErrors("startingPoint")}
           >
-            <Input
-              type="text"
-              name="startingPoint"
-              required
-              maxLength={200}
-              defaultValue={state.values.startingPoint}
-              placeholder="p001"
-              aria-invalid={fieldErrors("startingPoint") !== undefined}
-            />
+            {places.length > 0 ? (
+              <Select
+                name="startingPoint"
+                required
+                defaultValue={state.values.startingPoint}
+                aria-invalid={fieldErrors("startingPoint") !== undefined}
+              >
+                <option value="" disabled>
+                  Chọn địa điểm xuất phát
+                </option>
+                {places.map((place) => (
+                  <option key={place.id} value={place.id}>
+                    {place.name} · {place.district}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                type="text"
+                name="startingPoint"
+                required
+                maxLength={200}
+                defaultValue={state.values.startingPoint}
+                placeholder="p001"
+                aria-invalid={fieldErrors("startingPoint") !== undefined}
+              />
+            )}
           </Field>
 
           <Field
