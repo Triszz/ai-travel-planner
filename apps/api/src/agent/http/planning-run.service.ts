@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
+import { Logger } from '@nestjs/common';
+
 import { ProblemDetailsException } from '../../common/http/problem-details.exception.js';
 import type { GroupStore } from '../../groups/group.store.js';
+import {
+  buildParticipantAliases,
+  resolveParticipantAlias,
+  type ParticipantAliases,
+} from '../domain/member-aliases.js';
 import type { AgentLoop } from '../loop/agent-loop.js';
 import type { ToolContext } from '../tools/tool.js';
 import type { PlanningRunInput } from './planning-run.request.js';
@@ -72,8 +79,64 @@ export function toolContextOf(
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The draft with every participant alias replaced by its user id.
+ *
+ * The agent and its rules speak aliases (`me`, `m1`, ...), but a stored plan
+ * and the budget calculator speak user ids: a draft that still says `me` makes
+ * the cost preview and Save fail with `member-not-active`. An alias that does
+ * not resolve is left as it is, so a bad draft stays visibly bad instead of
+ * silently dropping a member. The input is never mutated.
+ */
+export function resolveDraftMembers(
+  draft: Record<string, unknown>,
+  aliases: ParticipantAliases,
+): Record<string, unknown> {
+  if (!Array.isArray(draft.days)) {
+    return draft;
+  }
+
+  const resolveItem = (item: unknown): unknown => {
+    if (!isRecord(item) || !Array.isArray(item.memberIds)) {
+      return item;
+    }
+
+    return {
+      ...item,
+      memberIds: item.memberIds.map((id: unknown) =>
+        typeof id === 'string'
+          ? (resolveParticipantAlias(aliases, id) ?? id)
+          : id,
+      ),
+    };
+  };
+
+  const resolveStop = (stop: unknown): unknown => {
+    if (!isRecord(stop) || !Array.isArray(stop.selectedItems)) {
+      return stop;
+    }
+
+    return { ...stop, selectedItems: stop.selectedItems.map(resolveItem) };
+  };
+
+  const resolveDay = (day: unknown): unknown => {
+    if (!isRecord(day) || !Array.isArray(day.stops)) {
+      return day;
+    }
+
+    return { ...day, stops: day.stops.map(resolveStop) };
+  };
+
+  return { ...draft, days: draft.days.map(resolveDay) };
+}
+
 export class PlanningRunService {
   private readonly contextBuilder: TrustedRequestContextBuilder;
+  private readonly logger = new Logger(PlanningRunService.name);
 
   constructor(private readonly deps: PlanningRunDependencies) {
     this.contextBuilder = new TrustedRequestContextBuilder(deps.groups);
@@ -88,6 +151,32 @@ export class PlanningRunService {
     const requestId = runId;
     const context = toolContextOf(trusted, requestId);
 
+    // The tools and the rules speak participant aliases (`me`, `m1`, ...), so
+    // the run states the mapping instead of leaving the model to guess it: a
+    // plan that names the wrong alias is `NO_ITEM` for someone who never chose.
+    // `trusted.members` holds active members only, so each is aliased.
+    const aliasMap = buildParticipantAliases(
+      trusted.userId,
+      trusted.members.map((member) => ({
+        userId: member.userId,
+        status: 'active',
+      })),
+    );
+    const aliases = [...aliasMap]
+      .sort(([left], [right]) =>
+        left === 'me' ? -1 : right === 'me' ? 1 : left.localeCompare(right),
+      )
+      .map(([alias, memberId]) => {
+        const cap = trusted.members.find(
+          (member) => member.userId === memberId,
+        )?.spendingCapVnd;
+
+        return cap === null || cap === undefined
+          ? alias
+          : `${alias} (cap ${cap} VND)`;
+      })
+      .join(', ');
+
     const result = await this.deps
       .loopFor(trusted.groupId, {
         runId,
@@ -100,12 +189,16 @@ export class PlanningRunService {
           `Plan ${trusted.date}: ${input.prompt}`,
           `Each day is available from ${trusted.hoursFrom} to ${trusted.hoursTo} (Vietnam time).`,
           `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
+          `Participants: ${aliases}. Use these aliases in "for" and "memberIds".`,
+          'Every member must choose at least one menu item at every stop, or the plan shows no spending for them.',
         ].join('\n'),
         context,
       );
 
     // A run that produced nothing usable is a failure, not an empty success.
     if (result.status === 'failed' && result.draft === null) {
+      this.logOutcome(runId, result, trusted);
+
       throw new ProblemDetailsException({
         status: 502,
         type: 'agent-run-failed',
@@ -116,10 +209,18 @@ export class PlanningRunService {
       });
     }
 
+    this.logOutcome(runId, result, trusted);
+
+    // The model named people by alias; what is stored and costed is user ids.
+    const draft =
+      result.draft === null
+        ? null
+        : resolveDraftMembers(result.draft, aliasMap);
+
     return {
       runId,
       status: result.status,
-      draft: result.draft,
+      draft,
       warnings: result.warnings,
       limitReached: result.limitReached,
       toolCalls: result.toolCalls.length,
@@ -127,5 +228,49 @@ export class PlanningRunService {
       // Only a zero-violation business validation may be reported as validated.
       validated: result.status === 'completed',
     };
+  }
+
+  /**
+   * One diagnostic line per run, at the level its outcome deserves.
+   *
+   * It answers the question the run log cannot ("why did the agent fail?"):
+   * the outcome, the limit that stopped it, the model's own warning strings
+   * and a per-tool tally of failures. The warnings are produced by this
+   * backend (a limit name, a provider error class, a rule or schema message),
+   * never a raw model answer, and the prompt, the draft and the tool results
+   * are never logged.
+   */
+  private logOutcome(
+    runId: string,
+    result: Awaited<ReturnType<AgentLoop['run']>>,
+    trusted: TrustedPlanningContext,
+  ): void {
+    const failedCalls = result.toolCalls
+      .filter((call) => !call.ok)
+      .reduce<Record<string, number>>((tally, call) => {
+        tally[call.name] = (tally[call.name] ?? 0) + 1;
+
+        return tally;
+      }, {});
+
+    const line = [
+      `run ${runId}`,
+      `status=${result.status}`,
+      `limit=${result.limitReached ?? 'none'}`,
+      `toolCalls=${result.toolCalls.length}`,
+      `failedToolCalls=${JSON.stringify(failedCalls)}`,
+      `repairRounds=${result.repairRounds}`,
+      `draft=${result.draft === null ? 'none' : 'present'}`,
+      `groupId=${trusted.groupId ?? 'none'}`,
+      `warnings=${JSON.stringify(result.warnings)}`,
+    ].join(' ');
+
+    if (result.status === 'completed') {
+      this.logger.log(line);
+
+      return;
+    }
+
+    this.logger.warn(line);
   }
 }
