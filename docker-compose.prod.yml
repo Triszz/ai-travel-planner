@@ -1,0 +1,45 @@
+# One-host deployment: PostgreSQL + API + web.
+#   cp deploy.env.example deploy.env   (fill in; never commit deploy.env)
+#   docker compose -f docker-compose.prod.yml --env-file deploy.env up -d --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?}
+      JWT_ISSUER: ${JWT_ISSUER:?}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:?}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+    # Keep the API private; only the web container talks to it.
+    expose: ["3001"]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: { NEXT_PUBLIC_API_URL: "http://api:3001" }
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["80:3000"]
+
+volumes:
+  pgdata:

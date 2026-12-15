@@ -505,9 +505,18 @@ export function buildDraftValidator(
         },
       });
 
-      return outcome.violations.map(
-        (violation) => `${violation.rule}: ${violation.message}`,
-      );
+      return outcome.violations.map((violation) => {
+        // The stop number and the member are what makes a violation
+        // actionable: several stops can fail the same rule with the same
+        // wording, and three identical lines leave the model no way to know
+        // which stop to fix.
+        const where =
+          violation.stop === null
+            ? ''
+            : ` at stop ${violation.stop}${violation.memberId === undefined ? '' : ` for member ${violation.memberId}`}`;
+
+        return `${violation.rule}${where}: ${violation.message}`;
+      });
     },
   };
 }

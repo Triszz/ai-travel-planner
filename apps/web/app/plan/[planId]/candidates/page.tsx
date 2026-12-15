@@ -114,6 +114,7 @@ export default async function CandidatesPage({
       items: view.stop.selectedItems.map((item) => ({
         itemId: item.itemId,
         quantity: item.quantity,
+        memberIds: item.memberIds,
       })),
       place: places.get(view.stop.placeId) ?? fallbackPlace(view.stop.placeId),
     })),

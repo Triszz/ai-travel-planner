@@ -134,7 +134,7 @@ export function validatePlanForm(
   }
 
   if (values.startingPoint.trim() === "") {
-    errors.startingPoint = "Nhập điểm xuất phát (id địa điểm).";
+    errors.startingPoint = "Chọn điểm xuất phát.";
   }
 
   return errors;

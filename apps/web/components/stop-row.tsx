@@ -1,5 +1,6 @@
 import type { Schedule, ScheduleStop } from "../lib/api";
 import { formatClock } from "../lib/format";
+import { SelectedItems } from "./selected-items";
 import { Input } from "./ui/input";
 
 /**
@@ -18,6 +19,8 @@ export function StopRow({
   date,
   stop,
   placeName,
+  itemNames,
+  memberNames,
 }: {
   index: number;
   /** The 1-based position inside its day, for the number shown. */
@@ -25,6 +28,10 @@ export function StopRow({
   date: string;
   stop: ScheduleStop;
   placeName: string;
+  /** Menu item id to name; an id missing here is shown as the id. */
+  itemNames: ReadonlyMap<string, string>;
+  /** User id to display name; an id missing here is shown as the id. */
+  memberNames: ReadonlyMap<string, string>;
 }) {
   return (
     <li className="rounded-lg border border-border bg-surface p-3 shadow-soft">
@@ -85,15 +92,11 @@ export function StopRow({
                 </label>
               </div>
 
-              {stop.selectedItems.length > 0 && (
-                <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {stop.selectedItems.map((item) => (
-                    <li key={item.itemId}>
-                      {item.itemId} × {item.quantity}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <SelectedItems
+                items={stop.selectedItems}
+                itemNames={itemNames}
+                memberNames={memberNames}
+              />
             </div>
           </div>
         </div>

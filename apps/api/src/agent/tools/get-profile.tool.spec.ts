@@ -275,6 +275,17 @@ describe('get_profile member alias (R-3)', () => {
     });
   });
 
+  it('GP-16b: a refused alias names the valid ones, so the model can correct itself', async () => {
+    const result = await aliasTool().run({ member: 'm2' }, context);
+    const message = result.ok ? '' : result.message;
+
+    expect(message).toContain('"m2"');
+    expect(message).toContain('me, m1');
+    // Request-scoped labels only: a raw user id is never echoed as an alias.
+    expect(message).not.toContain('u1');
+    expect(message).not.toContain('u2');
+  });
+
   it('GP-17: a missing member argument is rejected', () => {
     expect(aliasTool().parse({})).toMatchObject({
       ok: false,

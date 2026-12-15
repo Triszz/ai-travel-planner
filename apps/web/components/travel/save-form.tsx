@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import { formatVnd } from "../../lib/format";
@@ -109,7 +109,12 @@ export function SaveForm({
 
     setIntent({ signature, key });
     data.set("idempotencyKey", key);
-    formAction(data);
+
+    // A function from `useActionState` called by hand must run inside a
+    // transition, or `pending` never updates.
+    startTransition(() => {
+      formAction(data);
+    });
   };
 
   const saved = isSaved(state);

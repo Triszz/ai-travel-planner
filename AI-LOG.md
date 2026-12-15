@@ -693,3 +693,23 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** Ran the CLI against the official dev set with the real Gemini provider and scored the artifacts with the unchanged `travel-eval/eval.mjs`. The final recorded run planned 9 of 12 requests and the eval returned `FAIL`: 3 missing plans and a p90 time of 61.601 s; tool-call structure 99.0% (97/98), no plan over a cap or the group total. The score is reported as returned, not adjusted. Also ran the full unit suite (1001 tests), the E2E suite (434), typecheck, formatting, lint and the API build.
 
 **Remaining limitations:** Three dev requests still produced no plan, because the model hits the 12-call limit or the free tier's 429 quota before answering. The run is not deterministic: the same build produced different per-request outcomes across runs. The p90 time is just over the 60 s target. The Gemini free tier rate-limited the run, so the CLI retries with a bounded backoff.
+
+## 2026-12-15 - Milestone 8: deployment and PA#3 hand-in
+
+**Tool:** Claude (claude.ai).
+
+**Asked for:** Check whether M1–M7 were ready for the hand-in, then prepare deployment files and the PA#3 documents.
+
+**Kept:** All production code. The assistant first said the plan/group/user repositories were still in memory; the team corrected it (they are Prisma-backed in production; only Save idempotency records use `InMemoryStore`). After reading `*.module.ts` the assistant agreed.
+
+**Changed:**
+- Added `apps/api/Dockerfile`, `apps/web/Dockerfile`, `docker-compose.prod.yml`, `deploy.env.example`, `.dockerignore`: migrate, import `data/` (idempotent), then serve; the key is an API-container variable only.
+- Added `PA3.md`; rewrote `SELF_ASSESSMENT_REPORT.md` for PA#3 (the PA#2 one moved to `docs/SELF_ASSESSMENT_PA2.md`).
+
+**Rejected:**
+- Claiming rubric scores for the deployment before trying it: the claims for criteria 1, 4 and 6 carry `<FILL>` marks until checked on the live site and in `git log`.
+- Inferring "in memory" from the existence of `in-memory-*` files: wiring in the modules is the evidence, not file names.
+
+**By hand:** unit (1060) and e2e (459) suites pass on the submitted tree. The Docker files and the deployment were not run by the assistant.
+
+**Remaining limitations:** Deployment, accounts, recording and the `<FILL>` items are still to be done by the team.

@@ -42,6 +42,27 @@ export type CostPreview =
   | ({ readonly status: 'computed' } & BudgetResult)
   | { readonly status: 'unavailable'; readonly reason: string };
 
+/**
+ * The cost frozen into a publication at Save.
+ *
+ * It is what the validator accepted at that moment, read back from the stored
+ * response, never recomputed: a later price or membership change must not
+ * rewrite what a saved plan was approved at.
+ */
+export interface PublishedCost {
+  readonly currency: 'VND';
+  readonly groupTotal: number;
+  readonly groupBudget: number | null;
+  readonly lowestMemberSpendingCap: number | null;
+  readonly memberSpending: readonly {
+    readonly memberId: string;
+    readonly amount: number;
+    readonly withinCap: boolean;
+  }[];
+  readonly withinGroupBudget: boolean;
+  readonly withinMemberCaps: boolean;
+}
+
 export interface GroupPublicationView {
   readonly publicationId: string;
   readonly planId: string;
@@ -49,6 +70,8 @@ export interface GroupPublicationView {
   readonly planRevision: number;
   readonly publishedAt: string;
   readonly schedule: Schedule | null;
+  /** `null` when the stored response carries no readable cost. */
+  readonly cost: PublishedCost | null;
 }
 
 export interface PlanDraftDependencies {
@@ -231,6 +254,7 @@ export class PlanDraftService {
           : 0,
       publishedAt: publication.publishedAt.toISOString(),
       schedule: toScheduleOrNull(publication.snapshot),
+      cost: toPublishedCostOrNull(publication.responseBody),
     }));
 
     return { items, total: items.length };
@@ -330,6 +354,66 @@ export class PlanDraftService {
       return { status: 'unavailable', reason: 'budget-data-unavailable' };
     }
   }
+}
+
+/** The cost stored in a publication's response, or `null` when unreadable. */
+function toPublishedCostOrNull(body: unknown): PublishedCost | null {
+  if (typeof body !== 'object' || body === null || !('cost' in body)) {
+    return null;
+  }
+
+  const cost = (body as { cost: unknown }).cost;
+
+  if (typeof cost !== 'object' || cost === null) {
+    return null;
+  }
+
+  const value = cost as Record<string, unknown>;
+  const nullableNumber = (field: unknown) =>
+    field === null || (typeof field === 'number' && Number.isFinite(field));
+
+  if (
+    typeof value.groupTotal !== 'number' ||
+    !nullableNumber(value.groupBudget) ||
+    !nullableNumber(value.lowestMemberSpendingCap) ||
+    typeof value.withinGroupBudget !== 'boolean' ||
+    typeof value.withinMemberCaps !== 'boolean' ||
+    !Array.isArray(value.memberSpending)
+  ) {
+    return null;
+  }
+
+  const memberSpending: PublishedCost['memberSpending'][number][] = [];
+
+  for (const entry of value.memberSpending as unknown[]) {
+    if (
+      typeof entry !== 'object' ||
+      entry === null ||
+      typeof (entry as { memberId?: unknown }).memberId !== 'string' ||
+      typeof (entry as { amount?: unknown }).amount !== 'number' ||
+      typeof (entry as { withinCap?: unknown }).withinCap !== 'boolean'
+    ) {
+      return null;
+    }
+
+    const { memberId, amount, withinCap } = entry as {
+      memberId: string;
+      amount: number;
+      withinCap: boolean;
+    };
+
+    memberSpending.push({ memberId, amount, withinCap });
+  }
+
+  return {
+    currency: 'VND',
+    groupTotal: value.groupTotal,
+    groupBudget: value.groupBudget as number | null,
+    lowestMemberSpendingCap: value.lowestMemberSpendingCap as number | null,
+    memberSpending,
+    withinGroupBudget: value.withinGroupBudget,
+    withinMemberCaps: value.withinMemberCaps,
+  };
 }
 
 /** The published snapshot as a schedule, or `null` when it is not one. */

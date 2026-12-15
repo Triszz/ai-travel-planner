@@ -12,7 +12,7 @@ import { InMemoryPricedItemProvider } from '../../plans/repositories/in-memory/i
 import { InMemoryStore } from '../../plans/repositories/in-memory/in-memory.store.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { buildWeather } from '../domain/weather.js';
-import { buildToolRegistry } from './agent.composition.js';
+import { buildToolRegistry, buildDraftValidator } from './agent.composition.js';
 
 /**
  * R-2 (M3-R1 remediation): `validate_plan` through the real M3 composition.
@@ -163,8 +163,7 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
       places,
       groups,
       validator,
-      model: {} as ModelProvider,
-      // D-5 (M3-R5): the context now names a real `startingPoint`, so the
+      model: {} as ModelProvider, // D-5 (M3-R5): the context now names a real `startingPoint`, so the
       // first travel leg is actually evaluated. The fixture therefore supplies
       // a real matrix instead of `null`; a missing matrix is still exercised
       // elsewhere (RP-16) as "no route", never as 0 minutes.
@@ -195,7 +194,7 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
     groupId,
   );
 
-  return { registry, planRepository, groups, store, validator };
+  return { registry, planRepository, groups, store, validator, places };
 }
 
 /**
@@ -451,5 +450,65 @@ describe('validate_plan wiring: the plan id is the defect (R-2)', () => {
         revisionNumber: 1,
       }),
     ).rejects.toThrow(/plan-not-found/);
+  });
+});
+
+describe('the repair message names where a violation is', () => {
+  it('R2-09: a NO_ITEM violation carries its stop number and member alias', async () => {
+    const harness = buildHarness();
+    const validator = buildDraftValidator(
+      {
+        places: harness.places,
+        groups: harness.groups,
+        validator: harness.validator,
+        model: {} as ModelProvider,
+        referenceData: async () => ({
+          travelMatrix: {
+            placeIds: ['p001'],
+            minutes: [[0]],
+            distanceM: null,
+          },
+          weather: buildWeather({
+            days: {
+              [VALID_DATE]: {
+                holiday: null,
+                rain: Array.from({ length: 24 }, () => 0),
+              },
+            },
+          }),
+        }),
+        now: () => Date.parse('2026-12-14T00:00:00+07:00'),
+      },
+      groupId,
+    );
+
+    const messages = await validator.validate(
+      {
+        days: [
+          {
+            date: VALID_DATE,
+            stops: [
+              {
+                placeId: 'p001',
+                startAt: `${VALID_DATE}T10:00:00+07:00`,
+                endAt: `${VALID_DATE}T11:00:00+07:00`,
+                selectedItems: [
+                  { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    // u2 is a participant who chose nothing: the message must say which stop
+    // and which member, or three identical lines are all the model sees.
+    const noItem = messages.filter((message) => message.startsWith('NO_ITEM'));
+
+    expect(noItem.length).toBeGreaterThan(0);
+    expect(noItem[0]).toContain('at stop 1');
+    expect(noItem[0]).toContain('for member m1');
   });
 });

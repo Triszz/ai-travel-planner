@@ -5,17 +5,21 @@ import { notFound, redirect } from "next/navigation";
 import {
   ApiError,
   getGroup,
+  getPlace,
   listGroupPublications,
   listGroups,
 } from "../../../lib/api";
+import type { PublishedCost, Schedule } from "../../../lib/api";
 import {
   formatClock,
   formatDate,
   formatDateTime,
   formatVnd,
 } from "../../../lib/format";
+import { weekdayOf } from "../../../lib/schedule-view";
 import { getAccessToken } from "../../../lib/session";
 import { Badge } from "../../../components/ui/badge";
+import { SelectedItems } from "../../../components/selected-items";
 import { Card } from "../../../components/ui/card";
 import { EmptyState } from "../../../components/ui/state-message";
 import {
@@ -67,10 +71,46 @@ export default async function GroupPage({
     throw error;
   }
 
+  // A saved schedule stores place ids only. Place information is public, so
+  // one request per unique place gives the names; a failed lookup costs only
+  // that place's name, and the stop keeps showing its id.
+  const placeNames = new Map<string, string>();
+  const itemNames = new Map<string, string>();
+
+  await Promise.all(
+    [
+      ...new Set(
+        publications.items.flatMap((publication) =>
+          (publication.schedule?.days ?? []).flatMap((day) =>
+            day.stops.map((stop) => stop.placeId),
+          ),
+        ),
+      ),
+    ]
+      .filter((placeId) => placeId.trim() !== "")
+      .map(async (placeId) => {
+        try {
+          const detail = await getPlace(placeId);
+
+          placeNames.set(placeId, detail.place.name);
+
+          for (const item of detail.menuItems) {
+            itemNames.set(item.itemId, item.name);
+          }
+        } catch {
+          // Keep the id: a missing name must not hide the stop.
+        }
+      }),
+  );
+
   // The caller's own row. `GET /groups/:id` does not name the caller, so the
   // page uses the one thing it knows for certain: the API's own list of the
   // caller's groups.
   const me = await getCallerMembership(token, groupId);
+
+  const memberNames = new Map(
+    group.members.map((member) => [member.userId, member.displayName]),
+  );
 
   const activeMembers = group.members.filter(
     (member) => member.status === "active",
@@ -202,7 +242,10 @@ export default async function GroupPage({
                 <Card>
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="text-sm font-medium">
-                      Bản #{publication.planRevision}
+                      {publicationTitle(publication.schedule)}
+                      <span className="ml-2 text-xs font-normal text-muted-foreground">
+                        Bản #{publication.planRevision}
+                      </span>
                     </span>
                     <time
                       dateTime={publication.publishedAt}
@@ -211,6 +254,13 @@ export default async function GroupPage({
                       {formatDateTime(publication.publishedAt)}
                     </time>
                   </div>
+
+                  {publication.cost ? (
+                    <PublishedCostBlock
+                      cost={publication.cost}
+                      memberNames={memberNames}
+                    />
+                  ) : null}
 
                   {publication.schedule === null ? (
                     <p className="mt-2 text-sm text-muted-foreground">
@@ -224,8 +274,14 @@ export default async function GroupPage({
                           <ol className="ml-4 list-decimal text-muted-foreground">
                             {day.stops.map((stop) => (
                               <li key={`${stop.placeId}-${stop.startAt}`}>
-                                {stop.placeId} · {formatClock(stop.startAt)}–
+                                {placeNames.get(stop.placeId) ?? stop.placeId} ·{" "}
+                                {formatClock(stop.startAt)}–
                                 {formatClock(stop.endAt)}
+                                <SelectedItems
+                                  items={stop.selectedItems}
+                                  itemNames={itemNames}
+                                  memberNames={memberNames}
+                                />
                               </li>
                             ))}
                           </ol>
@@ -264,4 +320,87 @@ async function getCallerMembership(token: string, groupId: string) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The cost frozen into a saved schedule.
+ *
+ * Shown as stored. A saved schedule without one (an older save, or an API that
+ * does not send it) renders no block at all, never a made-up `0đ`.
+ */
+function PublishedCostBlock({
+  cost,
+  memberNames,
+}: {
+  cost: PublishedCost;
+  memberNames: ReadonlyMap<string, string>;
+}) {
+  return (
+    <div className="mt-3 rounded-md border border-border/70 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-sm">
+          Tổng: <strong>{formatVnd(cost.groupTotal)}</strong>
+          {cost.groupBudget === null
+            ? ""
+            : ` / ngân sách nhóm ${formatVnd(cost.groupBudget)}`}
+        </p>
+        {cost.withinGroupBudget && cost.withinMemberCaps ? (
+          <Badge tone="success">trong ngân sách</Badge>
+        ) : (
+          <Badge tone="danger">vượt ngân sách</Badge>
+        )}
+      </div>
+      <ul className="mt-2 flex flex-col gap-1 divide-y divide-border/70 text-sm">
+        {cost.memberSpending.map((entry) => (
+          <li
+            key={entry.memberId}
+            className="flex items-center justify-between gap-2 pt-1 first:pt-0"
+          >
+            <span className="min-w-0 truncate">
+              {memberNames.get(entry.memberId) ?? entry.memberId}
+            </span>
+            <span className="flex shrink-0 items-center gap-2 tabular-nums">
+              {formatVnd(entry.amount)}
+              {entry.withinCap ? (
+                <Badge tone="success">trong mức</Badge>
+              ) : (
+                <Badge tone="danger">vượt mức</Badge>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Chi phí tại lúc lưu, backend tính bằng giá của dữ liệu.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * What a saved schedule is about: its trip day(s) and how many stops it has.
+ *
+ * A saved schedule has no title of its own, and its revision number only says
+ * how many times the draft was stored before Save, so the day it plans is the
+ * most recognisable name it has.
+ */
+function publicationTitle(schedule: Schedule | null): string {
+  if (schedule === null || schedule.days.length === 0) {
+    return "Lịch trình đã lưu";
+  }
+
+  const dates = schedule.days.map((day) => day.date).sort();
+  const first = dates[0] as string;
+  const last = dates[dates.length - 1] as string;
+  const stops = schedule.days.reduce(
+    (total, day) => total + day.stops.length,
+    0,
+  );
+
+  const when =
+    first === last
+      ? `${weekdayOf(first) ?? "Chuyến đi"}, ${formatDate(first)}`
+      : `${formatDate(first)} – ${formatDate(last)}`;
+
+  return `${when} · ${stops} điểm dừng`;
 }

@@ -40,6 +40,23 @@ export const AGENT_LIMITS = {
 
 export type AgentLimit = 'REPAIR_ROUNDS' | 'TOOL_CALLS' | 'TIMEOUT' | null;
 
+/**
+ * When the loop tells the model how many calls it still has.
+ *
+ * At or below this many remaining calls, a run is one exploration away from
+ * being cut off with no plan, so the model is asked to wrap up. It is a
+ * message, never a change to the counting: the limit still applies exactly.
+ */
+const TOOL_BUDGET_NUDGE_AT = 2;
+
+/**
+ * How many violations one warning quotes.
+ *
+ * A validator can return a long list; the warning is a diagnostic, so it
+ * stays readable and says how many it left out.
+ */
+const MAX_REPORTED_VIOLATIONS = 5;
+
 export interface AgentRunResult {
   readonly status: 'completed' | 'incomplete' | 'failed';
   readonly draft: Record<string, unknown> | null;
@@ -131,6 +148,12 @@ const SYSTEM_PROMPT = [
   'Reply with a JSON plan: {"days":[{"date":"YYYY-MM-DD","stops":[{"placeId","startAt","endAt","selectedItems":[{"itemId","quantity","memberIds"}]}]}]}.',
   'startAt and endAt are full ISO 8601 datetimes with the +07:00 offset, e.g. 2026-12-14T14:00:00+07:00, never a bare HH:MM.',
   'That reply shape is only for your final answer. The stops you pass to compute_cost or validate_plan use their own documented shape (date/place/start/end/items), so follow each tool description rather than copying the plan JSON into a tool call.',
+  `You have at most ${AGENT_LIMITS.toolCalls} tool calls for the whole trip, and the run is cut off at that number: spend them like a budget.`,
+  'Never repeat a call with the same tool and the same arguments: the answer will be identical, so reuse what you already learned.',
+  'When a tool returns an error, do not send the same call again: read the message, change the arguments, or move on.',
+  'Call get_menu only for a place you are really going to use, and get_travel_time only for two places that are both in your plan.',
+  'Call validate_plan at most twice, and only on a draft you are nearly ready to return.',
+  'Once you have a workable plan, answer with the JSON plan immediately instead of exploring further.',
 ].join(' ');
 
 function toolDefinitions(registry: ToolRegistry): ToolDefinitionForModel[] {
@@ -508,6 +531,19 @@ export class AgentLoop {
           });
         }
 
+        // A budget is only useful if the model knows how much is left: a
+        // silent cut-off wastes the remaining calls on exploration and ends
+        // with no plan at all. The nudge is a plain user turn, so it never
+        // changes how calls are counted.
+        const remaining = AGENT_LIMITS.toolCalls - dispatchedCount;
+
+        if (remaining > 0 && remaining <= TOOL_BUDGET_NUDGE_AT) {
+          messages.push({
+            role: 'user',
+            content: `You have ${remaining} tool call${remaining === 1 ? '' : 's'} left. Return your best JSON plan now, unless one specific call is still essential.`,
+          });
+        }
+
         continue;
       }
 
@@ -557,6 +593,17 @@ export class AgentLoop {
       }
 
       if (repairRounds >= AGENT_LIMITS.repairRounds) {
+        // The violations are the only explanation of why the draft is not
+        // valid, and the run is about to end: keeping them in the warnings
+        // makes the failure readable instead of just "a limit was reached".
+        warnings.push(
+          `Still not valid after ${repairRounds} repair round${repairRounds === 1 ? '' : 's'}: ${violations
+            .slice(0, MAX_REPORTED_VIOLATIONS)
+            .join(
+              '; ',
+            )}${violations.length > MAX_REPORTED_VIOLATIONS ? ` (+${violations.length - MAX_REPORTED_VIOLATIONS} more)` : ''}`,
+        );
+
         return finish('REPAIR_ROUNDS');
       }
 

@@ -10,6 +10,7 @@ out/
 .env
 .env.*
 !.env.example
+deploy.env
 
 # Local data
 pgdata/
@@ -38,3 +39,5 @@ apps/api/.windsurf/
 *.log
 # Agent run log (written at runtime, see README "Model and cost")
 apps/api/logs/
+
+/m7-run

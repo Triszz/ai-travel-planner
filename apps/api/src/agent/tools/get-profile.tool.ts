@@ -84,6 +84,21 @@ function toStoredMember(member: GroupMember): StoredMember {
   };
 }
 
+/**
+ * The aliases a model may name, as one readable list.
+ *
+ * The map already contains `me`, so it is deduplicated and put first. Only
+ * aliases are listed: a user id is never a key of the map, so it cannot leak
+ * into the message.
+ */
+function aliasList(aliases: ParticipantAliases): string {
+  const others = [...aliases.keys()]
+    .filter((alias) => alias !== 'me')
+    .sort((left, right) => left.localeCompare(right));
+
+  return ['me', ...others].join(', ');
+}
+
 export function getProfileTool(sources: ProfileSources) {
   return defineTool({
     name: 'get_profile',
@@ -109,7 +124,11 @@ export function getProfileTool(sources: ProfileSources) {
         if (targetUserId === undefined) {
           return fail(
             'NOT_AUTHORIZED',
-            'The member alias is not a participant of this request.',
+            // The valid aliases are listed on purpose: a model that only
+            // hears "not a participant" tends to retry the same call, which
+            // wastes one of its few tool calls. The aliases are request-scoped
+            // labels, never user ids.
+            `The member alias ${JSON.stringify(alias)} is not a participant of this request. Valid aliases: ${aliasList(aliases)}.`,
           );
         }
 
@@ -162,7 +181,7 @@ export function getProfileTool(sources: ProfileSources) {
         if (!target || target.status !== 'active') {
           return fail(
             'NOT_AUTHORIZED',
-            'The member alias is not an active participant of this request.',
+            `The member alias ${JSON.stringify(alias)} is not an active participant of this request. Active aliases: ${aliasList(aliases)}.`,
           );
         }
 
