@@ -713,3 +713,33 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** unit (1060) and e2e (459) suites pass on the submitted tree. The Docker files and the deployment were not run by the assistant.
 
 **Remaining limitations:** Deployment, accounts, recording and the `<FILL>` items are still to be done by the team.
+
+## 2026-12-15 - Milestone 8: deployment and PA#3 hand-in
+
+**Tool:** Claude (claude.ai) for the deployment files, the fixes below and the documents; Cursor (Grok) for the earlier milestones.
+
+**Asked for:** Check whether M1–M7 were ready, then deploy the product (web on Vercel, API on Render, database on Supabase) and write `PA3.md` and the self-assessment.
+
+**Kept:** All production code of M1–M7. The repositories of users, groups, invites, plans, revisions and publications are Prisma-backed in production (only Save idempotency records use `InMemoryStore`).
+
+**Changed:**
+- `apps/api/Dockerfile` (+ `.dockerignore`, `docker-compose.prod.yml`, `deploy.env.example`): build the API image; the container runs from `/app/apps/api` so that `../../data` resolves.
+- `plans.module.ts`, `agent.module.ts`: the reference-data folder can be set with `DATA_DIR`; the default is unchanged.
+- `run-log.sink.ts`: with `AGENT_RUN_LOG_STDOUT=1` the run-log line is also written to stdout, because a hosted container's file system is not a log.
+- `prisma-import-target.ts`: the import transaction got `maxWait` 30 s and `timeout` 300 s.
+- `PA3.md`, `SELF_ASSESSMENT_REPORT.md` rewritten for PA#3.
+
+**Rejected:**
+- The assistant's first claim that the plan, group and user repositories were still in memory: it came from the existence of `in-memory-*` files; the team corrected it and the module wiring confirmed Prisma.
+- Running the import at every container start: a failed import then hides the API's own errors; the import is run once from a workstation.
+- Disabling TLS verification globally (`NODE_TLS_REJECT_UNAUTHORIZED=0`): kept only as a last resort; the connection string option was used instead.
+- Claiming rubric scores for the live deployment before trying it: rows 1, 3, 4 and 6 carry `<FILL>` marks until checked.
+
+**Found by running, not by reading:**
+- The first Dockerfile started `node` from `/app`, so `process.cwd()/../../data` pointed to `/data`; found by reading how the data folder is located, before the first deploy.
+- On Render the first deploy failed with `self-signed certificate in certificate chain` when the API's driver connected to the Supabase pooler; `prisma migrate` worked, the `pg` adapter did not. Fixed with the connection-string option `uselibpqcompat=true&sslmode=require`.
+- The import from a workstation in Vietnam to a database in Europe failed with Prisma error `P2028` (transaction expired after 5000 ms); the dataset import is one transaction of about 1,900 upserts.
+
+**By hand:** unit (1060) and e2e (459) suites pass on the submitted tree. Import result in the deployed database: 150 places, 602 menu items, 1128 opening periods.
+
+**Remaining limitations:** the live-deployment checks for criteria 1, 3 and 4, the recording and the `<FILL>` marks are still to be completed by the team.
