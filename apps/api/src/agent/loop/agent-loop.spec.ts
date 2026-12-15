@@ -274,6 +274,32 @@ describe('AgentLoop', () => {
     expect(result.limitReached).toBe('REPAIR_ROUNDS');
   });
 
+  it('AL-05b: the violations that stopped a repair are kept in the warnings', async () => {
+    const model = fakeModel([
+      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validDraft },
+    ]);
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: registry().registry,
+      now: () => 0,
+      validateDraft: {
+        validate: async () => [
+          'CLOSED: place p117 is shut at 10:10',
+          'RAIN: wet',
+        ],
+      },
+    });
+
+    const result = await agent.run('Plan a day', context);
+    const reported = result.warnings.join(' ');
+
+    expect(result.limitReached).toBe('REPAIR_ROUNDS');
+    expect(reported).toContain('CLOSED: place p117 is shut at 10:10');
+    expect(reported).toContain('RAIN: wet');
+  });
+
   it('AL-06: exactly 12 tool calls execute and the 13th is never dispatched', async () => {
     const many = Array.from({ length: 15 }, () => toolCall('get_weather'));
     const { agent, executed } = loop([
@@ -286,6 +312,30 @@ describe('AgentLoop', () => {
     expect(executed).toHaveLength(12);
     expect(result.toolCalls).toHaveLength(12);
     expect(result.limitReached).toBe('TOOL_CALLS');
+  });
+
+  it('AL-06b: the model is told how many calls are left before the budget runs out', async () => {
+    const many = Array.from({ length: 15 }, () => toolCall('get_weather'));
+    const { agent, requests } = loop([...many]);
+
+    await agent.run('Plan a day', context);
+
+    const nudgesIn = (index: number) =>
+      (requests[index]?.messages ?? [])
+        .filter(
+          (message) =>
+            message.role === 'user' && message.content.includes('left. Return'),
+        )
+        .map((message) => (message.role === 'user' ? message.content : ''));
+
+    // requests[i] is the turn sent after i dispatches, and the history grows.
+    expect(nudgesIn(9)).toHaveLength(0);
+    expect(nudgesIn(10)).toHaveLength(1);
+    expect(nudgesIn(10)[0]).toContain('2 tool calls left');
+    expect(nudgesIn(11)).toHaveLength(2);
+    expect(nudgesIn(11)[1]).toContain('1 tool call left');
+    // After the 12th call nothing is left to warn about: the limit ends the run.
+    expect(nudgesIn(12)).toHaveLength(2);
   });
 
   it('AL-07: a failed tool call still counts toward the budget', async () => {
