@@ -18,6 +18,15 @@ export interface ValidationContext {
   startingPoint?: string;
   /** The requested hours start (`HH:MM`), used with `startingPoint`. */
   hoursFrom?: string;
+  /**
+   * The anchor of the 7-day forecast window, when the request date is known.
+   *
+   * A saved plan revision carries stops only, so Save falls back to the plan's
+   * own first day. When the plan was created from a planning run, the requested
+   * trip date is persisted with it and is the honest anchor: the forecast the
+   * user's request was judged against is the one that covers that date.
+   */
+  asOf?: string;
 }
 
 /**

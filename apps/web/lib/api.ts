@@ -517,7 +517,14 @@ export async function register(
  */
 export async function runAgent(
   token: string,
-  input: { prompt: string; date: string; groupId?: string },
+  input: {
+    prompt: string;
+    date: string;
+    groupId?: string;
+    hoursFrom: string;
+    hoursTo: string;
+    startingPoint: string;
+  },
 ): Promise<PlanningRunResult> {
   const timeoutSeconds =
     PLANNING_TIMEOUT_SECONDS + PLANNING_FETCH_GRACE_SECONDS;
@@ -553,7 +560,14 @@ export async function runAgent(
 /** `POST /plans`: stores the draft the user is about to review. */
 export async function createDraft(
   token: string,
-  input: { schedule: Schedule; groupId?: string },
+  input: {
+    schedule: Schedule;
+    groupId?: string;
+    tripDate?: string;
+    hoursFrom?: string;
+    hoursTo?: string;
+    startingPoint?: string;
+  },
 ): Promise<PlanDraft> {
   const response = await fetch(
     `${getApiUrl()}/api/v1/plans`,
@@ -723,6 +737,142 @@ export async function getGroup(
   }
 
   return (await response.json()) as GroupView;
+}
+
+/** One group in the caller's own list, as `GET /groups` returns it. */
+export interface GroupListItem {
+  readonly id: string;
+  readonly name: string;
+  readonly totalBudgetVnd: number;
+  readonly ownerId: string;
+  /** The caller's own user id, from their own member row of this group. */
+  readonly userId: string;
+  readonly memberRole: string;
+  readonly spendingCapVnd: number | null;
+  readonly activeMemberCount: number;
+}
+
+/** `GET /groups`: every group the caller is an active member of. */
+export async function listGroups(
+  token: string,
+): Promise<readonly GroupListItem[]> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/groups`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as readonly GroupListItem[];
+}
+
+/** `POST /groups`: creates a group; the caller becomes its owner. */
+export async function createGroup(
+  token: string,
+  input: { readonly name: string; readonly totalBudgetVnd: number },
+): Promise<GroupView> {
+  const response = await fetch(`${getApiUrl()}/api/v1/groups`, {
+    ...authorized(token),
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as GroupView;
+}
+
+/**
+ * The invite created by `POST /groups/:groupId/invites`.
+ *
+ * `token` is a secret shown exactly once: it is never stored by the client and
+ * never put in a URL the app logs. The page that shows it is the only place it
+ * appears.
+ */
+export interface CreatedInvite {
+  readonly inviteId: string;
+  readonly token: string;
+  readonly expiresAt: string;
+}
+
+/** `POST /groups/:groupId/invites`: owner only, no body. */
+export async function createInvite(
+  token: string,
+  groupId: string,
+): Promise<CreatedInvite> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/groups/${encodeURIComponent(groupId)}/invites`,
+    { ...authorized(token), method: "POST" },
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CreatedInvite;
+}
+
+/** The membership returned when an invite is accepted. */
+export interface AcceptedInvite {
+  readonly groupId: string;
+  readonly member: {
+    readonly userId: string;
+    readonly displayName: string;
+    readonly role: string;
+    readonly status: string;
+    readonly spendingCapVnd: number | null;
+  };
+}
+
+/** `POST /invites/:token/accept`: joins the invite's group, or reactivates. */
+export async function acceptInvite(
+  token: string,
+  inviteToken: string,
+): Promise<AcceptedInvite> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/invites/${encodeURIComponent(inviteToken)}/accept`,
+    { ...authorized(token), method: "POST" },
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as AcceptedInvite;
+}
+
+/**
+ * `PATCH /groups/:groupId/members/:userId/cap`: sets one member's own cap.
+ *
+ * The API refuses a target other than the caller, owner or not, so the only
+ * value the UI ever passes is the caller themself.
+ */
+export async function setMemberCap(
+  token: string,
+  groupId: string,
+  userId: string,
+  spendingCapVnd: number | null,
+): Promise<GroupView["members"][number]> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/cap`,
+    {
+      ...authorized(token),
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spendingCapVnd }),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as GroupView["members"][number];
 }
 
 export interface GroupView {

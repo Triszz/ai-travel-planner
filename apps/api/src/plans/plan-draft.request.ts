@@ -1,6 +1,12 @@
 import type { ProblemDetailsExceptionOptions } from '../common/http/problem-details.exception.js';
+import {
+  MAX_STARTING_POINT_LENGTH,
+  isClockTime,
+  requestWindowProblem,
+} from '../agent/domain/request-window.js';
 import { InvalidScheduleError, parseSchedule } from './domain/schedule.js';
 import type { Schedule } from './domain/schedule.js';
+import type { PlanTripContext } from './domain/plan.js';
 
 /**
  * The bodies of the draft lifecycle.
@@ -20,6 +26,14 @@ export class PlanDraftRequestError extends Error {
 export interface CreatePlanInput {
   readonly schedule: Schedule;
   readonly groupId: string | null;
+  /**
+   * The trip context the plan was made for, if the caller has one.
+   *
+   * It is optional so an existing client keeps working, but a plan without it
+   * cannot have its first travel leg or requested window checked at Save: Save
+   * then validates stops only, exactly as before.
+   */
+  readonly trip: PlanTripContext | null;
 }
 
 export interface UpdatePlanInput {
@@ -97,7 +111,14 @@ function parseScheduleField(value: unknown): Schedule {
 export function parseCreatePlanBody(body: unknown): CreatePlanInput {
   const record = requireObject(body);
 
-  rejectUnknownFields(record, ['schedule', 'groupId']);
+  rejectUnknownFields(record, [
+    'schedule',
+    'groupId',
+    'tripDate',
+    'hoursFrom',
+    'hoursTo',
+    'startingPoint',
+  ]);
 
   const { groupId } = record;
 
@@ -118,7 +139,90 @@ export function parseCreatePlanBody(body: unknown): CreatePlanInput {
   return {
     schedule: parseScheduleField(record.schedule),
     groupId: (groupId as string | undefined) ?? null,
+    trip: parseTripContext(record),
   };
+}
+
+/**
+ * The optional trip context of a draft.
+ *
+ * Either all four values are present or none is: a starting point without its
+ * hours would drop the first travel leg silently, and hours without the date
+ * would leave the weather anchor guessed.
+ */
+function parseTripContext(
+  record: Record<string, unknown>,
+): PlanTripContext | null {
+  const fields = ['tripDate', 'hoursFrom', 'hoursTo', 'startingPoint'] as const;
+  const present = fields.filter((field) => record[field] !== undefined);
+
+  if (present.length === 0) {
+    return null;
+  }
+
+  const problem = (field: string, detail: string) =>
+    new PlanDraftRequestError({
+      status: 400,
+      type: 'invalid-trip-context',
+      code: 'INVALID_TRIP_CONTEXT',
+      title: 'Bad Request',
+      detail,
+      extensions: { field },
+    });
+
+  if (present.length !== fields.length) {
+    throw problem(
+      present[0]!,
+      `tripDate, hoursFrom, hoursTo and startingPoint must be given together (missing: ${fields
+        .filter((field) => record[field] === undefined)
+        .join(', ')}).`,
+    );
+  }
+
+  const { tripDate, hoursFrom, hoursTo } = record;
+  const startingPoint = record.startingPoint;
+
+  if (
+    typeof tripDate !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(tripDate) ||
+    new Date(`${tripDate}T00:00:00Z`).toISOString().slice(0, 10) !== tripDate
+  ) {
+    throw problem('tripDate', 'tripDate must be a real calendar date.');
+  }
+
+  if (!isClockTime(hoursFrom) || !isClockTime(hoursTo)) {
+    throw problem('hoursFrom', 'hoursFrom and hoursTo must be HH:MM.');
+  }
+
+  if (
+    typeof startingPoint !== 'string' ||
+    startingPoint.trim() === '' ||
+    startingPoint.length > MAX_STARTING_POINT_LENGTH
+  ) {
+    throw problem(
+      'startingPoint',
+      `startingPoint must be a place id of 1 to ${MAX_STARTING_POINT_LENGTH} characters.`,
+    );
+  }
+
+  const trip: PlanTripContext = {
+    date: tripDate,
+    hoursFrom,
+    hoursTo,
+    startingPoint: startingPoint.trim(),
+  };
+
+  const window = requestWindowProblem({
+    hoursFrom: trip.hoursFrom,
+    hoursTo: trip.hoursTo,
+    startingPoint: trip.startingPoint,
+  });
+
+  if (window !== null) {
+    throw problem('hoursFrom', window);
+  }
+
+  return trip;
 }
 
 export function parseUpdatePlanBody(body: unknown): UpdatePlanInput {

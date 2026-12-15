@@ -11,6 +11,17 @@ import { InMemoryInviteStore } from '../../src/groups/in-memory-invite.store.js'
 import { INVITE_STORE } from '../../src/groups/invite.store.js';
 import { TestClock } from './test-clock.js';
 import { configureApp } from '../../src/configure-app.js';
+import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
+import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
+import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
+import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
+import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
+import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
+import {
+  PLAN_REPOSITORY,
+  PLAN_REVISION_REPOSITORY,
+  PUBLICATION_REPOSITORY,
+} from '../../src/plans/repositories/repository.tokens.js';
 
 const JWT_ENV_NAMES = [
   'JWT_PUBLIC_KEY',
@@ -53,11 +64,14 @@ export async function createAuthTestApp(
   delete process.env.JWT_ACCESS_TTL_SECONDS;
 
   // The HTTP tests need no database: users and groups live in memory. The
-  // PostgreSQL repositories have their own integration tests.
+  // PostgreSQL repositories have their own integration tests. Plans are
+  // in-memory here for the same reason: this harness boots the real modules
+  // without a DATABASE_URL.
   const groupStore = new InMemoryGroupStore();
   const inviteStore = new InMemoryInviteStore();
   groupStore.invites = inviteStore;
   const clock = new TestClock();
+  const store = new InMemoryStore();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
@@ -68,7 +82,19 @@ export async function createAuthTestApp(
     .overrideProvider(INVITE_STORE)
     .useValue(inviteStore)
     .overrideProvider(CLOCK)
-    .useValue(clock);
+    .useValue(clock)
+    // In-memory plan persistence for this harness only. Production composes
+    // the PostgreSQL repositories in `PlansModule`.
+    .overrideProvider(InMemoryStore)
+    .useValue(store)
+    .overrideProvider(PLAN_REPOSITORY)
+    .useValue(new InMemoryPlanRepository(store))
+    .overrideProvider(PLAN_REVISION_REPOSITORY)
+    .useValue(new InMemoryPlanRevisionRepository(store))
+    .overrideProvider(PUBLICATION_REPOSITORY)
+    .useValue(new InMemoryPublicationRepository(store))
+    .overrideProvider(PRICED_ITEM_PROVIDER)
+    .useValue(new InMemoryPricedItemProvider(store));
 
   for (const override of options.overrides ?? []) {
     moduleFixture.overrideProvider(override.token).useValue(override.value);

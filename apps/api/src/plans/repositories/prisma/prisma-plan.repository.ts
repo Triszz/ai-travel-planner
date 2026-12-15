@@ -1,0 +1,182 @@
+import type { Plan, PlanStatus, PlanTripContext } from '../../domain/plan.js';
+import type { PlanRevision } from '../../domain/plan-revision.js';
+import type { PrismaClientSource } from '../../../places/repositories/prisma-client.js';
+import type { PlanRepository } from '../plan.repository.js';
+
+const PLAN_STATUSES: readonly PlanStatus[] = [
+  'draft',
+  'published',
+  'archived',
+  'deleted',
+];
+
+/**
+ * Narrows the stored status string to the domain's own vocabulary.
+ *
+ * `status` is a plain string column, so an unknown value is an error here
+ * rather than a silently accepted default.
+ */
+function toStatus(value: string): PlanStatus {
+  const status = PLAN_STATUSES.find((candidate) => candidate === value);
+
+  if (status === undefined) {
+    throw new Error(`Unexpected plan status in the database: ${value}`);
+  }
+
+  return status;
+}
+
+interface PlanRow {
+  id: string;
+  ownerId: string;
+  groupId: string | null;
+  currentRevisionId: string | null;
+  currentRevisionNumber: number;
+  status: string;
+  tripDate: string | null;
+  hoursFrom: string | null;
+  hoursTo: string | null;
+  startingPoint: string | null;
+}
+
+/**
+ * The stored trip context, or null when the plan has none.
+ *
+ * All four columns are written together or not at all, so a half-filled row is
+ * an error, not a plan with a partial window: a starting point without its
+ * hours would silently drop the first travel leg.
+ */
+function toTrip(row: PlanRow): PlanTripContext | null {
+  const { tripDate, hoursFrom, hoursTo, startingPoint } = row;
+  const filled = [tripDate, hoursFrom, hoursTo, startingPoint].filter(
+    (value) => value !== null,
+  ).length;
+
+  if (filled === 0) {
+    return null;
+  }
+
+  if (filled !== 4) {
+    throw new Error(
+      `Plan ${row.id} has an incomplete trip context in the database.`,
+    );
+  }
+
+  return {
+    date: tripDate!,
+    hoursFrom: hoursFrom!,
+    hoursTo: hoursTo!,
+    startingPoint: startingPoint!,
+  };
+}
+
+/**
+ * Maps a row to the domain plan.
+ *
+ * A plan without a current revision is an unfinished draft write, not a
+ * readable plan: it is reported as absent, so no caller can act on it.
+ */
+function toPlan(row: PlanRow): Plan | null {
+  if (row.currentRevisionId === null) {
+    return null;
+  }
+
+  const trip = toTrip(row);
+
+  return {
+    id: row.id,
+    ownerId: row.ownerId,
+    groupId: row.groupId,
+    currentRevisionId: row.currentRevisionId,
+    currentRevisionNumber: row.currentRevisionNumber,
+    status: toStatus(row.status),
+    // Omitted when the plan has no trip context, so a plan round-trips to the
+    // same value it was written as (the field is optional, absent means none).
+    ...(trip === null ? {} : { trip }),
+  };
+}
+
+export class PrismaPlanRepository implements PlanRepository {
+  constructor(private readonly clientSource: PrismaClientSource) {}
+
+  async findById(planId: string): Promise<Plan | null> {
+    const row = await this.clientSource().plan.findUnique({
+      where: { id: planId },
+    });
+
+    return row ? toPlan(row) : null;
+  }
+
+  /**
+   * Writes the plan and its first revision in one transaction.
+   *
+   * The revision needs the plan row (foreign key) and the plan points back at
+   * the revision, so the plan is inserted without a current revision, the
+   * revision is inserted, and the pointer is set inside the same transaction.
+   * A failure at any step rolls the whole draft back.
+   */
+  async createWithFirstRevision(
+    plan: Plan,
+    revision: PlanRevision,
+  ): Promise<void> {
+    await this.clientSource().$transaction(async (tx) => {
+      await tx.plan.create({
+        data: {
+          id: plan.id,
+          ownerId: plan.ownerId,
+          groupId: plan.groupId,
+          currentRevisionId: undefined,
+          currentRevisionNumber: plan.currentRevisionNumber,
+          status: plan.status,
+          tripDate: plan.trip?.date ?? null,
+          hoursFrom: plan.trip?.hoursFrom ?? null,
+          hoursTo: plan.trip?.hoursTo ?? null,
+          startingPoint: plan.trip?.startingPoint ?? null,
+        },
+      });
+
+      await tx.planRevision.create({
+        data: {
+          id: revision.id,
+          planId: plan.id,
+          revisionNumber: revision.revisionNumber,
+          content: revision.content as never,
+          etag: revision.etag,
+          createdAt: revision.createdAt,
+        },
+      });
+
+      await tx.plan.update({
+        where: { id: plan.id },
+        data: { currentRevisionId: revision.id },
+      });
+    });
+  }
+
+  async update(plan: Plan): Promise<Plan> {
+    // `update` throws P2025 when the row is gone: the same "must exist"
+    // contract as the in-memory repository.
+    const row = await this.clientSource().plan.update({
+      where: { id: plan.id },
+      data: {
+        ownerId: plan.ownerId,
+        groupId: plan.groupId,
+        currentRevisionId: plan.currentRevisionId,
+        currentRevisionNumber: plan.currentRevisionNumber,
+        status: plan.status,
+        tripDate: plan.trip?.date ?? null,
+        hoursFrom: plan.trip?.hoursFrom ?? null,
+        hoursTo: plan.trip?.hoursTo ?? null,
+        startingPoint: plan.trip?.startingPoint ?? null,
+      },
+    });
+
+    const updated = toPlan(row);
+
+    if (updated === null) {
+      throw new Error(`Plan does not exist: ${plan.id}`);
+    }
+
+    return updated;
+  }
+}

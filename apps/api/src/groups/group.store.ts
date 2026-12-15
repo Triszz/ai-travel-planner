@@ -19,6 +19,13 @@ export interface GroupStore {
 
   findById(groupId: string): Promise<StoredGroup | null>;
 
+  /**
+   * Every group the user is an ACTIVE member of, oldest membership first,
+   * then by group id. The group is returned whole, member rows included, so
+   * the caller can read its own role and cap from it.
+   */
+  findActiveByMember(userId: string): Promise<StoredGroup[]>;
+
   /** The group must exist. */
   updateTotal(groupId: string, totalBudgetVnd: number): Promise<StoredGroup>;
 

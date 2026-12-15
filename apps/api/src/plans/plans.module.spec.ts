@@ -4,21 +4,23 @@ import { describe, expect, it } from 'vitest';
 import { ACCESS_TOKEN_VERIFIER } from '../auth/access-token-verifier.js';
 import { GROUP_STORE } from '../groups/group.store.js';
 import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
-
-import type { Plan } from './domain/plan.js';
-import type { PlanRevision } from './domain/plan-revision.js';
-import type { Publication } from './domain/publication.js';
+import { MENU_ITEM_REPOSITORY } from '../places/repositories/repository.tokens.js';
+import type { MenuItemRepository } from '../places/repositories/place.repository.js';
 
 import { PlansModule } from './plans.module.js';
 
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
-import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
 import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
 import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
+import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
+import { PrismaPlanRevisionRepository } from './repositories/prisma/prisma-plan-revision.repository.js';
+import { PrismaPublicationRepository } from './repositories/prisma/prisma-publication.repository.js';
+import { MenuItemPricedItemProvider } from './repositories/prisma/menu-item-priced-item.provider.js';
 import { InMemoryPlanRepository } from './repositories/in-memory/in-memory-plan.repository.js';
 import { InMemoryPlanRevisionRepository } from './repositories/in-memory/in-memory-plan-revision.repository.js';
 import { InMemoryPublicationRepository } from './repositories/in-memory/in-memory-publication.repository.js';
+import { PRICED_ITEM_PROVIDER } from './domain/priced-item-provider.js';
 
 import {
   GROUP_MEMBER_REPOSITORY,
@@ -29,7 +31,7 @@ import {
 } from './repositories/repository.tokens.js';
 
 describe('PlansModule dependency injection', () => {
-  it('should inject all repositories with the same InMemoryStore instance', async () => {
+  it('should inject the PostgreSQL-backed plan, revision, publication and price providers', async () => {
     // The group store is the application's single group storage; here it is
     // the in-memory one so the module can be compiled without a database.
     const groupStore = new InMemoryGroupStore();
@@ -46,23 +48,16 @@ describe('PlansModule dependency injection', () => {
       .compile();
 
     try {
-      const store = moduleRef.get(InMemoryStore);
-
       const groupRepository = moduleRef.get<GroupRepository>(GROUP_REPOSITORY);
 
       const groupMemberRepository = moduleRef.get<GroupMemberRepository>(
         GROUP_MEMBER_REPOSITORY,
       );
 
-      const planRepository =
-        moduleRef.get<InMemoryPlanRepository>(PLAN_REPOSITORY);
-
-      const revisionRepository = moduleRef.get<InMemoryPlanRevisionRepository>(
-        PLAN_REVISION_REPOSITORY,
-      );
-
-      const publicationRepository =
-        moduleRef.get<InMemoryPublicationRepository>(PUBLICATION_REPOSITORY);
+      const planRepository = moduleRef.get(PLAN_REPOSITORY);
+      const revisionRepository = moduleRef.get(PLAN_REVISION_REPOSITORY);
+      const publicationRepository = moduleRef.get(PUBLICATION_REPOSITORY);
+      const pricedItemProvider = moduleRef.get(PRICED_ITEM_PROVIDER);
 
       // Groups are read through the shared group store, not a private copy.
       expect(groupRepository).toBeInstanceOf(GroupStoreGroupRepository);
@@ -70,96 +65,57 @@ describe('PlansModule dependency injection', () => {
         GroupStoreGroupMemberRepository,
       );
 
-      expect(planRepository).toBeInstanceOf(InMemoryPlanRepository);
-      expect(revisionRepository).toBeInstanceOf(InMemoryPlanRevisionRepository);
-      expect(publicationRepository).toBeInstanceOf(
+      // B-03: production persistence is PostgreSQL, never the in-memory maps.
+      expect(planRepository).toBeInstanceOf(PrismaPlanRepository);
+      expect(revisionRepository).toBeInstanceOf(PrismaPlanRevisionRepository);
+      expect(publicationRepository).toBeInstanceOf(PrismaPublicationRepository);
+
+      expect(planRepository).not.toBeInstanceOf(InMemoryPlanRepository);
+      expect(revisionRepository).not.toBeInstanceOf(
+        InMemoryPlanRevisionRepository,
+      );
+      expect(publicationRepository).not.toBeInstanceOf(
         InMemoryPublicationRepository,
       );
 
-      const plan: Plan = {
-        id: 'plan-di-test',
-        ownerId: 'user-1',
-        groupId: 'group-1',
-        currentRevisionId: 'revision-di-test',
-        currentRevisionNumber: 1,
-        status: 'draft',
-      };
+      // B-04: prices come from the persisted menu items, not an empty map.
+      expect(pricedItemProvider).toBeInstanceOf(MenuItemPricedItemProvider);
+    } finally {
+      await moduleRef.close();
+    }
+  });
 
-      const revision: PlanRevision = {
-        id: 'revision-di-test',
-        planId: plan.id,
-        revisionNumber: 1,
-        content: {},
-        etag: '"revision-di-test"',
-        createdAt: new Date('2026-11-22T10:00:00.000Z'),
-      };
-
-      const publication: Publication = {
-        id: 'publication-di-test',
-        planId: plan.id,
-        revisionId: revision.id,
-        publishedBy: 'user-1',
-        snapshot: {},
-        publishedAt: new Date('2026-11-22T10:00:00.000Z'),
-        groupId: 'group-di-test',
-        responseBody: {},
-      };
-
-      store.plans.set(plan.id, plan);
-      store.revisions.set(revision.id, revision);
-      store.publications.set(publication.id, publication);
-
-      groupStore.seedGroup('group-di-test', {
-        totalBudgetVnd: 5_000_000,
-        ownerId: 'user-1',
-      });
-
-      groupStore.seedMember('group-di-test', {
-        userId: 'user-1',
-        role: 'owner',
-        spendingCapVnd: 2_000_000,
-      });
-
-      await expect(planRepository.findById(plan.id)).resolves.toEqual(plan);
-
-      await expect(revisionRepository.findById(revision.id)).resolves.toEqual(
-        revision,
-      );
-
-      await expect(
-        revisionRepository.findByEtag(plan.id, revision.etag),
-      ).resolves.toEqual(revision);
-
-      await expect(
-        publicationRepository.findByPlanAndRevision(
-          publication.planId,
-          publication.revisionId,
-        ),
-      ).resolves.toEqual(publication);
-
-      await expect(groupRepository.findById('group-di-test')).resolves.toEqual({
-        id: 'group-di-test',
-        budgetVnd: 5_000_000,
-      });
-
-      await expect(
-        groupMemberRepository.findByGroupAndUser('group-di-test', 'user-1'),
-      ).resolves.toEqual({
-        groupId: 'group-di-test',
-        userId: 'user-1',
-        status: 'active',
-        spendingCapVnd: 2_000_000,
-      });
-
-      await expect(
-        groupMemberRepository.findByGroupId('group-di-test'),
-      ).resolves.toEqual([
+  it('should price an item from the menu item repository it is given', async () => {
+    const menuItems: MenuItemRepository = {
+      findByPlaceId: async (placeId: string) => [
         {
-          groupId: 'group-di-test',
-          userId: 'user-1',
-          status: 'active',
-          spendingCapVnd: 2_000_000,
+          itemId: `${placeId}-m1`,
+          placeId,
+          name: 'Ticket',
+          kind: 'ticket',
+          priceVnd: 60_000,
         },
+      ],
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [PlansModule],
+    })
+      .overrideProvider(ACCESS_TOKEN_VERIFIER)
+      .useValue({ verify: async () => ({ userId: 'test-user' }) })
+      .overrideProvider(GROUP_STORE)
+      .useValue(new InMemoryGroupStore())
+      .overrideProvider(MENU_ITEM_REPOSITORY)
+      .useValue(menuItems)
+      .compile();
+
+    try {
+      const provider = moduleRef.get(PRICED_ITEM_PROVIDER);
+
+      await expect(
+        provider.findPrices([{ placeId: 'p001', itemId: 'p001-m1' }]),
+      ).resolves.toEqual([
+        { placeId: 'p001', itemId: 'p001-m1', unitPriceVnd: 60_000 },
       ]);
     } finally {
       await moduleRef.close();

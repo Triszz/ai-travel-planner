@@ -26,6 +26,32 @@ export interface GroupView {
 
 export type MemberView = GroupView['members'][number];
 
+/**
+ * One group in the caller's own list.
+ *
+ * It is the group view plus what only the caller can see about themself in it:
+ * their role and their own cap. The other members are not repeated here; the
+ * group detail is the one place that shows them.
+ */
+export interface GroupListItemView {
+  id: string;
+  name: string;
+  totalBudgetVnd: number;
+  ownerId: string;
+  /**
+   * The caller's own user id, from their own member row. It is the only id the
+   * page can address the caller's cap with, since the token is http-only and
+   * never decoded in the browser.
+   */
+  userId: string;
+  /** The caller's role in this group, read from their own member row. */
+  memberRole: string;
+  /** The caller's own cap, `null` when they have not set one. */
+  spendingCapVnd: number | null;
+  /** How many ACTIVE members the group has. */
+  activeMemberCount: number;
+}
+
 export interface GroupsServiceDependencies {
   groups: GroupStore;
   users: UserDirectory;
@@ -85,6 +111,46 @@ export class GroupsService {
     );
 
     return this.toView(group);
+  }
+
+  /**
+   * The caller's own groups.
+   *
+   * The identity comes from the session, never from a query parameter, and the
+   * store filters on an ACTIVE membership row: a group the caller left, or was
+   * removed from, is simply not in the answer. Nothing about another user is
+   * returned here beyond the owner id the group detail already shows.
+   */
+  async list(userId: string): Promise<GroupListItemView[]> {
+    const groups = await this.dependencies.groups.findActiveByMember(userId);
+
+    return groups.flatMap((group) => {
+      const member = group.members.find(
+        (candidate) =>
+          candidate.userId === userId && candidate.status === 'active',
+      );
+
+      // The store already filtered on it; skipping instead of asserting keeps
+      // a member that vanished between the two steps out of the answer.
+      if (!member) {
+        return [];
+      }
+
+      return [
+        {
+          id: group.id,
+          name: group.name,
+          totalBudgetVnd: group.totalBudgetVnd,
+          ownerId: group.ownerId,
+          userId: member.userId,
+          memberRole: member.role,
+          spendingCapVnd: member.spendingCapVnd,
+          activeMemberCount: group.members.filter(
+            (candidate) => candidate.status === 'active',
+          ).length,
+        },
+      ];
+    });
   }
 
   /** Order of checks: member (404), owner (403), then the body (400). */

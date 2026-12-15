@@ -73,7 +73,7 @@ export class DefaultPlanValidator implements PlanValidator {
       ...(await checkScheduleRules(
         schedule,
         this.ruleSources,
-        earliestDate(schedule),
+        context.asOf ?? earliestDate(schedule),
         tripContextOf(context),
       )),
     );
@@ -149,6 +149,8 @@ export class DefaultPlanValidator implements PlanValidator {
  * stop inside the forecast window. Anchoring on the plan's own first day
  * means the rule judges the trip against the forecast that covers it, and a
  * stop outside the window is simply not a rain risk the data can speak about.
+ * A plan created from a planning run persists the requested trip date, and
+ * then `ValidationContext.asOf` is used instead (see `validate`).
  */
 function earliestDate(schedule: Schedule): string {
   return schedule.days

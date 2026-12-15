@@ -51,6 +51,18 @@ export class InMemoryGroupStore implements GroupStore {
     return group ? structuredClone(group) : null;
   }
 
+  /** Every group the user is an active member of, by group id (same order as Prisma). */
+  async findActiveByMember(userId: string): Promise<StoredGroup[]> {
+    return [...this.groups.values()]
+      .filter((group) =>
+        group.members.some(
+          (member) => member.userId === userId && member.status === 'active',
+        ),
+      )
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((group) => structuredClone(group));
+  }
+
   async updateTotal(
     groupId: string,
     totalBudgetVnd: number,

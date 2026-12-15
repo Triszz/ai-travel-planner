@@ -1,4 +1,5 @@
 import type { Plan } from '../../domain/plan.js';
+import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { PlanRepository } from '../plan.repository.js';
 import { InMemoryStore } from './in-memory.store.js';
 
@@ -11,14 +12,21 @@ export class InMemoryPlanRepository implements PlanRepository {
     return plan ? structuredClone(plan) : null;
   }
 
-  async create(plan: Plan): Promise<Plan> {
+  async createWithFirstRevision(
+    plan: Plan,
+    revision: PlanRevision,
+  ): Promise<void> {
     if (this.store.plans.has(plan.id)) {
       throw new Error(`Plan ID already exists: ${plan.id}`);
     }
 
-    this.store.plans.set(plan.id, structuredClone(plan));
+    if (this.store.revisions.has(revision.id)) {
+      throw new Error(`Revision ID already exists: ${revision.id}`);
+    }
 
-    return structuredClone(plan);
+    // Both rows or neither, matching the PostgreSQL transaction.
+    this.store.plans.set(plan.id, structuredClone(plan));
+    this.store.revisions.set(revision.id, structuredClone(revision));
   }
 
   async update(plan: Plan): Promise<Plan> {

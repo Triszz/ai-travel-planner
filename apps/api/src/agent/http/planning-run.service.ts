@@ -5,17 +5,24 @@ import type { GroupStore } from '../../groups/group.store.js';
 import type { AgentLoop } from '../loop/agent-loop.js';
 import type { ToolContext } from '../tools/tool.js';
 import type { PlanningRunInput } from './planning-run.request.js';
+import {
+  TrustedRequestContextBuilder,
+  type TrustedPlanningContext,
+} from './trusted-request-context.js';
 
 /**
  * One private planning run.
  *
  * The run is **synchronous and stateless**: the draft is returned to the caller
  * and stored nowhere, so it is visible only to the requesting user. There is no
- * run id to retrieve later, because no run is persisted (that is the Save phase).
+ * run id to retrieve later; the private plan is created when the user accepts
+ * the draft, and published only at Save.
  *
  * The group is decided here from the session and the store, never from the
  * request body: a body `groupId` must match a group the caller is an active
- * member of, or the run is refused.
+ * member of, or the run is refused. The same verified context (identity,
+ * group budget, member caps) then reaches the agent loop, every tool, and the
+ * draft validator.
  */
 
 export interface PlanningRunView {
@@ -42,60 +49,60 @@ export interface PlanningRunDependencies {
   ) => AgentLoop;
 }
 
+/**
+ * The tool context of a run: only what the verified context can prove.
+ *
+ * `amountVnd` is set for an individual request with its own amount, and absent
+ * otherwise. A group request carries no amount at all, so the group's persisted
+ * total is the only budget the rules can see.
+ */
+export function toolContextOf(
+  context: TrustedPlanningContext,
+  requestId: string,
+): ToolContext {
+  return {
+    userId: context.userId,
+    groupId: context.groupId,
+    requestId,
+    dates: [...context.dates],
+    hours: { from: context.hoursFrom, to: context.hoursTo },
+    startingPoint: context.startingPoint,
+    asOf: context.date,
+    ...(context.amountVnd === null ? {} : { amountVnd: context.amountVnd }),
+  };
+}
+
 export class PlanningRunService {
-  constructor(private readonly deps: PlanningRunDependencies) {}
+  private readonly contextBuilder: TrustedRequestContextBuilder;
+
+  constructor(private readonly deps: PlanningRunDependencies) {
+    this.contextBuilder = new TrustedRequestContextBuilder(deps.groups);
+  }
 
   async run(userId: string, input: PlanningRunInput): Promise<PlanningRunView> {
-    // A requested group must exist and the caller must be an active member.
-    // Otherwise another user's group data could leak through the tools.
-    if (input.groupId !== null) {
-      const group = await this.deps.groups.findById(input.groupId);
+    // The one place that decides the run's group: membership is read from the
+    // store, and the caller's identity from the session, never from the body.
+    const trusted = await this.contextBuilder.build(userId, input);
 
-      const member = group?.members.find(
-        (entry) => entry.userId === userId && entry.status === 'active',
-      );
-
-      if (!group || !member) {
-        throw new ProblemDetailsException({
-          status: 404,
-          type: 'group-not-found',
-          code: 'GROUP_NOT_FOUND',
-          title: 'Not Found',
-          detail: 'The requested group was not found.',
-        });
-      }
-    }
-
-    // D-5 (M3-R4 audit): the whole available request context is passed.
-    //
-    // `amountVnd`, `hours` and `startingPoint` are deliberately **absent**:
-    // this phase's request model persists none of them (the `POST
-    // /api/v1/planning-runs` body is `prompt`, `date`, `groupId`, and there is
-    // no `PlanningRequest` table yet — open decision U1). Omitting them makes
-    // the rules report `NO_DATA`, so the run is `incomplete`; the alternative,
-    // which the audit found, was to invent a `Number.MAX_SAFE_INTEGER` budget
-    // and a `00:00-26:00` window, under which an unlimited plan validated.
-    //
-    // When U1 lands, the loader fills these three fields from the stored
-    // request; nothing else in the chain has to change.
     const runId = randomUUID();
     const requestId = runId;
-    const context: ToolContext = {
-      userId,
-      groupId: input.groupId,
-      requestId,
-      dates: [input.date],
-      asOf: input.date,
-    };
+    const context = toolContextOf(trusted, requestId);
 
     const result = await this.deps
-      .loopFor(input.groupId, {
+      .loopFor(trusted.groupId, {
         runId,
         requestId,
-        userId,
-        groupId: input.groupId,
+        userId: trusted.userId,
+        groupId: trusted.groupId,
       })
-      .run(`Plan ${input.date}: ${input.prompt}`, context);
+      .run(
+        [
+          `Plan ${trusted.date}: ${input.prompt}`,
+          `Each day is available from ${trusted.hoursFrom} to ${trusted.hoursTo} (Vietnam time).`,
+          `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
+        ].join('\n'),
+        context,
+      );
 
     // A run that produced nothing usable is a failure, not an empty success.
     if (result.status === 'failed' && result.draft === null) {
