@@ -88,14 +88,22 @@ export function calculateBudget(input: BudgetInput): BudgetResult {
     memberIds.add(member.memberId);
   }
 
+  // Price registration only: one price per `(placeId, itemId)`.
+  //
+  // The same item may legitimately be registered more than once, because the
+  // schedule can name it in several entries (twice in a stop, or in two
+  // stops). `eval.mjs:490-497` charges every entry, so the registration is
+  // deduplicated while the charging below is not. Two entries that disagree
+  // about the price are a data problem, never a reason to pick one silently.
   const prices = new Map<string, number>();
 
   for (const item of input.pricedItems) {
     assertNonNegativeSafeInteger(item.unitPriceVnd, 'item-price');
 
     const key = getItemKey(item.placeId, item.itemId);
+    const registered = prices.get(key);
 
-    if (prices.has(key)) {
+    if (registered !== undefined && registered !== item.unitPriceVnd) {
       throw new BudgetCalculationError('duplicate-item-price');
     }
 
