@@ -743,3 +743,53 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** unit (1060) and e2e (459) suites pass on the submitted tree. Import result in the deployed database: 150 places, 602 menu items, 1128 opening periods.
 
 **Remaining limitations:** the live-deployment checks for criteria 1, 3 and 4, the recording and the `<FILL>` marks are still to be completed by the team.
+
+## 2026-12-16 - PA#4: diagnosing and fixing the PR#44 evaluation failures
+
+**Tool:** Cursor (Grok), as an AI coding assistant in this repository.
+
+**Asked for:** diagnose PR#44's failed eval run (workflow log `logs_134163060272`, artifacts `eval-pull_request-b06c8ee...`) and implement safe fixes, without touching the evaluator, the datasets or the private requests.
+
+**Kept:** `travel-eval/eval.mjs` and the dev set (hashes still CE6C207A...BFF559 and 893A0B69...D9A1EA), `travel-eval/private-requests.jsonl`, every evaluator threshold, the 2 repair rounds, 12 tool calls and 90 s limits, and the real-model CI workflow.
+
+**Changed:**
+- `agent-run.cli.ts`: a run whose status is not `completed` is now recorded in `failed[]` with its status and the loop's warnings, and its draft is no longer written to `plans.jsonl`.
+- `search-places.tool.ts`: the model-facing description now states that `time` is 24-hour `HH:MM` with no seconds.
+- `stops-arguments.ts` (`STOPS_SHAPE_HINT`): now states that `start`/`end` are 24-hour `HH:MM` and that `end` must be after `start`.
+- `agent-run.cli.spec.ts`, `agent.composition.validate-plan.spec.ts`, `search-places.tool.spec.ts`: regression tests (RN-19..21, BD-01..05, SP-13/14).
+
+**What the evidence showed:**
+- The three missing plans are three different outcomes, not one: `pr-02` was the model inventing item `p037-t1` (correctly rejected); `pr-03`/`pr-04` ended with no usable draft. Their underlying cause is not established by the log, so it stays unresolved.
+- `pr-07`, `pr-08` and `pr-11` were logged `(incomplete)` and still scored. That is the persistence defect: the CLI printed the status but never checked it.
+- The cap rule was already enforced in the draft validator (`plan-rules.ts` compares every member to the lowest cap, and 0 VND is a real cap). The earlier audit claim that it was missing was corrected here by testing the real path (BD-01..05). So the OVER_CAP violations were a consequence of saving incomplete plans, not a second budget bug.
+- `search_places.time` and `compute_cost.stops`: the tools rejected the arguments correctly; the problem was that the format was undocumented, so the model had no way to know it.
+- p90 65.093 s is `pr-11`, which is also the slowest plan, so p90 equals the max. The log shows rate limits with 5/10/20 s backoff inside that request's window, so the latency is partly provider throttling, not only tool round-trips.
+
+**By hand:** `npm test` 1534 tests in 95 files pass; `npm run format:check`, `npm run typecheck`, `npm run build --workspace=api` and `npm run lint --workspace=web` pass.
+
+**Rejected:**
+- Retuning the evaluator, the thresholds or the private requests: the failing inputs stay as they are.
+- Retrying more aggressively: backoff already sits inside the 90 s limit, and the failure is latency, not lost requests.
+- Adding parallelism to shorten the wall clock: it risks rate limits and cross-request interference for no proven gain.
+- Claiming a p90 improvement: it can only be shown by a real CI run.
+
+**Remaining limitations:** the API lint cannot run on this machine (Application Control blocks `tsgolint.exe`); it must be confirmed in CI. `pr-03`/`pr-04` and the latency target still need a real evaluation run to confirm.
+
+## 2026-12-16 - PA#4: review follow-up on the PR#44 eval fixes (M-1, M-2)
+
+**Tool:** Cursor (Grok), as an AI coding assistant in this repository.
+
+**Asked for:** address only the two test-quality findings M-1 and M-2 from the independent review of the uncommitted PR#44 fixes.
+
+**Changed:** `apps/api/src/cli/agent-run.cli.spec.ts` only.
+
+- **M-1 (decision: remove, not rename).** `RN-21` claimed "a completed run whose draft cannot be parsed". That state is unreachable: `agent-loop.ts` returns `finish(null)` (status `completed`) only when the draft is schema-valid and the validator reported no violation. Its input and its single assertion were also a strict subset of `RN-09`, which additionally checks the failed entry and the exit code. It was removed, and the reason is recorded in a comment at its former place.
+- **M-2.** Added `RN-22`: three schema-valid but CLOSED drafts. `AGENT_LIMITS.repairRounds` is 2 and the counter starts at 0, so the third invalid answer ends the run with `REPAIR_ROUNDS`, status `incomplete`, the last draft still in the result. The test asserts 3 model calls, an empty `plans.jsonl`, and a `failed[]` entry whose reason contains `incomplete`, `REPAIR_ROUNDS` and `CLOSED`.
+
+**Checked by running, not by reading:** with the persistence guard temporarily disabled, both `RN-19` and `RN-22` fail (`expected [ { requestId: 'r01' } ] to deeply equal []`); the guard was then restored and its hash checked against the original. `RN-22` passing with the guard also confirms the run really reached `REPAIR_ROUNDS`.
+
+**By hand:** `npm test` 1534 tests pass (exit 0); `npm run format:check`, `npm run typecheck`, `npm run build --workspace=api` and `npm run lint --workspace=web` pass. The API lint is still blocked on this machine by Application Control on `tsgolint.exe`, so it is unverified locally.
+
+**Rejected:** renaming `RN-21` into an "unparsable draft" test, because no reachable path exists for it, and keeping it as a duplicate of `RN-09` under a new name.
+
+**Remaining limitations:** no CI or held-out result was produced. The eval still has to be rerun to show whether the guard changes the outcome.

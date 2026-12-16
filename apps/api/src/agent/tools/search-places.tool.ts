@@ -103,7 +103,7 @@ export function searchPlacesTool(repository: PlaceRepository) {
   return defineTool({
     name: 'search_places',
     description:
-      'Searches places that are open and bookable. Filters compose: type, district, setting, and an opening date and time. Only places with valid hours, a ticket price and a menu are returned.',
+      'Searches places that are open and bookable. Filters compose: type, district, setting, and an opening date and time. The optional "time" is a 24-hour clock time as HH:MM (for example 14:30), with no seconds and no other format: it is only meaningful together with "date". Only places with valid hours, a ticket price and a menu are returned.',
     arguments: ARGUMENTS,
     parse(raw: unknown) {
       const parsed = parseToolArguments(raw, ARGUMENTS);

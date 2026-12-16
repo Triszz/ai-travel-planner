@@ -310,6 +310,21 @@ export async function runCli(options: RunOptions): Promise<number> {
     toolLines.push(...requestToolLines);
     toolCallCount += requestToolLines.length;
 
+    // Only a completed run is a plan. The loop reports `incomplete` when it
+    // ends without a validated plan (repairs exhausted, a provider error, a
+    // limit) while still carrying the last draft; writing that draft would
+    // claim a success the loop never reached (PR#44: pr-07, pr-08, pr-11).
+    // The status and the loop's warnings are kept: they are the diagnostic.
+    if (result.status !== 'completed') {
+      const reason = `${result.status} run: ${
+        result.warnings.join('; ') || 'no plan was validated'
+      }`;
+
+      failed.push({ requestId: request.id, reason });
+      log(`${request.id}: failed (${reason})`);
+      continue;
+    }
+
     const read = readSchedule(result.draft);
 
     if (!read.ok) {

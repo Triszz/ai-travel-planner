@@ -29,7 +29,7 @@ export type ParsedStopsArguments =
  * includes this sentence in its description.
  */
 export const STOPS_SHAPE_HINT =
-  'stops is a JSON string of an array of {"date":"YYYY-MM-DD","place":"place id","start":"HH:MM","end":"HH:MM","items":[{"item":"menu item id","qty":1,"for":["me"]}]}. This is NOT the plan JSON shape: use date/place/start/end/items, never placeId/startAt/endAt/selectedItems, and `for` takes participant aliases (me, m1, ...) never user ids.';
+  'stops is a JSON string of an array of {"date":"YYYY-MM-DD","place":"place id","start":"HH:MM","end":"HH:MM","items":[{"item":"menu item id","qty":1,"for":["me"]}]}. "start" and "end" are 24-hour HH:MM (no seconds) and "end" must be after "start". This is NOT the plan JSON shape: use date/place/start/end/items, never placeId/startAt/endAt/selectedItems, and `for` takes participant aliases (me, m1, ...) never user ids.';
 
 export function parseStopsArguments(raw: unknown): ParsedStopsArguments {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {

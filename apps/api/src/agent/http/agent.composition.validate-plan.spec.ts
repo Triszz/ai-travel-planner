@@ -51,16 +51,22 @@ const context = {
   startingPoint: 'p001',
   asOf: VALID_DATE,
 };
-function buildHarness(options: { closedMondays?: boolean } = {}) {
+function buildHarness(
+  options: {
+    closedMondays?: boolean;
+    caps?: readonly (readonly [string, number | null])[];
+  } = {},
+) {
   const store = new InMemoryStore();
 
   // The plans-module view of the group: Save and the validator read this.
   store.groups.set(groupId, { id: groupId, budgetVnd: 5_000_000 });
 
-  for (const [userId, spendingCapVnd] of [
-    ['u1', 500_000],
-    ['u2', 200_000],
-  ] as const) {
+  for (const [userId, spendingCapVnd] of options.caps ??
+    ([
+      ['u1', 500_000],
+      ['u2', 200_000],
+    ] as const)) {
     store.groupMembers.set(JSON.stringify([groupId, userId]), {
       groupId,
       userId,
@@ -144,6 +150,14 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
           kind: 'ticket',
           priceVnd: 60_000,
         },
+        // A free item, so every participant can choose something (NO_ITEM).
+        {
+          itemId: 'p001-m2',
+          placeId: 'p001',
+          name: 'Map',
+          kind: 'service',
+          priceVnd: 0,
+        },
       ],
     },
   ]);
@@ -153,10 +167,14 @@ function buildHarness(options: { closedMondays?: boolean } = {}) {
 
   // The request's participants must be real members of this group, or `for`
   // naming them is a SCHEMA violation (eval.mjs:425) rather than a cost.
-  seedMembers(groups, groupId, [
-    ['u1', 500_000],
-    ['u2', 200_000],
-  ]);
+  seedMembers(
+    groups,
+    groupId,
+    options.caps ?? [
+      ['u1', 500_000],
+      ['u2', 200_000],
+    ],
+  );
 
   const registry = buildToolRegistry(
     {
@@ -510,5 +528,123 @@ describe('the repair message names where a violation is', () => {
     expect(noItem.length).toBeGreaterThan(0);
     expect(noItem[0]).toContain('at stop 1');
     expect(noItem[0]).toContain('for member m1');
+  });
+});
+
+/**
+ * PR#44: `pr-08` (lowest cap 1,000 VND) and `pr-11` (lowest cap 0 VND) were
+ * scored OVER_CAP by the evaluator. The cap rule does exist in the agent's rule
+ * layer (`plan-rules.ts`), so these tests pin the behaviour through the real
+ * `buildDraftValidator` path instead of assuming it: the lowest cap binds every
+ * member, and 0 VND is a real cap, never "no limit".
+ */
+describe('the draft validator enforces the group caps (PR#44)', () => {
+  function validatorOf(caps: readonly (readonly [string, number | null])[]) {
+    const harness = buildHarness({ caps });
+
+    return {
+      validator: buildDraftValidator(
+        {
+          places: harness.places,
+          groups: harness.groups,
+          validator: harness.validator,
+          model: {} as ModelProvider,
+          referenceData: async () => ({
+            travelMatrix: {
+              placeIds: ['p001'],
+              minutes: [[0]],
+              distanceM: null,
+            },
+            weather: buildWeather({
+              days: {
+                [VALID_DATE]: {
+                  holiday: null,
+                  rain: Array.from({ length: 24 }, () => 0),
+                },
+              },
+            }),
+          }),
+          now: () => Date.parse('2026-12-14T00:00:00+07:00'),
+        },
+        groupId,
+      ),
+      harness,
+    };
+  }
+
+  // One 60,000 VND ticket for u1 (the caller, alias `me`).
+  const oneStop = {
+    days: [
+      {
+        date: VALID_DATE,
+        stops: [
+          {
+            placeId: 'p001',
+            startAt: `${VALID_DATE}T10:00:00+07:00`,
+            endAt: `${VALID_DATE}T11:00:00+07:00`,
+            selectedItems: [
+              { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
+              // u2 must choose something too, or NO_ITEM masks the budget rule.
+              { itemId: 'p001-m2', quantity: 1, memberIds: ['u2'] },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  it('BD-01: a member over the lowest cap is reported, not accepted', async () => {
+    // u1 has a high cap, u2 the lowest: 60,000 > 10,000.
+    const { validator } = validatorOf([
+      ['u1', 500_000],
+      ['u2', 10_000],
+    ]);
+
+    const messages = await validator.validate(oneStop, context);
+
+    expect(messages.some((m) => m.startsWith('OVER_CAP'))).toBe(true);
+  });
+
+  it('BD-02: a lowest cap of exactly 0 VND is a real cap, never "no limit"', async () => {
+    const { validator } = validatorOf([
+      ['u1', 500_000],
+      ['u2', 0],
+    ]);
+
+    const messages = await validator.validate(oneStop, context);
+
+    expect(messages.some((m) => m.startsWith('OVER_CAP'))).toBe(true);
+  });
+
+  it('BD-03: a plan inside every cap is accepted', async () => {
+    const { validator } = validatorOf([
+      ['u1', 500_000],
+      ['u2', 200_000],
+    ]);
+
+    expect(await validator.validate(oneStop, context)).toEqual([]);
+  });
+
+  it('BD-04: a member whose own cap is above the group lowest is still bound by the lowest', async () => {
+    // u1's own cap is generous, but u2's 10,000 is the group limit.
+    const { validator } = validatorOf([
+      ['u1', 900_000],
+      ['u2', 10_000],
+    ]);
+
+    const messages = await validator.validate(oneStop, context);
+
+    expect(messages.some((m) => m.startsWith('OVER_CAP'))).toBe(true);
+  });
+
+  it('BD-05: a member with no cap is still bound by the lowest set cap', async () => {
+    const { validator } = validatorOf([
+      ['u1', null],
+      ['u2', 10_000],
+    ]);
+
+    const messages = await validator.validate(oneStop, context);
+
+    expect(messages.some((m) => m.startsWith('OVER_CAP'))).toBe(true);
   });
 });

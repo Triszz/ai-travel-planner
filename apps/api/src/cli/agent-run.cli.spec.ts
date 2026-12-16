@@ -87,6 +87,14 @@ const menu = [
     kind: 'ticket',
     price_vnd: 50000,
   },
+  // A free item, so a member can choose something without adding cost.
+  {
+    item_id: 'p001-2',
+    place_id: 'p001',
+    name: 'Bản đồ',
+    kind: 'service',
+    price_vnd: 0,
+  },
 ];
 
 const travel = { place_ids: ['p001'], minutes: [[0]] };
@@ -249,6 +257,9 @@ describe('agent:run', () => {
                     // `me` is the caller (request member m1); the first
                     // non-caller alias `m1` is request member m2.
                     { itemId: 'p001-1', quantity: 1, memberIds: ['me', 'm1'] },
+                    // m3 must choose something too (NO_ITEM), and a free item
+                    // keeps the cost assertions about the paid one.
+                    { itemId: 'p001-2', quantity: 1, memberIds: ['m2'] },
                   ],
                 },
               ],
@@ -348,9 +359,29 @@ describe('agent:run', () => {
 
   it('RN-08: two requests produce two plans, in file order', async () => {
     const paths = await workspace([request, groupRequest]);
+    // The group draft must satisfy the group's rules (every member chooses an
+    // item), otherwise the second run is incomplete and correctly has no plan.
+    const groupDraft = JSON.stringify({
+      days: [
+        {
+          date: '2026-12-19',
+          stops: [
+            {
+              placeId: 'p001',
+              startAt: '2026-12-19T10:00:00+07:00',
+              endAt: '2026-12-19T11:00:00+07:00',
+              selectedItems: [
+                { itemId: 'p001-1', quantity: 1, memberIds: ['me', 'm1'] },
+                { itemId: 'p001-2', quantity: 1, memberIds: ['m2'] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
     const model = fakeModel([
       { kind: 'final', content: draft },
-      { kind: 'final', content: draft },
+      { kind: 'final', content: groupDraft },
     ]);
 
     await runCli({ argv: argv(paths), model: model.provider });
@@ -548,6 +579,125 @@ describe('agent:run', () => {
     await runCli({ argv: argv(paths), model: model.provider });
 
     expect(await readLines(join(paths.out, 'plans.jsonl'))).toEqual([]);
+  });
+
+  /**
+   * PR#44: `pr-07`, `pr-08` and `pr-11` were logged as `(incomplete)` and their
+   * drafts were still written to `plans.jsonl`. The loop marks a run
+   * `incomplete` when it ends without a validated plan (repairs exhausted, a
+   * provider error, a limit), so persisting that draft claims a success the
+   * loop never reached. Only `completed` may become a plan.
+   */
+  it('RN-19: a draft from an incomplete run is not persisted as a plan', async () => {
+    const paths = await workspace([request]);
+    // A draft that is well formed and cheap to record, but fails a business
+    // rule (p001 is open 08:00-22:00, so 06:00 is CLOSED). The repair round is
+    // then answered by a provider error: the loop keeps the draft but reports
+    // `incomplete`, and that draft must not become a plan.
+    const closedDraft = JSON.stringify({
+      days: [
+        {
+          date: '2026-12-19',
+          stops: [
+            {
+              placeId: 'p001',
+              startAt: '2026-12-19T06:00:00+07:00',
+              endAt: '2026-12-19T07:00:00+07:00',
+              selectedItems: [
+                { itemId: 'p001-1', quantity: 1, memberIds: ['me'] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const scripted = fakeModel([
+      { kind: 'final', content: closedDraft },
+      { kind: 'error', message: 'PROVIDER_DOWN' },
+    ]);
+
+    await runCli({ argv: argv(paths), model: scripted.provider });
+
+    expect(await readLines(join(paths.out, 'plans.jsonl'))).toEqual([]);
+    const summary = JSON.parse(
+      await readFile(join(paths.out, 'run-summary.json'), 'utf8'),
+    ) as { failed: { requestId: string; reason: string }[] };
+
+    expect(summary.failed).toHaveLength(1);
+    expect(summary.failed[0]?.requestId).toBe('r01');
+    // The status and the loop's warnings stay in the reason: they are the
+    // diagnostic, and dropping them would make the failure unreadable.
+    expect(summary.failed[0]?.reason).toContain('incomplete');
+    expect(summary.failed[0]?.reason).toContain('PROVIDER_DOWN');
+  });
+
+  it('RN-20: a completed run with a valid draft is still persisted', async () => {
+    const paths = await workspace([request]);
+    const model = fakeModel([{ kind: 'final', content: draft }]);
+
+    const code = await runCli({ argv: argv(paths), model: model.provider });
+
+    expect(code).toBe(0);
+    expect(await readLines(join(paths.out, 'plans.jsonl'))).toHaveLength(1);
+  });
+
+  /**
+   * RN-09 already covers a final answer that is not a schedule, and it asserts
+   * more (the failed entry and the exit code). An earlier RN-21 repeated that
+   * case under the name "a completed run whose draft cannot be parsed", which
+   * is unreachable: `completed` requires a schema-valid draft
+   * (`agent-loop.ts` returns `finish(null)` only when the schema is valid and
+   * the validator reported nothing). It was removed rather than renamed,
+   * because there is no reachable path left for it to test.
+   *
+   * This one covers the other exhaustion path: repairs run out, the loop ends
+   * `incomplete` with the last draft still in the result, and the CLI must not
+   * write it.
+   */
+  it('RN-22: an exhausted repair budget is not persisted as a plan', async () => {
+    const paths = await workspace([request]);
+    // Schema-valid but CLOSED (p001 is open 08:00-22:00). `AGENT_LIMITS`
+    // allows 2 repairs and the counter starts at 0, so the third invalid
+    // answer is the one that ends the run with REPAIR_ROUNDS.
+    const closed = JSON.stringify({
+      days: [
+        {
+          date: '2026-12-19',
+          stops: [
+            {
+              placeId: 'p001',
+              startAt: '2026-12-19T06:00:00+07:00',
+              endAt: '2026-12-19T07:00:00+07:00',
+              selectedItems: [
+                { itemId: 'p001-1', quantity: 1, memberIds: ['me'] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const model = fakeModel([
+      { kind: 'final', content: closed },
+      { kind: 'final', content: closed },
+      { kind: 'final', content: closed },
+    ]);
+
+    await runCli({ argv: argv(paths), model: model.provider });
+
+    // One call for the first answer and one per repair round.
+    expect(model.requests).toHaveLength(3);
+    expect(await readLines(join(paths.out, 'plans.jsonl'))).toEqual([]);
+
+    const summary = JSON.parse(
+      await readFile(join(paths.out, 'run-summary.json'), 'utf8'),
+    ) as { failed: { requestId: string; reason: string }[] };
+
+    expect(summary.failed).toHaveLength(1);
+    expect(summary.failed[0]?.requestId).toBe('r01');
+    // The status and the violations are the diagnostic, so both must survive.
+    expect(summary.failed[0]?.reason).toContain('incomplete');
+    expect(summary.failed[0]?.reason).toContain('REPAIR_ROUNDS');
+    expect(summary.failed[0]?.reason).toContain('CLOSED');
   });
 
   it('RN-18: every model request of a CLI run carries the run signal', async () => {
