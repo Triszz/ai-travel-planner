@@ -545,4 +545,27 @@ describe('compute_cost member aliases (D-2)', () => {
       { memberId: 'u3', amount: 0 },
     ]);
   });
+
+  it('CC-22: the same menu item listed twice is a readable error, not NO_DATA', async () => {
+    // This is the pr-11 shape: one item charged to two participants as two
+    // separate entries. The calculator refuses it (a duplicate price key), and
+    // the model must hear why, or it can only repeat the same call.
+    const result = await tool().run(
+      {
+        stops: [
+          {
+            ...stop,
+            items: [
+              { item: 'p001-m1', qty: 1, for: ['me'] },
+              { item: 'p001-m1', qty: 1, for: ['m1'] },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_ARGUMENTS' });
+    expect(result.ok ? '' : result.message).toContain('duplicate-item-price');
+  });
 });

@@ -259,4 +259,126 @@ describe('retrying model', () => {
     expect(response.kind).toBe('cancelled');
     expect(response.kind).not.toBe('error');
   });
+
+  it('RM-11: one transient UNAVAILABLE (503) is retried and the next answer is returned', async () => {
+    const waits: number[] = [];
+    const inner = scripted([
+      {
+        kind: 'error',
+        message: 'The Gemini request failed (UNAVAILABLE, status 503).',
+      },
+      { kind: 'final', content: '{"days":[]}' },
+    ]);
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+
+    const response = await model.complete(request);
+
+    expect(response).toEqual({ kind: 'final', content: '{"days":[]}' });
+    expect(waits).toEqual([5000]);
+    expect(inner.calls()).toBe(2);
+  });
+
+  it('RM-12: repeated UNAVAILABLE answers exhaust the retry budget and the last error is returned', async () => {
+    const unavailable: ModelResponse = {
+      kind: 'error',
+      message: 'The Gemini request failed (UNAVAILABLE, status 503).',
+    };
+    const inner = scripted([
+      unavailable,
+      unavailable,
+      unavailable,
+      unavailable,
+    ]);
+    const waits: number[] = [];
+    const model = retryingModel({
+      inner: inner.provider,
+      retries: 2,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+
+    const response = await model.complete(request);
+
+    expect(response).toEqual(unavailable);
+    // One initial attempt plus exactly `retries` more, never more.
+    expect(inner.calls()).toBe(3);
+    expect(waits).toEqual([5000, 10000]);
+  });
+
+  it('RM-13: a retry is not sent when the run is cancelled during the wait', async () => {
+    const controller = new AbortController();
+    const inner = scripted([
+      {
+        kind: 'error',
+        message: 'The Gemini request failed (UNAVAILABLE, status 503).',
+      },
+      { kind: 'final', content: '{}' },
+    ]);
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async () => {
+        controller.abort();
+      },
+    });
+
+    const response = await model.complete({
+      ...request,
+      signal: controller.signal,
+    });
+
+    expect(response.kind).toBe('cancelled');
+    // The deadline won: the second answer was never asked for.
+    expect(inner.calls()).toBe(1);
+  });
+
+  it('RM-14: a non-transient error is not retried', async () => {
+    const inner = scripted([
+      {
+        kind: 'error',
+        message: 'The Gemini request failed (UNAUTHENTICATED, status 401).',
+      },
+      { kind: 'final', content: '{}' },
+    ]);
+    let sleeps = 0;
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async () => {
+        sleeps += 1;
+      },
+    });
+
+    const response = await model.complete(request);
+
+    expect(response.kind).toBe('error');
+    expect(inner.calls()).toBe(1);
+    expect(sleeps).toBe(0);
+  });
+
+  it('RM-15: the retry reason is reported, so a 503 is not logged as a rate limit', async () => {
+    const reasons: string[] = [];
+    const inner = scripted([
+      {
+        kind: 'error',
+        message: 'The Gemini request failed (UNAVAILABLE, status 503).',
+      },
+      { kind: 'final', content: '{}' },
+    ]);
+    const model = retryingModel({
+      inner: inner.provider,
+      sleep: async () => undefined,
+      onRetry: (_attempt, _delayMs, reason) => reasons.push(reason),
+    });
+
+    await model.complete(request);
+
+    expect(reasons).toEqual([
+      'The Gemini request failed (UNAVAILABLE, status 503).',
+    ]);
+  });
 });

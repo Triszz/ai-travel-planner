@@ -41,9 +41,9 @@ async function main(): Promise<void> {
       model: config.model,
       apiKey: config.apiKey,
     }),
-    onRetry: (attempt, delayMs) =>
+    onRetry: (attempt, delayMs, reason) =>
       process.stdout.write(
-        `rate limited by the model provider, retry ${attempt} in ${delayMs} ms\n`,
+        `retrying the model provider (${reason}) retry ${attempt} in ${delayMs} ms\n`,
       ),
   });
 
