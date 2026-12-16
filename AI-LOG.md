@@ -756,7 +756,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 - `agent-run.cli.ts`: a run whose status is not `completed` is now recorded in `failed[]` with its status and the loop's warnings, and its draft is no longer written to `plans.jsonl`.
 - `search-places.tool.ts`: the model-facing description now states that `time` is 24-hour `HH:MM` with no seconds.
 - `stops-arguments.ts` (`STOPS_SHAPE_HINT`): now states that `start`/`end` are 24-hour `HH:MM` and that `end` must be after `start`.
-- `agent-run.cli.spec.ts`, `agent.composition.validate-plan.spec.ts`, `search-places.tool.spec.ts`: regression tests (RN-19..21, BD-01..05, SP-13/14).
+- `agent-run.cli.spec.ts`, `agent.composition.validate-plan.spec.ts`, `search-places.tool.spec.ts`: regression tests (RN-19, RN-20, RN-22, BD-01..05, SP-13/14). Corrected later: RN-21 was removed and RN-22 added, see the 2026-12-16 review follow-up entry.
 
 **What the evidence showed:**
 - The three missing plans are three different outcomes, not one: `pr-02` was the model inventing item `p037-t1` (correctly rejected); `pr-03`/`pr-04` ended with no usable draft. Their underlying cause is not established by the log, so it stays unresolved.
@@ -793,3 +793,46 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Rejected:** renaming `RN-21` into an "unparsable draft" test, because no reachable path exists for it, and keeping it as a duplicate of `RN-09` under a new name.
 
 **Remaining limitations:** no CI or held-out result was produced. The eval still has to be rerun to show whether the guard changes the outcome.
+
+## 2026-12-16 - PA#4: the two remaining MISSING_PLAN failures of PR#44 (pr-08, pr-11)
+
+**Tool:** Cursor (Grok), as an AI coding assistant in this repository.
+
+**Asked for:** diagnose the remaining `MISSING_PLAN` failures on commit `9d3d266` (workflow run `134372001732`) from the new logs and artifacts, and fix them only once a root cause is proven.
+
+**Evidence examined:** `logs_134372001732` (the "Generate plans · private set" and "Evaluate · private set" steps) and `eval-pull_request-aab02b3d94117b1d16fb5f8d2e2ff2ca64dc4f18` (`private/{plans,tool-log}.jsonl`, `private/{run-summary,eval}.json`, `dev/*`), plus `private-requests.jsonl`, `data/menu_items.json`, `gemini-model-provider.ts`, `retrying-model.ts`, `agent-loop.ts`, `agent-run.cli.ts`.
+
+**Found by reading the evidence, not by assuming:**
+- `pr-08` did not fail on planning: 11 tool calls all succeeded, and the next model call returned HTTP 503. `gemini-model-provider.ts` maps `>= 500` to `UNAVAILABLE`, and `retrying-model.ts` retries only `RATE_LIMITED` by design. The run ended `incomplete`, and the CLI correctly refused to persist its draft. That is a transient upstream failure, not an application defect.
+- `pr-11` has a member `m1` capped at 0 VND, so `m1` may take only free items. The model chose `p128` and `p117`, which have no free item at all (every item costs 35,000 VND or more), and charged `m1` 39,000 and 95,000 VND. After 2 repair rounds the loop ended `REPAIR_ROUNDS`. The cap is legitimate and the rule is correctly enforced: the request is satisfiable (68 of 150 places, including the starting point `p079`, have a free item), but the model did not find one.
+- Both failures were already 0 in the run's other metrics: budget overages 0, tool structure 118/118, p90 50.39 s, slowest 57.507 s, most calls 12.
+
+**Changed:** no source code and no tests. `PA4_PR44_REMAINING_FAILURES_REPORT.md` was added; this entry corrects the earlier PA#4 entry's test list (`RN-21` removed, `RN-22` added).
+
+**By hand:** `npm test` 1534 tests pass (exit 0) at `9d3d266`. No formatting, typecheck, build or lint command was run, because no source file changed.
+
+**Rejected:** treating a 0 VND cap as "no cap" or excluding zero-cap members from the lowest-cap rule (both weaken a security rule); hardcoding free places for `pr-11`; adding `UNAVAILABLE` retries without evidence that 503s are frequent, since that changes the documented retry policy and can push a request into its 90 s limit.
+
+**Remaining limitations:** a real-model rerun is needed to tell a one-off 503 from a frequent one, and to see whether `pr-11` is systematic. That rerun costs one CI run of 12 private plus 3 dev requests (about 6 minutes, 118 tool calls on the last run) and was not launched without approval. The API lint is still unverified locally (Application Control blocks `tsgolint.exe`).
+
+## 2026-12-16 - PA#4: reliability fixes for PR#44 (pr-08 retry, pr-11 error masking)
+
+**Tool:** Cursor (Grok), as an AI coding assistant in this repository.
+
+**Asked for:** reconstruct the pr-08 and pr-11 failures of run `134372001732` on `9d3d266`, and implement only the smallest rubric-compliant fixes.
+
+**Evidence examined:** `logs_134372001732`, artifact `eval-pull_request-aab02b3d94117b1d16fb5f8d2e2ff2ca64dc4f18` (`private/{run-summary,eval}.json`, `private/tool-log.jsonl`), `PA#4 rubric` PDF, `retrying-model.ts`, `agent-loop.ts`, `compute-cost.tool.ts`, `budget-calculator.ts`, `get-profile.tool.ts`, the installed `@google/genai` v3.9.0 `dist/index.cjs`, and `data/menu_items.json`.
+
+**Found:**
+- `pr-08`: 11 successful tool calls, then HTTP 503. The SDK's own retry is inert because `retryOptions` is never configured (`httpOptions` carries only `timeout`), and our wrapper retried only `RATE_LIMITED`. The run ended `incomplete` and was correctly not persisted.
+- `pr-11`: two `compute_cost` calls returned `NO_DATA` because the model listed the same item twice in one stop (`p128-m1` for `me` and for `m1`), and `budget-calculator.ts` throws `duplicate-item-price`, which the tool's bare `catch` hid. The final draft still charged `m1` (cap 0 VND) 134,000 VND, so 2 repair rounds ended in `REPAIR_ROUNDS`.
+
+**Changed:** `retrying-model.ts` retries `UNAVAILABLE` too (bounded, deadline-aware, reason reported), `agent-run.ts` prints that reason, and `compute-cost.tool.ts` reports a `BudgetCalculationError` as `INVALID_ARGUMENTS` with the fixed reason code. Tests: RM-11..RM-15 and CC-22.
+
+**By hand:** API unit 1076 tests (77 files), API e2e 464 tests (18 files), format check, typecheck, `build --workspace=api`, web lint and API lint pass; API lint reports two pre-existing warnings in files this patch does not touch. The new tests were proven to fail against the old behaviour by temporarily restoring it.
+
+**Unresolved:** the data boundary. The brief's `get_profile` row lists only interests and visited places, but the prompt and tool results also expose the group total, caps and member ids. No authoritative clarification has been received, and no data-boundary code was changed here. Separately, `compute_cost` rejects a duplicated menu item while `validate_plan` sums it twice; that inconsistency is left for its own decision.
+
+**Rejected:** treating a 0 VND cap as no cap; hardcoding pr-11 or free places; putting caps in the prompt; a deterministic fallback builder (none exists); a second retry layer around the SDK's.
+
+**Remaining limitations:** `pr-11` may still fail on the model side; a paid rerun was not launched.
