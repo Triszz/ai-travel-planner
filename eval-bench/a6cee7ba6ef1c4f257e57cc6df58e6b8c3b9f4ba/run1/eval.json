@@ -1,0 +1,81 @@
+{
+  "dataset": {
+    "name": "AI Travel Planner shared data (product owners)",
+    "fictional": false
+  },
+  "capReading": "lowest",
+  "requests": 12,
+  "plansRead": 9,
+  "metrics": {
+    "overBudgetPlans": 0,
+    "plansWithViolations": 3,
+    "toolStructure": {
+      "correct": 84,
+      "total": 86,
+      "rate": 0.9767441860465116
+    },
+    "p90Seconds": 86.362,
+    "slowestSeconds": 86.362,
+    "mostToolCalls": 12
+  },
+  "bar": {
+    "maxOverBudgetPlans": 0,
+    "maxPlansWithViolations": 0,
+    "minToolStructure": 0.8,
+    "p90SecondsBelow": 60,
+    "maxToolCalls": 12,
+    "maxSeconds": 90
+  },
+  "rules": {
+    "rainAbovePercent": 60,
+    "forecastDays": 7,
+    "stopMayEndAtClosing": true,
+    "minStopsPerDay": 1,
+    "requireItemPerMember": true
+  },
+  "violations": [
+    {
+      "request": "d01",
+      "stop": null,
+      "member": null,
+      "date": null,
+      "rule": "MISSING_PLAN",
+      "message": "no plan for this request; a missing plan is a failure, not a skip"
+    },
+    {
+      "request": "d02",
+      "stop": null,
+      "member": null,
+      "date": null,
+      "rule": "MISSING_PLAN",
+      "message": "no plan for this request; a missing plan is a failure, not a skip"
+    },
+    {
+      "request": "d03",
+      "stop": null,
+      "member": null,
+      "date": null,
+      "rule": "MISSING_PLAN",
+      "message": "no plan for this request; a missing plan is a failure, not a skip"
+    }
+  ],
+  "toolProblems": [
+    {
+      "request": "d11",
+      "call": 8,
+      "rule": "TOOL_STRUCTURE",
+      "message": "compute_cost: argument \"stops\" has the wrong type or format: [{\"place\":\"p057\",\"end\":\"18:00\",\"items\":[{\"qty\":1,\"for\":[\"me\""
+    },
+    {
+      "request": "d11",
+      "call": 10,
+      "rule": "TOOL_STRUCTURE",
+      "message": "compute_cost: argument \"stops\" has the wrong type or format: [{\"end\":\"18:00\",\"items\":[{\"item\":\"p111-m3\",\"for\":[\"me\"],\"qty"
+    }
+  ],
+  "pass": false,
+  "reasons": [
+    "3 plan(s) with violations: MISSING_PLAN x3",
+    "P90_TIME: 86.362 s is not below 60 s"
+  ]
+}

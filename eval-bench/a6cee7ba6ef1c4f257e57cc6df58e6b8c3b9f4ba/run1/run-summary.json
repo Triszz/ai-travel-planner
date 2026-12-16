@@ -1,0 +1,21 @@
+{
+  "requests": 12,
+  "plans": 9,
+  "failed": [
+    {
+      "requestId": "d01",
+      "reason": "failed run: The model provider failed: The Gemini request failed (INVALID_REQUEST, status 400)."
+    },
+    {
+      "requestId": "d02",
+      "reason": "failed run: Limit reached: TIMEOUT. The plan may be incomplete and is not validated."
+    },
+    {
+      "requestId": "d03",
+      "reason": "failed run: The model provider failed: The Gemini request failed (INVALID_REQUEST, status 400)."
+    }
+  ],
+  "toolCalls": 86,
+  "seconds": 645.959,
+  "model": "gemini:gemini-3.5-flash-lite"
+}
