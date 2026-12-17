@@ -512,6 +512,23 @@ describe('POST /api/v1/planning-runs', () => {
     expect(serialized).not.toMatch(/@[a-z0-9.-]+\.[a-z]{2,}/i);
   });
 
+  it('EP-17b: neither the display name nor the email of the caller reaches the model', async () => {
+    const caller = await registerUser(app, 'PromptTarget');
+
+    await request(app.getHttpServer())
+      .post('/api/v1/planning-runs')
+      .set('Authorization', caller.bearer)
+      .send(intent);
+
+    const everything = JSON.stringify(modelRequests);
+
+    // registerUser builds the email as `<name>.<n>@example.com`.
+    expect(modelRequests.length).toBeGreaterThan(0);
+    expect(everything).not.toContain('PromptTarget');
+    expect(everything.toLowerCase()).not.toContain('prompttarget');
+    expect(everything).not.toContain('example.com');
+  });
+
   it('EP-18: nothing is published by a run', async () => {
     const caller = await registerUser(app, 'NoPublish');
     const group = await groups.create({
