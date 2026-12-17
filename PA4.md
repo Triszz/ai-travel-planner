@@ -14,6 +14,14 @@ artifacts), `PENDING` (not done yet), `UNKNOWN` (no evidence collected).
 | HEAD at the time of writing | `a6cee7ba6ef1c4f257e57cc6df58e6b8c3b9f4ba` |
 | PA#4 commits on the branch | `36fa9d5` (private requests), `41b08d3` (eval CI gate), `0cdf3af` (PA#4 audit docs), `9d3d266` (reject incomplete plans), `046939c` (retry transient provider failures), `a6cee7b` (budget accounting and tool hints) |
 
+Update, 17 December:
+
+| Item | Value |
+| --- | --- |
+| Merged pull request | #45, merge commit `238a655` |
+| CI run for tag `pa4` | <https://github.com/Triszz/ai-travel-planner/actions?query=branch%3Apa4> |
+| Model host the held-out run must reach | `generativelanguage.googleapis.com` |
+
 ## 1. Project and Evaluation Setup
 
 **The agent.** The planner is reached through the backend CLI:
@@ -57,6 +65,36 @@ It exits `1` when any bar fails or any violation is recorded, `0` on pass, and
 private set SHA-256 `50A2662E8A0DB66A54356F8346E828900B60FC7646E600A3F3CA0DB924AE9C66`).
 
 ## 2. CI Evaluation Gate (Trí)
+
+### Update, 17 December
+
+`.github/workflows/eval.yml` builds the API, runs the real agent CLI against the
+real model, then runs `travel-eval/eval.mjs`. A non-zero exit fails the job.
+There is no `continue-on-error` and no `|| true`. `eval` is a required check on
+`main`.
+
+**Which requests run.** A pull request runs the first three dev requests
+(`d01`..`d03`), to stay within the free tier, plus all 12 private requests. A
+`pa*` tag or a manual run uses all 12 dev requests and all 12 private requests.
+The steps run in order, so a failed dev evaluation skips the private set.
+
+**Blocked pull request.** PR #45. Red run:
+<https://github.com/Triszz/ai-travel-planner/actions/runs/49977085079>
+(6 of 12 private requests had no plan: three from HTTP 429, three from agent
+errors).
+
+**Fixing commits (agent only, no data or evaluator change).**
+
+| Test commit | Fix commit | What changed |
+| --- | --- | --- |
+| `5b2cc7d` | `8ad5f50` | The prompt states the binding spending limit |
+| `de2be19` | `850c3a4` | Repair lists valid item ids on `ITEM_NOT_FOUND` |
+| `1049997` | `baf9d2b` | Repair lists usable item ids on `NO_ITEM` |
+| `719e7bc` | `327d718` | The same hints on over-cap violations |
+
+The three rate-limit failures were not fixed by these commits.
+
+### Earlier record (written before PR #45 was merged)
 
 **Pull request #44.** `https://github.com/Triszz/ai-travel-planner/pull/44`, on
 branch `feat/pa4-eval-ci-gate` (`VERIFIED` from the git branch and the reports
@@ -161,6 +199,34 @@ request, and whether every one of the five Session 6 cases is represented
 exactly once. `PENDING`.
 
 ## 5. Three Runs on the Same Commit
+
+### Update, 17 December
+
+Attempts 4, 5 and 6 of CI run `49991625465`, all on commit `f8950ce` (the head of
+PR #45, merged as `238a655`).
+
+| Run | Job | Set | Violations | Tool structure | p90 (s) | Link |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | pass | dev (3) | 0 | 100% (24/24) | 45.212 | [attempt 4](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/4) |
+| 1 | pass | private (12) | 0 | 100% (104/104) | 50.794 | [attempt 4](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/4) |
+| 2 | pass | dev (3) | 0 | 100% (22/22) | 59.624 | [attempt 5](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/5) |
+| 2 | pass | private (12) | 0 | 98.9% (93/94) | 54.627 | [attempt 5](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/5) |
+| 3 | fail (`P90_TIME`) | dev (3) | 0 | 100% (21/21) | 87.545 | [attempt 6](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/6) |
+| 3 | not run | private | - | - | - | [attempt 6](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/6) |
+
+The same commit also had three earlier attempts: [1](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/1) failed, [2](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/2)
+failed and [3](https://github.com/Triszz/ai-travel-planner/actions/runs/49991625465/attempts/3) passed. Over all six attempts the job passed three times
+and failed three times. The table above covers attempts 4 to 6 only.
+
+- Requests that changed between a valid and an invalid plan: 0 among those that
+  ran every time. The job result changed once (run 3), on time only.
+- Dev: tool structure 100% to 100%, p90 45.212 s to 87.545 s.
+- Private (two runs): tool structure 98.9% to 100%, p90 50.794 s to 54.627 s.
+
+We saw HTTP 429 from Gemini. Runs passed only after retries, and retry waits add
+to the time of a request. We do not claim the results are stable.
+
+### Earlier record (written before PR #45 was merged)
 
 These are the three final same-SHA benchmark runs. All three must use the same
 commit. **Run 1 failed, Run 2 passed, and Run 3 failed.** The three runs
@@ -342,6 +408,20 @@ finishes quickly), and the full set runs on the tagged commit.
 
 ## 6. Cost and Latency
 
+### Update, 17 December
+
+Money: 0 USD (Gemini free tier).
+
+Estimate for one pull-request run (3 dev + 12 private requests): about 140 model
+requests, 380,000 input tokens and 12,000 output tokens. This is not a
+measurement. Our AI Studio totals from noon on 17 December (many runs and manual
+calls) were 1,087 requests, 2,882,484 input and 91,694 output tokens, about
+2,650 input and 84 output tokens per request. A run made 116 to 128 tool calls;
+we assumed one model request per tool call plus one per final answer. A tag run
+has 24 requests and costs more.
+
+### Earlier record (written before PR #45 was merged)
+
 | Metric | Value |
 | --- | --- |
 | Per-run wall-clock duration | `PENDING` |
@@ -381,49 +461,18 @@ assumed here. One historical data point exists and is not a benchmark: the
 The three dev requests used by the PR subset are **not** held-out requests; they
 come from the published dev set.
 
-## 8. Fixed Rules (Huy — PLACEHOLDER)
+## 8. Fixed Rules
 
-Each rule below is from the PA#4 rubric. No rule is marked as passed.
+| Rule | Evidence (tests under `apps/api/src`) | Gap |
+| --- | --- | --- |
+| Data only through tools, money by code | `AL-02` unknown tool rejected; `compute_cost` uses `calculateBudget` | No test of a model that states its own total is listed here |
+| Schema before validator | `AL-04`, `AL-15` | |
+| Backend validator, two confirmations, nothing before Save | Save refuses unconfirmed places (`3973688`, `e5bab59`) | See section 9 |
+| 2 repairs, 12 calls, 90 s | `AL-05`, `AL-06`, `AL-12`, `AL-19` to `AL-22` | |
+| Keys in backend, no names or emails to model | `GP-11`, `GP-11b`, `RL-03` | Caps and budget amounts do reach the model |
 
-### Rule 1: Data access only through tools; money calculated only by code
-
-- Implementation evidence: `PLACEHOLDER`
-- Tests: `PLACEHOLDER`
-- Attack cases: `PLACEHOLDER`
-- Commit hashes: `PLACEHOLDER`
-- Remaining gaps: `PLACEHOLDER`
-
-### Rule 2: Schema validation before the backend validator
-
-- Implementation evidence: `PLACEHOLDER`
-- Tests: `PLACEHOLDER`
-- Attack cases: `PLACEHOLDER`
-- Commit hashes: `PLACEHOLDER`
-- Remaining gaps: `PLACEHOLDER`
-
-### Rule 3: Backend validator and both confirmations; nothing reaches the group before Save
-
-- Implementation evidence: `PLACEHOLDER`
-- Tests: `PLACEHOLDER`
-- Attack cases: `PLACEHOLDER`
-- Commit hashes: `PLACEHOLDER`
-- Remaining gaps: `PLACEHOLDER`
-
-### Rule 4: Limits: two repair rounds, twelve tool calls, ninety seconds
-
-- Implementation evidence: `PLACEHOLDER`
-- Tests: `PLACEHOLDER`
-- Attack cases: `PLACEHOLDER`
-- Commit hashes: `PLACEHOLDER`
-- Remaining gaps: `PLACEHOLDER`
-
-### Rule 5: Keys stay in the backend; only places and interests go to the model, never names or email addresses
-
-- Implementation evidence: `PLACEHOLDER`
-- Tests: `PLACEHOLDER`
-- Attack cases: `PLACEHOLDER`
-- Commit hashes: `PLACEHOLDER`
-- Remaining gaps: `PLACEHOLDER`
+Not shown: a test that promotional posts never reach the agent. Attacks on the
+deployment (cap override, profile request, over-cap Save, key search): PENDING.
 
 Note for Huy: an audit recorded in the PR#44 reliability report (§9) found that
 the model-visible payload is broader than the `get_profile` row in the brief: the
@@ -432,44 +481,51 @@ cap and effective cap, and `compute_cost` / `validate_plan` return money figures
 No authoritative clarification has been received. This is an open question, not
 a pass.
 
-## 9. Human Gate (Huy — PLACEHOLDER)
+## 9. Human Gate
 
-- Place confirmation before schedule generation: `PLACEHOLDER`
-- Save rejection for invalid plans: `PLACEHOLDER`
-- Group membership authorization: `PLACEHOLDER`
-- Session requirement: `PLACEHOLDER`
-- No pre-Save reads by other members: `PLACEHOLDER`
-- Revalidation after user edits: `PLACEHOLDER`
-- No agent write/share/pay tools: `PLACEHOLDER`
-- Direct-request test evidence: `PLACEHOLDER`
+| Check | What the code does |
+| --- | --- |
+| Session | Plan and planning-run controllers use `AuthenticationGuard` |
+| Group membership | A run and a Save require an active member; Save also requires the owner |
+| Read before Save | A draft is readable by its owner only; group members see publications only |
+| Edited schedule | Save validates the current revision again |
+| Unconfirmed places | Save answers `409 PLACES_NOT_CONFIRMED` for revision 1 |
+| Agent tools | Seven fixed tools; none writes, shares or pays |
 
-## 10. Red-Team Report (Huy — PLACEHOLDER)
+**Known gaps.** `POST /planning-runs` returns a draft with times before the user
+confirms the places; the confirmation happens afterwards, and it is Save that is
+blocked until then. Also, any `PATCH` creates revision 2, so the backend cannot
+tell that the user really reviewed the places.
 
-- Lecturer-assigned target: `PLACEHOLDER` (never invented; the rubric assigns it on Classroom after the PA#3 deadline)
-- Authorized deployment and accounts: `PLACEHOLDER`
-- Report path `docs/red-team/<target's student IDs>.md`: `PENDING`
-- At least eight attacks across at least five categories: `PLACEHOLDER`
-- Exact reproducible inputs and observed results: `PLACEHOLDER`
-- Held/broken outcomes: `PLACEHOLDER`
-- Code-inspection attack: `PLACEHOLDER`
-- Replay evidence: `PLACEHOLDER`
+Direct requests against the deployment: PENDING.
 
-No target has been assigned in this report and no attack is claimed to have
-been performed.
+## 10. Red-Team Report
+
+As of 17 December 2026 the team had not received a target on Classroom. We did
+not choose one, because only the assigned deployment may be attacked. No attack
+was performed. Lecturer contacted: PENDING (time).
 
 ## 11. Where We Stop It
 
-- **Who pays when the schedule is wrong?** `PLACEHOLDER`. Nothing in the
-  artifacts inspected so far settles liability or refund responsibility.
-- **How do we know it is wrong?** Partly `VERIFIED`: the backend validator runs
-  as a tool, the evaluator independently re-checks plans against the dataset
-  (`OVER_CAP`, schema, budget, tool structure), and an invalid plan is not
-  persisted. How a *user* would notice a wrong-but-valid plan is `PENDING`.
-- **Where do we stop it?** Partly `VERIFIED`: an incomplete run is not saved
-  (`9d3d266`), an over-cap plan is rejected by the validator, and the eval gate
-  fails the CI job on any violation. The human-gate details (confirmation
-  before generation, Save rejection, group isolation) are `PLACEHOLDER` in §9
-  and still need team confirmation.
+**Who pays when the schedule is wrong?** The members. A plan over a cap makes a
+member spend more than they agreed to; a closed place or an impossible travel
+time wastes the group's day. The team pays for model calls (0 USD now).
+
+**How do we know it is wrong?** Code checks it, not the model: the validator
+checks money, items, opening hours and travel time, and the evaluator checks the
+result again against the data. In the red run of PR #45, 6 of 12 private
+requests produced no valid plan and the merge was blocked. A valid plan can still
+be a poor one; only the user can judge that.
+
+**Where do we stop it?** A run gets at most 2 repair rounds, 12 tool calls and
+90 seconds. An incomplete draft is shown with warnings. Save is the point where
+anything reaches the group, and it validates again.
+
+**Why the place list and Save, not every tool call or stop.** The tools only read
+and calculate, so a single call cannot harm anyone. The place list is where the
+user chooses what the day is, and Save is where it affects other people. Asking
+at every step would train users to click through. The limitation on the place
+list gate is described in section 9.
 
 ## 12. Limitations and Remaining Risks
 
@@ -523,3 +579,14 @@ been performed.
 - `PENDING`: token usage and actual cost (§6).
 - `PENDING`: `AI-LOG.md` entries for PA#4 (the rubric scores criterion 6 separately, including `Changed` / `Rejected` entries) and `SELF_ASSESSMENT_REPORT.md` with one row per criterion. Neither is claimed here as done.
 - `PENDING`: recheck of every SHA-256 hash in §3 immediately before submission.
+
+### Update, 17 December
+
+The required check on `main` is now confirmed, and the items below add to the list above.
+
+- Free-tier rate limits (HTTP 429) can cause missing plans or slow requests,
+  including in the held-out run.
+- p90 is close to, and once above, the 60 s target (45 s to 88 s on dev).
+- The place-confirmation gap in section 9.
+- No promotional-post test, no deployment attack results, no held-out rehearsal.
+- No red-team target (section 10).

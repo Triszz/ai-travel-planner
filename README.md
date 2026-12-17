@@ -116,6 +116,8 @@ Real values live only in the `.env` files (git-ignored). Only `NEXT_PUBLIC_*` va
 
 ### Gemini API key setup (agent model)
 
+Model host: `generativelanguage.googleapis.com`. We use the free tier, so HTTP 429 can occur.
+
 The backend agent calls the Google Gemini Developer API. The key is read by the
 NestJS API from **`apps/api/.env`** (the API loads it with `dotenv/config`), and
 it never leaves the server.
