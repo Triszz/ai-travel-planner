@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-
+import { spendingLimitLine } from '../agent/domain/spending-limit.js';
 import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
 import { DefaultPlanValidator } from '../plans/domain/plan-validator.impl.js';
 import {
@@ -77,6 +77,13 @@ export function buildPrompt(
   const interests = members
     .map((id) => `${id}: ${(request.interests[id] ?? []).join(', ') || 'none'}`)
     .join('; ');
+  const limit =
+    request.budget.kind === 'individual'
+      ? spendingLimitLine(request.budget.amount, [])
+      : spendingLimitLine(
+          undefined,
+          request.budget.members.map((m) => m.cap),
+        );
 
   return [
     `Plan a trip in Ho Chi Minh City${request.dates.length > 1 ? ` over ${request.dates.length} days` : ''}.`,
@@ -84,6 +91,7 @@ export function buildPrompt(
     `Each day is available from ${request.hours.from} to ${request.hours.to}.`,
     `Each day starts at ${request.startingPoint} at ${request.hours.from}.`,
     `Budget: ${budget}.`,
+    ...(limit === null ? [] : [limit]),
     `Interests: ${interests}.`,
     // The tools speak participant aliases (`me`, `m1`, ...), which are derived
     // from the caller and the group's member order. A request file names its

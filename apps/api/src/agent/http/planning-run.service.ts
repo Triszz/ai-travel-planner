@@ -9,6 +9,7 @@ import {
   resolveParticipantAlias,
   type ParticipantAliases,
 } from '../domain/member-aliases.js';
+import { spendingLimitLine } from '../domain/spending-limit.js';
 import type { AgentLoop } from '../loop/agent-loop.js';
 import type { ToolContext } from '../tools/tool.js';
 import type { PlanningRunInput } from './planning-run.request.js';
@@ -177,6 +178,11 @@ export class PlanningRunService {
       })
       .join(', ');
 
+    const limit = spendingLimitLine(
+      context.amountVnd,
+      trusted.members.map((member) => member.spendingCapVnd),
+    );
+
     const result = await this.deps
       .loopFor(trusted.groupId, {
         runId,
@@ -190,6 +196,7 @@ export class PlanningRunService {
           `Each day is available from ${trusted.hoursFrom} to ${trusted.hoursTo} (Vietnam time).`,
           `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
           `Participants: ${aliases}. Use these aliases in "for" and "memberIds".`,
+          ...(limit === null ? [] : [limit]),
           'Every member must choose at least one menu item at every stop, or the plan shows no spending for them.',
         ].join('\n'),
         context,
