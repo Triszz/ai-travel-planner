@@ -14,6 +14,7 @@ import {
   type PlanRuleViolation,
 } from '../domain/plan-rules.js';
 import type { PlanStop } from '../domain/plan-stop.js';
+import { menuOf } from '../domain/candidate.js';
 import {
   buildParticipantAliases,
   type ParticipantAliases,
@@ -505,7 +506,7 @@ export function buildDraftValidator(
         },
       });
 
-      return outcome.violations.map((violation) => {
+      const messages = outcome.violations.map((violation) => {
         // The stop number and the member are what makes a violation
         // actionable: several stops can fail the same rule with the same
         // wording, and three identical lines leave the model no way to know
@@ -517,6 +518,28 @@ export function buildDraftValidator(
 
         return `${violation.rule}${where}: ${violation.message}`;
       });
+
+      if (!outcome.violations.some((v) => v.rule === 'ITEM_NOT_FOUND')) {
+        return messages;
+      }
+
+      const hints = new Set<string>();
+
+      for (const stop of stops) {
+        const place = await deps.places.findById(stop.place);
+
+        if (!place) {
+          continue;
+        }
+
+        const ids: string[] = menuOf(place.menuItems).map((e) => e.itemId);
+
+        if (stop.items.some((i) => !ids.includes(i.item))) {
+          hints.add(`Valid item ids at ${stop.place}: ${ids.join(', ')}`);
+        }
+      }
+
+      return [...messages, ...hints];
     },
   };
 }
