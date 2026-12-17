@@ -647,4 +647,37 @@ describe('the draft validator enforces the group caps (PR#44)', () => {
 
     expect(messages.some((m) => m.startsWith('OVER_CAP'))).toBe(true);
   });
+
+  it('BD-06: an unknown menu item includes valid item ids for repair', async () => {
+    const { validator } = validatorOf([
+      ['u1', 500_000],
+      ['u2', 500_000],
+    ]);
+
+    const messages = await validator.validate(
+      {
+        days: [
+          {
+            date: VALID_DATE,
+            stops: [
+              {
+                placeId: 'p001',
+                startAt: `${VALID_DATE}T10:00:00+07:00`,
+                endAt: `${VALID_DATE}T11:00:00+07:00`,
+                selectedItems: [
+                  { itemId: 'p001-m99', quantity: 1, memberIds: ['u1', 'u2'] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(messages.some((m) => m.startsWith('ITEM_NOT_FOUND'))).toBe(true);
+    expect(messages.some((m) => m.includes('Valid item ids at p001'))).toBe(
+      true,
+    );
+  });
 });
