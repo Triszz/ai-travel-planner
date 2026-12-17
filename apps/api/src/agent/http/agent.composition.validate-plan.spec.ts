@@ -680,4 +680,33 @@ describe('the draft validator enforces the group caps (PR#44)', () => {
       true,
     );
   });
+
+  it('BD-07: NO_ITEM with cap 0 suggests usable 0 VND item ids for repair', async () => {
+    const { validator } = validatorOf([
+      ['u1', 500_000],
+      ['u2', 0],
+    ]);
+
+    const messages = await validator.validate(
+      {
+        days: [
+          {
+            date: VALID_DATE,
+            stops: [
+              {
+                placeId: 'p001',
+                startAt: `${VALID_DATE}T10:00:00+07:00`,
+                endAt: `${VALID_DATE}T11:00:00+07:00`,
+                selectedItems: [],
+              },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(messages.some((m) => m.startsWith('NO_ITEM'))).toBe(true);
+    expect(messages.some((m) => m.includes('p001-m2'))).toBe(true);
+  });
 });
