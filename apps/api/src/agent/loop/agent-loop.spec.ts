@@ -463,7 +463,7 @@ describe('AgentLoop', () => {
     expect(result.warnings.join(' ')).toContain('provider');
   });
 
-  it('AL-11: no prompt or result carries a name, an email or a secret', async () => {
+  it('AL-11: the loop adds no secret-looking text of its own (the name/email guarantee is GP-11b)', async () => {
     const { agent, requests } = loop([{ kind: 'final', content: validDraft }]);
 
     const result = await agent.run('Plan a day', context);
@@ -806,7 +806,7 @@ describe('AgentLoop', () => {
 
     expect(
       assistant?.role === 'assistant' &&
-        assistant.toolCalls?.map((call) => call.id),
+      assistant.toolCalls?.map((call) => call.id),
     ).toEqual(['c1', 'c2']);
 
     const toolMessages = second.filter((message) => message.role === 'tool');
