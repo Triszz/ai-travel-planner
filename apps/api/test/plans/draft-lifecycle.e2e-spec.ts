@@ -499,4 +499,45 @@ describe('plan draft lifecycle (M5)', () => {
       expect(saved.body.cost.groupTotal).toBe(200_000);
     });
   });
+
+  describe('Confirmation 1 is enforced at Save', () => {
+    it('G-01: a draft whose places the owner never confirmed cannot be saved', async () => {
+      const created = await createDraft();
+
+      const saved = await savePlan(
+        created.body.planId,
+        created.body.etag,
+        'unconfirmed-save-key',
+      );
+
+      expect(saved.status).toBe(409);
+      expect(saved.body.code).toBe('PLACES_NOT_CONFIRMED');
+
+      const publications = await listPublications('owner-token');
+
+      expect(publications.body.items).toEqual([]);
+    });
+
+    it('G-02: after confirmation 1 (a PATCH from the owner) Save succeeds', async () => {
+      const created = await createDraft();
+
+      const confirmed = await patchPlan(
+        created.body.planId,
+        created.body.etag,
+        {
+          schedule,
+        },
+      );
+
+      expect(confirmed.status).toBe(200);
+
+      const saved = await savePlan(
+        created.body.planId,
+        confirmed.body.etag,
+        'confirmed-save-key',
+      );
+
+      expect(saved.status).toBe(201);
+    });
+  });
 });
