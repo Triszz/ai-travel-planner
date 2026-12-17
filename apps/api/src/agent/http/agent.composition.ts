@@ -519,11 +519,14 @@ export function buildDraftValidator(
         return `${violation.rule}${where}: ${violation.message}`;
       });
 
-      if (
-        !outcome.violations.some(
-          (v) => v.rule === 'ITEM_NOT_FOUND' || v.rule === 'NO_ITEM',
-        )
-      ) {
+      const needsHint = new Set<string>([
+        'ITEM_NOT_FOUND',
+        'NO_ITEM',
+        'OVER_CAP',
+        'OVER_AMOUNT',
+      ]);
+
+      if (!outcome.violations.some((v) => needsHint.has(v.rule))) {
         return messages;
       }
 
