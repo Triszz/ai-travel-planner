@@ -535,6 +535,21 @@ export class PlansController {
         );
       }
 
+      // Confirmation 1 happens through PATCH, which always creates a new
+      // revision. A revision that no PATCH has ever produced is the agent's
+      // untouched draft: the owner has not confirmed any place yet.
+      if (revision.revisionNumber < 2) {
+        throw new ProblemDetailsException({
+          status: 409,
+          type: 'places-not-confirmed',
+          code: 'PLACES_NOT_CONFIRMED',
+          title: 'Conflict',
+          detail:
+            'The places of this draft must be confirmed before it can be saved.',
+          extensions: { state: 'PLACES_NOT_CONFIRMED' },
+        });
+      }
+
       // Validate the exact revision identified by If-Match.
       //
       // The trip context is the plan's own persisted request intent, so V2

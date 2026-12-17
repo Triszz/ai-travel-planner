@@ -439,9 +439,20 @@ describe('plan draft lifecycle (M5)', () => {
     it('D-19: an active member sees the saved schedule after Save', async () => {
       const created = await createDraft();
 
-      const saved = await savePlan(
+      // Confirmation 1: the owner keeps the places as they are.
+      const confirmed = await patchPlan(
         created.body.planId,
         created.body.etag,
+        {
+          schedule,
+        },
+      );
+
+      expect(confirmed.status).toBe(200);
+
+      const saved = await savePlan(
+        created.body.planId,
+        confirmed.body.etag,
         'draft-save-key',
       );
 
