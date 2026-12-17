@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-
+import { spendingLimitLine } from '../agent/domain/spending-limit.js';
 import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
 import { DefaultPlanValidator } from '../plans/domain/plan-validator.impl.js';
 import {
@@ -77,6 +77,13 @@ export function buildPrompt(
   const interests = members
     .map((id) => `${id}: ${(request.interests[id] ?? []).join(', ') || 'none'}`)
     .join('; ');
+  const limit =
+    request.budget.kind === 'individual'
+      ? spendingLimitLine(request.budget.amount, [])
+      : spendingLimitLine(
+          undefined,
+          request.budget.members.map((m) => m.cap),
+        );
 
   return [
     `Plan a trip in Ho Chi Minh City${request.dates.length > 1 ? ` over ${request.dates.length} days` : ''}.`,
@@ -84,6 +91,7 @@ export function buildPrompt(
     `Each day is available from ${request.hours.from} to ${request.hours.to}.`,
     `Each day starts at ${request.startingPoint} at ${request.hours.from}.`,
     `Budget: ${budget}.`,
+    ...(limit === null ? [] : [limit]),
     `Interests: ${interests}.`,
     // The tools speak participant aliases (`me`, `m1`, ...), which are derived
     // from the caller and the group's member order. A request file names its
@@ -309,6 +317,21 @@ export async function runCli(options: RunOptions): Promise<number> {
     // the agent actually did, and the evaluator counts it per request.
     toolLines.push(...requestToolLines);
     toolCallCount += requestToolLines.length;
+
+    // Only a completed run is a plan. The loop reports `incomplete` when it
+    // ends without a validated plan (repairs exhausted, a provider error, a
+    // limit) while still carrying the last draft; writing that draft would
+    // claim a success the loop never reached (PR#44: pr-07, pr-08, pr-11).
+    // The status and the loop's warnings are kept: they are the diagnostic.
+    if (result.status !== 'completed') {
+      const reason = `${result.status} run: ${
+        result.warnings.join('; ') || 'no plan was validated'
+      }`;
+
+      failed.push({ requestId: request.id, reason });
+      log(`${request.id}: failed (${reason})`);
+      continue;
+    }
 
     const read = readSchedule(result.draft);
 

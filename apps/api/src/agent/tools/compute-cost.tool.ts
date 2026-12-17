@@ -1,6 +1,7 @@
 import type { Group } from '../../plans/domain/group.js';
 import type { GroupMember } from '../../plans/domain/group-member.js';
 import {
+  BudgetCalculationError,
   calculateBudget,
   type BudgetResult,
 } from '../../plans/domain/budget-calculator.js';
@@ -245,7 +246,22 @@ export function computeCostTool(sources: CostSources) {
             };
           }),
         });
-      } catch {
+      } catch (error) {
+        // The calculator's own reason is the only thing that tells the model
+        // what to change (an inactive member, a price that is not a whole
+        // number, ...). Hiding it behind a generic NO_DATA made a repair
+        // impossible: the model could only retry the same call. The code is a
+        // fixed enum, so it is safe to show; no id, price or member id is added.
+        //
+        // Repeating a menu item is not an error: every entry is charged, as in
+        // the evaluator, so the message no longer asks for unique items.
+        if (error instanceof BudgetCalculationError) {
+          return fail(
+            'INVALID_ARGUMENTS',
+            `The plan cannot be priced: ${error.message}. Check that every participant is active and every menu item has one price.`,
+          );
+        }
+
         return fail('NO_DATA', 'The cost data is not available.');
       }
     },

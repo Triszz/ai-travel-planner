@@ -198,6 +198,27 @@ describe('get_profile', () => {
     expect(serialized).not.toContain('passwordHash');
     expect(serialized).not.toContain('displayName');
   });
+
+  it('GP-11b: a repository row carrying a name, an email or a hash is never copied out', async () => {
+    const leaky = {
+      ...member('u1'),
+      email: 'leak@example.com',
+      displayName: 'Leaky Name',
+      passwordHash: 'argon2-secret',
+    } as unknown as GroupMember;
+
+    const result = await tool({
+      member: leaky,
+      members: [leaky, member('u2')],
+    }).run({ member: 'me' }, context);
+
+    const serialized = JSON.stringify(result);
+
+    expect(result.ok).toBe(true);
+    expect(serialized).not.toContain('leak@example.com');
+    expect(serialized).not.toContain('Leaky Name');
+    expect(serialized).not.toContain('argon2-secret');
+  });
 });
 
 /**

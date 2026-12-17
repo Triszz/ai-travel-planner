@@ -14,6 +14,7 @@ import {
   type PlanRuleViolation,
 } from '../domain/plan-rules.js';
 import type { PlanStop } from '../domain/plan-stop.js';
+import { menuOf } from '../domain/candidate.js';
 import {
   buildParticipantAliases,
   type ParticipantAliases,
@@ -505,7 +506,7 @@ export function buildDraftValidator(
         },
       });
 
-      return outcome.violations.map((violation) => {
+      const messages = outcome.violations.map((violation) => {
         // The stop number and the member are what makes a violation
         // actionable: several stops can fail the same rule with the same
         // wording, and three identical lines leave the model no way to know
@@ -517,6 +518,55 @@ export function buildDraftValidator(
 
         return `${violation.rule}${where}: ${violation.message}`;
       });
+
+      const needsHint = new Set<string>([
+        'ITEM_NOT_FOUND',
+        'NO_ITEM',
+        'OVER_CAP',
+        'OVER_AMOUNT',
+      ]);
+
+      if (!outcome.violations.some((v) => needsHint.has(v.rule))) {
+        return messages;
+      }
+
+      const caps = members
+        .map((m) => m.capVnd)
+        .filter((c): c is number => c !== null);
+      const limit =
+        prepared.request.budget.kind === 'individual'
+          ? prepared.request.budget.amountVnd
+          : caps.length > 0
+            ? Math.min(...caps)
+            : Infinity;
+
+      const placeIds = new Set(stops.map((s) => s.place));
+
+      if (context.startingPoint) {
+        placeIds.add(context.startingPoint);
+      }
+
+      const hints: string[] = [];
+
+      for (const placeId of placeIds) {
+        const place = await deps.places.findById(placeId);
+
+        if (!place) {
+          continue;
+        }
+
+        const usable = menuOf(place.menuItems)
+          .filter((e) => e.priceVnd <= limit)
+          .map((e) => `${e.itemId} (${e.priceVnd} VND)`);
+
+        hints.push(
+          usable.length > 0
+            ? `Valid item ids at ${placeId} within the limit: ${usable.join(', ')}. Every member needs one at each stop.`
+            : `${placeId} has no item within the limit: use another place.`,
+        );
+      }
+
+      return [...messages, ...hints];
     },
   };
 }

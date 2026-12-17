@@ -390,4 +390,53 @@ describe('V4 parity with eval.mjs', () => {
       withinCap: true,
     });
   });
+
+  it('V4-P9: the same item twice in one stop is charged twice', () => {
+    // The per-member form of a shared item. The evaluator charges each entry,
+    // so both members pay the full price, exactly as with one shared entry.
+    const plan: RefPlan = {
+      stops: [
+        {
+          place: 'p1',
+          items: [
+            { item: 'm1', for: ['a'] },
+            { item: 'm1', for: ['b'] },
+          ],
+        },
+      ],
+      members: [
+        { id: 'a', cap: null },
+        { id: 'b', cap: null },
+      ],
+      items: [ITEM],
+      groupTotal: 1_000_000,
+    };
+
+    const result = expectParity(plan);
+
+    expect(result.groupTotal).toBe(200_000);
+    expect(result.memberSpending.map((m) => m.amount)).toEqual([
+      100_000, 100_000,
+    ]);
+  });
+
+  it('V4-P10: the same item in two stops is charged in both', () => {
+    const plan: RefPlan = {
+      stops: [
+        { place: 'p1', items: [{ item: 'm1', for: ['a'] }] },
+        { place: 'p1', items: [{ item: 'm1', qty: 2, for: ['a'] }] },
+      ],
+      members: [{ id: 'a', cap: null }],
+      items: [ITEM],
+      groupTotal: 1_000_000,
+    };
+
+    const result = expectParity(plan);
+
+    // 100,000 + 2 x 100,000: every entry contributes.
+    expect(result.groupTotal).toBe(300_000);
+    expect(result.memberSpending).toEqual([
+      { memberId: 'a', amount: 300_000, withinCap: true },
+    ]);
+  });
 });

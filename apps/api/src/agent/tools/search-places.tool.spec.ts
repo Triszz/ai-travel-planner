@@ -168,6 +168,38 @@ describe('search_places', () => {
     expect(r.calls).toHaveLength(0);
   });
 
+  /**
+   * PR#44: the model sent `"10:00:00"` and `"11:00:00"`. The runtime check was
+   * right to reject them, but the model-facing description said nothing about
+   * the format, so the only place the `HH:MM` rule existed was a runtime error.
+   * These tests pin both the accepted/rejected formats and the documented text.
+   */
+  it('SP-13: time accepts 24-hour HH:MM only, never seconds', async () => {
+    const t = searchPlacesTool(repo([place('p001')]));
+
+    expect(
+      await t.run({ date: '2026-12-14', time: '10:00' }, context),
+    ).toMatchObject({ ok: true });
+
+    for (const bad of ['10:00:00', '11:00:00', '9:00', '25:00', '10h00']) {
+      expect(t.parse({ date: '2026-12-14', time: bad })).toMatchObject({
+        ok: false,
+        code: 'INVALID_ARGUMENTS',
+      });
+    }
+  });
+
+  it('SP-14: the model-facing time description states HH:MM without seconds', () => {
+    const tool = searchPlacesTool(repo([]));
+
+    expect(tool.name).toBe('search_places');
+    // The hint lives in the tool description: the argument schema is typed
+    // only as `string`, so nothing else tells the model the format.
+    expect(tool.description).toMatch(/HH:MM/);
+    expect(tool.description).toMatch(/no seconds/i);
+    expect(tool.description).toMatch(/24-hour/);
+  });
+
   it('SP-07: rejects identity arguments', () => {
     const t = searchPlacesTool(repo([]));
 

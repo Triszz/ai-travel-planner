@@ -36,6 +36,19 @@ describe('parseStops', () => {
     ).toMatchObject({ ok: false, code: 'SCHEMA' });
   });
 
+  it('PS-04b: a total or price supplied by the model is a SCHEMA error, never used', () => {
+    for (const key of ['totalVnd', 'total', 'costVnd', 'priceVnd']) {
+      expect(parseStops([{ ...valid, [key]: 1 }])).toMatchObject({
+        ok: false,
+        code: 'SCHEMA',
+      });
+    }
+
+    expect(
+      parseStops([{ ...valid, items: [{ item: 'p001-m1', totalVnd: 1 }] }]),
+    ).toMatchObject({ ok: false, code: 'SCHEMA' });
+  });
+
   it('PS-05: rejects a bad date and a non-requested date format', () => {
     expect(parseStops([{ ...valid, date: '2026-02-30' }])).toMatchObject({
       ok: false,

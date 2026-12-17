@@ -1,0 +1,8 @@
+{
+  "requests": 12,
+  "plans": 12,
+  "failed": [],
+  "toolCalls": 105,
+  "seconds": 386.528,
+  "model": "gemini:gemini-3.5-flash-lite"
+}

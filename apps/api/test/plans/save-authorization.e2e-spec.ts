@@ -20,7 +20,7 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
     ownerId: 'owner-user',
     groupId,
     currentRevisionId: 'revision-001',
-    currentRevisionNumber: 1,
+    currentRevisionNumber: 2,
     status: 'draft' as const,
   };
 
@@ -38,9 +38,9 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
     const revision = {
       id: 'revision-001',
       planId,
-      revisionNumber: 1,
+      revisionNumber: 2,
       content: null,
-      etag: '"plan-550e8400-rev-1"',
+      etag: '"plan-550e8400-rev-2"',
       createdAt: new Date('2026-11-22T10:00:00.000Z'),
     };
 
@@ -64,7 +64,7 @@ describe('POST /api/v1/plans/:planId/save — authorization', () => {
       .post(`/api/v1/plans/${targetPlanId}/save`)
       .set('Authorization', `Bearer ${token}`)
       .set('Idempotency-Key', 'authorization-test-key')
-      .set('If-Match', '"plan-550e8400-rev-1"')
+      .set('If-Match', '"plan-550e8400-rev-2"')
       .set('Content-Type', 'application/json');
   }
 

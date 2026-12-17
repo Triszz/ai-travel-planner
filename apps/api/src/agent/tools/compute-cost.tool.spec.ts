@@ -200,6 +200,17 @@ describe('compute_cost', () => {
     expect(result.ok && result.data.passed).toBe(false);
   });
 
+  it('CC-27: the description tells the model to send an array, not a JSON string', () => {
+    // What the model actually reads: the tool description plus the array
+    // schema. A description that says "JSON string" made the model serialize
+    // the stops, which eval.mjs scores as a wrong call.
+    const t = tool();
+
+    expect(t.description).toContain('stops is an array');
+    expect(t.description).not.toMatch(/JSON string/i);
+    expect(t.arguments.stops).toMatchObject({ kind: 'array' });
+  });
+
   it('CC-07: rejects a missing stops argument and identity keys', () => {
     const t = tool();
 
@@ -543,6 +554,132 @@ describe('compute_cost member aliases (D-2)', () => {
       { memberId: 'u1', amount: 0 },
       { memberId: 'u2', amount: 60_000 },
       { memberId: 'u3', amount: 0 },
+    ]);
+  });
+
+  it('CC-22: the same menu item listed twice is charged twice, not rejected', async () => {
+    // One item charged to two participants as two separate entries. The
+    // evaluator (`eval.mjs:490-497`) charges every entry, so the tool must
+    // too: the price is registered once, each entry is charged.
+    const result = await tool().run(
+      {
+        stops: [
+          {
+            ...stop,
+            items: [
+              { item: 'p001-m1', qty: 1, for: ['me'] },
+              { item: 'p001-m1', qty: 1, for: ['m1'] },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.data.groupTotal).toBe(200_000);
+    expect(result.ok && result.data.perMember).toMatchObject([
+      { memberId: 'u1', amount: 100_000 },
+      { memberId: 'u2', amount: 100_000 },
+    ]);
+  });
+
+  it('CC-23: one shared entry charges the full price to every named member', async () => {
+    // Case A: `for: [me, m1]` is one entry, and each member pays in full.
+    const result = await tool().run(
+      {
+        stops: [
+          { ...stop, items: [{ item: 'p001-m1', qty: 1, for: ['me', 'm1'] }] },
+        ],
+      },
+      context,
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.data.groupTotal).toBe(200_000);
+    expect(result.ok && result.data.perMember).toMatchObject([
+      { memberId: 'u1', amount: 100_000 },
+      { memberId: 'u2', amount: 100_000 },
+    ]);
+  });
+
+  it('CC-24: two entries for one item cost the same as one shared entry', async () => {
+    // Case B: the per-member form and the shared form must agree.
+    const shared = await tool().run(
+      {
+        stops: [
+          { ...stop, items: [{ item: 'p001-m1', qty: 1, for: ['me', 'm1'] }] },
+        ],
+      },
+      context,
+    );
+    const split = await tool().run(
+      {
+        stops: [
+          {
+            ...stop,
+            items: [
+              { item: 'p001-m1', qty: 1, for: ['me'] },
+              { item: 'p001-m1', qty: 1, for: ['m1'] },
+            ],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(shared).toMatchObject({ ok: true });
+    expect(split).toMatchObject({ ok: true });
+    expect(split.ok && split.data.groupTotal).toBe(
+      shared.ok ? shared.data.groupTotal : -1,
+    );
+    expect(split.ok && split.data.perMember).toEqual(
+      shared.ok ? shared.data.perMember : [],
+    );
+  });
+
+  it('CC-25: qty 2 charges the assigned member twice the price', async () => {
+    // Case C.
+    const result = await tool().run(
+      {
+        stops: [{ ...stop, items: [{ item: 'p001-m1', qty: 2, for: ['me'] }] }],
+      },
+      context,
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.data.groupTotal).toBe(200_000);
+    expect(result.ok && result.data.perMember).toMatchObject([
+      { memberId: 'u1', amount: 200_000 },
+      { memberId: 'u2', amount: 0 },
+    ]);
+  });
+
+  it('CC-26: the same item in two stops is charged in both', async () => {
+    // Case D.
+    const result = await tool().run(
+      {
+        stops: [
+          {
+            ...stop,
+            items: [{ item: 'p001-m1', qty: 1, for: ['me'] }],
+          },
+          {
+            ...stop,
+            start: '11:00',
+            end: '12:00',
+            items: [{ item: 'p001-m1', qty: 1, for: ['me'] }],
+          },
+        ],
+      },
+      context,
+    );
+
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && result.data.groupTotal).toBe(200_000);
+    expect(result.ok && result.data.perMember).toMatchObject([
+      { memberId: 'u1', amount: 200_000 },
+      { memberId: 'u2', amount: 0 },
     ]);
   });
 });

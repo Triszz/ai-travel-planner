@@ -1,0 +1,17 @@
+{
+  "requests": 12,
+  "plans": 10,
+  "failed": [
+    {
+      "requestId": "d03",
+      "reason": "incomplete run: Still not valid after 2 repair rounds: CLOSED at stop 1: place p117 does not fit inside one opening period on 2026-12-15; Limit reached: REPAIR_ROUNDS. The plan may be incomplete and is not validated."
+    },
+    {
+      "requestId": "d09",
+      "reason": "incomplete run: Still not valid after 2 repair rounds: TRAVEL_TIME at stop 1: 7 min needed, gap is 0 min; Limit reached: REPAIR_ROUNDS. The plan may be incomplete and is not validated."
+    }
+  ],
+  "toolCalls": 110,
+  "seconds": 385.546,
+  "model": "gemini:gemini-3.5-flash-lite"
+}

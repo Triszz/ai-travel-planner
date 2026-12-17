@@ -228,7 +228,7 @@ describe('calculateBudget', () => {
     );
   });
 
-  it('BUDGET-011: rejects duplicate backend prices for the same item', () => {
+  it('BUDGET-011: rejects conflicting backend prices for the same item', () => {
     const input = createInput({
       pricedItems: [
         {
@@ -247,6 +247,45 @@ describe('calculateBudget', () => {
     expect(() => calculateBudget(input)).toThrow(
       new BudgetCalculationError('duplicate-item-price'),
     );
+  });
+
+  it('BUDGET-011b: the same item registered twice at the same price is not an error', () => {
+    // The schedule may name one item in several entries; the registration is
+    // deduplicated, the charging is not (eval.mjs charges every entry).
+    const input = createInput({
+      schedule: {
+        days: [
+          {
+            date: '2026-11-28',
+            stops: [
+              {
+                placeId: 'place-001',
+                startAt: '2026-11-28T08:00:00+07:00',
+                endAt: '2026-11-28T09:30:00+07:00',
+                selectedItems: [
+                  { itemId: 'item-001', quantity: 1, memberIds: ['user-a'] },
+                  { itemId: 'item-001', quantity: 1, memberIds: ['user-b'] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      pricedItems: [
+        { placeId: 'place-001', itemId: 'item-001', unitPriceVnd: 100_000 },
+        { placeId: 'place-001', itemId: 'item-001', unitPriceVnd: 100_000 },
+      ],
+    });
+
+    const result = calculateBudget(input);
+
+    // Each entry is charged on its own: a and b pay 100,000 each.
+    expect(result.groupTotal).toBe(200_000);
+    expect(result.memberSpending).toEqual([
+      { memberId: 'user-a', amount: 100_000, withinCap: true },
+      { memberId: 'user-b', amount: 100_000, withinCap: true },
+      { memberId: 'user-c', amount: 0, withinCap: true },
+    ]);
   });
 
   it('BUDGET-012: rejects duplicate active group members', () => {

@@ -1,0 +1,100 @@
+name: Eval
+
+# The eval gate (PA#4). It runs the real agent CLI against the real model and
+# scores the result with the published evaluator. A failed bar fails the job.
+#
+# - Pull request: a subset, so a PR finishes in a few minutes.
+# - Tag (pa*): the full dev set plus the private set.
+# - Manual: the full dev set plus the private set.
+#
+# The model key is a repository secret (GEMINI_API_KEY) and is never echoed.
+
+on:
+  pull_request:
+  push:
+    tags: ["pa*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The model is reached only from the backend CLI, never from the web app.
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      # The dataset the API reads by default.
+      DATA_DIR: ${{ github.workspace }}/data
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Versions
+        run: node -v && npm -v
+      - name: Install
+        run: npm ci
+      - name: Require the model key
+        # A run without a key would "pass" nothing: fail before any work.
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is not set as a repository secret."
+            exit 1
+          fi
+      - name: Build the API
+        run: npm run build --workspace=api
+      - name: Choose the request set
+        id: set
+        run: |
+          mkdir -p eval-out
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            # Subset: the first three dev requests, so the PR stays quick.
+            # The evaluator is given the same subset, so no plan is "missing".
+            head -n 3 travel-eval/dev-set/requests.jsonl > eval-out/dev-requests.jsonl
+          else
+            cp travel-eval/dev-set/requests.jsonl eval-out/dev-requests.jsonl
+          fi
+          echo "dev-requests=eval-out/dev-requests.jsonl" >> "$GITHUB_OUTPUT"
+      - name: Generate plans · dev set
+        run: |
+          npm run agent:run --workspace=api -- \
+            --data ../../data \
+            --requests ../../${{ steps.set.outputs.dev-requests }} \
+            --out ../../eval-out/dev
+      - name: Evaluate · dev set
+        run: |
+          node travel-eval/eval.mjs \
+            --data data \
+            --requests ${{ steps.set.outputs.dev-requests }} \
+            --plans eval-out/dev/plans.jsonl \
+            --tools eval-out/dev/tool-log.jsonl \
+            --json eval-out/dev/eval.json
+      - name: Generate plans · private set
+        run: |
+          npm run agent:run --workspace=api -- \
+            --data ../../data \
+            --requests ../../travel-eval/private-requests.jsonl \
+            --out ../../eval-out/private
+      - name: Evaluate · private set
+        run: |
+          node travel-eval/eval.mjs \
+            --data data \
+            --requests travel-eval/private-requests.jsonl \
+            --plans eval-out/private/plans.jsonl \
+            --tools eval-out/private/tool-log.jsonl \
+            --json eval-out/private/eval.json
+      - name: Upload the evidence
+        # Always: a failed run is exactly when its logs are needed.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ github.event_name }}-${{ github.sha }}
+          path: eval-out/
+          if-no-files-found: warn
