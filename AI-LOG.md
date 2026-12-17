@@ -626,6 +626,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Changed:** `agent/loop/run-log.ts` is the one place that decides what a logged run may say (ids, outcome, tool names and ok flags, repair rounds, duration; never a prompt, a model output or a tool result). A tool name the model invented is logged as `UNKNOWN_TOOL`, not echoed, and the call list is capped at the loop's own 12. `agent-loop.ts` emits exactly one entry on **every** exit path (completed, limit hit, provider error, duplicate ids), and a throwing sink never fails the run. `agent/http/run-log.sink.ts` appends the line to `AGENT_RUN_LOG_PATH` (default `apps/api/logs/agent-runs.jsonl`, git-ignored). `planning-run.service.ts` and `agent.module.ts` pass the identity and the sink through.
 
 **Rejected:**
+
 - Logging the prompt or the tool results. They carry user words and place data, and the rubric reads prompts in the run log for names and emails.
 - Making the sink mandatory or letting a write failure fail the run: the log is evidence, not a dependency.
 - A separate log id from the response id: two ids for one run cannot be matched.
@@ -646,6 +647,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Decisions (also in `docs/DECISIONS.md`, M5-A to M5-E):** The draft is a persisted plan revision, not an in-memory run, so confirmation 1 and confirmation 2 can be separate requests. Privacy before Save is enforced by ownership: any other caller, member or not, gets the same `404 plan-not-found`, so a draft's existence is not revealed. No new contract document was written; the endpoint shapes follow the existing Save contract and its test matrix. The web client got a minimal sign-in page that keeps the token in an http-only cookie.
 
 **Changed:**
+
 - `plans/plan-id.ts`: UUID and strong-ETag validation, shared by the controller and the service.
 - `plans/plan-draft.service.ts`: create, read, edit (new revision, new strong ETag, `If-Match` required) and the group publication list. A stale ETag is `412` with the current ETag in the header; an archived or deleted plan is `409`. The cost preview comes from the existing `calculateBudget`, never from a model.
 - `plans/plans.controller.ts`: `POST /plans`, `GET /plans/:planId`, `PATCH /plans/:planId`. The ETag is set explicitly, because Express otherwise replaces a strong revision ETag with a weak body hash.
@@ -655,6 +657,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 - Tests: `test/plans/draft-lifecycle.e2e-spec.ts`, 22 cases (D-01 to D-22): creation and revision 1, strict body validation, foreign group 404, owner-only read, other member and stranger both 404, malformed id, backend cost preview, missing price, `428` without `If-Match`, `412` with a stale one, revision increment, pin/remove effect, archived `409`, empty publications before Save, visible after Save, non-member 404, and Save validating the user-edited revision rather than the agent's original output.
 
 **Rejected:**
+
 - Keeping the draft in memory: confirmation 1 and 2 are two requests, and the rubric requires the other member to be unable to read it before Save.
 - `403` for another member's draft: it would confirm that the plan exists.
 - Saving straight from the agent output: the user must be able to pin, remove and retime stops, and Save must validate what they saw.
@@ -676,12 +679,14 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Kept:** The existing production pieces, unchanged: the `AgentLoop` (limits, repair rounds, deadline), the seven-tool `ToolRegistry`, `buildToolRegistry`/`buildDraftValidator` from `agent.composition.ts`, `DefaultPlanValidator`, `calculateBudget`, the strict dataset parser, and the weather/travel-matrix loaders. The CLI is an adapter that composes them, not a second agent.
 
 **Changed:**
+
 - `agent/loop/agent-loop.ts`: one optional `onToolCall` observer, called at the point a call is dispatched with the model's raw arguments and the registry's own outcome (`seq`, `id`, `name`, `arguments`, `ok`, `code`). A throwing observer never fails a run. This is what makes the tool log real rather than reconstructed.
-- `agent/domain/tool-arguments.ts` and the `stops` argument of `compute_cost`/`validate_plan`: `stops` is now declared to the model as an array (`kind: 'array'`), matching `travel-eval/README.md` and `eval.mjs`, which score a JSON *string* as a wrongly structured call. The parser still accepts both an array and JSON text.
+- `agent/domain/tool-arguments.ts` and the `stops` argument of `compute_cost`/`validate_plan`: `stops` is now declared to the model as an array (`kind: 'array'`), matching `travel-eval/README.md` and `eval.mjs`, which score a JSON _string_ as a wrongly structured call. The parser still accepts both an array and JSON text.
 - `agent/port/gemini-model-provider.ts`: translates an array argument into a Gemini `ARRAY` schema.
 - New `cli/` module: `cli-arguments.ts` (strict flags), `requests.ts` (the request contract, mirroring the evaluator's validation), `offline-data.ts` (places, menu, travel matrix and weather from `--data` only), `cli-identity.ts` (request members to stored ids to aliases), `plan-record.ts` (`plans.jsonl` records, costed by `calculateBudget`), `tool-log.ts` (`tool-log.jsonl` lines), `retrying-model.ts` (bounded 429 backoff), `agent-run.cli.ts` (the orchestrator) and `agent-run.ts` (the entry point), plus the `agent:run` script.
 
 **Rejected:**
+
 - A separate evaluation-only planner: it would not exercise the real agent.
 - Reading weather from a live API, or falling back to it: the rubric requires the data folder, so no live provider is composed into the CLI at all.
 - Making the request's member ids the stored user ids: the agent's aliases are `me`, `m1`, ... and the dev set names its members `m1`, `m2`, ..., so the two vocabularies would silently collide and charge the wrong member. The CLI derives `cli-<requestId>-<memberId>` instead and maps back explicitly.
@@ -703,10 +708,12 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Kept:** All production code. The assistant first said the plan/group/user repositories were still in memory; the team corrected it (they are Prisma-backed in production; only Save idempotency records use `InMemoryStore`). After reading `*.module.ts` the assistant agreed.
 
 **Changed:**
+
 - Added `apps/api/Dockerfile`, `apps/web/Dockerfile`, `docker-compose.prod.yml`, `deploy.env.example`, `.dockerignore`: migrate, import `data/` (idempotent), then serve; the key is an API-container variable only.
 - Added `PA3.md`; rewrote `SELF_ASSESSMENT_REPORT.md` for PA#3 (the PA#2 one moved to `docs/SELF_ASSESSMENT_PA2.md`).
 
 **Rejected:**
+
 - Claiming rubric scores for the deployment before trying it: the claims for criteria 1, 4 and 6 carry `<FILL>` marks until checked on the live site and in `git log`.
 - Inferring "in memory" from the existence of `in-memory-*` files: wiring in the modules is the evidence, not file names.
 
@@ -723,6 +730,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Kept:** All production code of M1–M7. The repositories of users, groups, invites, plans, revisions and publications are Prisma-backed in production (only Save idempotency records use `InMemoryStore`).
 
 **Changed:**
+
 - `apps/api/Dockerfile` (+ `.dockerignore`, `docker-compose.prod.yml`, `deploy.env.example`): build the API image; the container runs from `/app/apps/api` so that `../../data` resolves.
 - `plans.module.ts`, `agent.module.ts`: the reference-data folder can be set with `DATA_DIR`; the default is unchanged.
 - `run-log.sink.ts`: with `AGENT_RUN_LOG_STDOUT=1` the run-log line is also written to stdout, because a hosted container's file system is not a log.
@@ -730,12 +738,14 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 - `PA3.md`, `SELF_ASSESSMENT_REPORT.md` rewritten for PA#3.
 
 **Rejected:**
+
 - The assistant's first claim that the plan, group and user repositories were still in memory: it came from the existence of `in-memory-*` files; the team corrected it and the module wiring confirmed Prisma.
 - Running the import at every container start: a failed import then hides the API's own errors; the import is run once from a workstation.
 - Disabling TLS verification globally (`NODE_TLS_REJECT_UNAUTHORIZED=0`): kept only as a last resort; the connection string option was used instead.
 - Claiming rubric scores for the live deployment before trying it: rows 1, 3, 4 and 6 carry `<FILL>` marks until checked.
 
 **Found by running, not by reading:**
+
 - The first Dockerfile started `node` from `/app`, so `process.cwd()/../../data` pointed to `/data`; found by reading how the data folder is located, before the first deploy.
 - On Render the first deploy failed with `self-signed certificate in certificate chain` when the API's driver connected to the Supabase pooler; `prisma migrate` worked, the `pg` adapter did not. Fixed with the connection-string option `uselibpqcompat=true&sslmode=require`.
 - The import from a workstation in Vietnam to a database in Europe failed with Prisma error `P2028` (transaction expired after 5000 ms); the dataset import is one transaction of about 1,900 upserts.
@@ -753,12 +763,14 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Kept:** `travel-eval/eval.mjs` and the dev set (hashes still CE6C207A...BFF559 and 893A0B69...D9A1EA), `travel-eval/private-requests.jsonl`, every evaluator threshold, the 2 repair rounds, 12 tool calls and 90 s limits, and the real-model CI workflow.
 
 **Changed:**
+
 - `agent-run.cli.ts`: a run whose status is not `completed` is now recorded in `failed[]` with its status and the loop's warnings, and its draft is no longer written to `plans.jsonl`.
 - `search-places.tool.ts`: the model-facing description now states that `time` is 24-hour `HH:MM` with no seconds.
 - `stops-arguments.ts` (`STOPS_SHAPE_HINT`): now states that `start`/`end` are 24-hour `HH:MM` and that `end` must be after `start`.
 - `agent-run.cli.spec.ts`, `agent.composition.validate-plan.spec.ts`, `search-places.tool.spec.ts`: regression tests (RN-19, RN-20, RN-22, BD-01..05, SP-13/14). Corrected later: RN-21 was removed and RN-22 added, see the 2026-12-16 review follow-up entry.
 
 **What the evidence showed:**
+
 - The three missing plans are three different outcomes, not one: `pr-02` was the model inventing item `p037-t1` (correctly rejected); `pr-03`/`pr-04` ended with no usable draft. Their underlying cause is not established by the log, so it stays unresolved.
 - `pr-07`, `pr-08` and `pr-11` were logged `(incomplete)` and still scored. That is the persistence defect: the CLI printed the status but never checked it.
 - The cap rule was already enforced in the draft validator (`plan-rules.ts` compares every member to the lowest cap, and 0 VND is a real cap). The earlier audit claim that it was missing was corrected here by testing the real path (BD-01..05). So the OVER_CAP violations were a consequence of saving incomplete plans, not a second budget bug.
@@ -768,6 +780,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **By hand:** `npm test` 1534 tests in 95 files pass; `npm run format:check`, `npm run typecheck`, `npm run build --workspace=api` and `npm run lint --workspace=web` pass.
 
 **Rejected:**
+
 - Retuning the evaluator, the thresholds or the private requests: the failing inputs stay as they are.
 - Retrying more aggressively: backoff already sits inside the 90 s limit, and the failure is latency, not lost requests.
 - Adding parallelism to shorten the wall clock: it risks rate limits and cross-request interference for no proven gain.
@@ -803,6 +816,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Evidence examined:** `logs_134372001732` (the "Generate plans · private set" and "Evaluate · private set" steps) and `eval-pull_request-aab02b3d94117b1d16fb5f8d2e2ff2ca64dc4f18` (`private/{plans,tool-log}.jsonl`, `private/{run-summary,eval}.json`, `dev/*`), plus `private-requests.jsonl`, `data/menu_items.json`, `gemini-model-provider.ts`, `retrying-model.ts`, `agent-loop.ts`, `agent-run.cli.ts`.
 
 **Found by reading the evidence, not by assuming:**
+
 - `pr-08` did not fail on planning: 11 tool calls all succeeded, and the next model call returned HTTP 503. `gemini-model-provider.ts` maps `>= 500` to `UNAVAILABLE`, and `retrying-model.ts` retries only `RATE_LIMITED` by design. The run ended `incomplete`, and the CLI correctly refused to persist its draft. That is a transient upstream failure, not an application defect.
 - `pr-11` has a member `m1` capped at 0 VND, so `m1` may take only free items. The model chose `p128` and `p117`, which have no free item at all (every item costs 35,000 VND or more), and charged `m1` 39,000 and 95,000 VND. After 2 repair rounds the loop ended `REPAIR_ROUNDS`. The cap is legitimate and the rule is correctly enforced: the request is satisfiable (68 of 150 places, including the starting point `p079`, have a free item), but the model did not find one.
 - Both failures were already 0 in the run's other metrics: budget overages 0, tool structure 118/118, p90 50.39 s, slowest 57.507 s, most calls 12.
@@ -824,6 +838,7 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Evidence examined:** `logs_134372001732`, artifact `eval-pull_request-aab02b3d94117b1d16fb5f8d2e2ff2ca64dc4f18` (`private/{run-summary,eval}.json`, `private/tool-log.jsonl`), `PA#4 rubric` PDF, `retrying-model.ts`, `agent-loop.ts`, `compute-cost.tool.ts`, `budget-calculator.ts`, `get-profile.tool.ts`, the installed `@google/genai` v3.9.0 `dist/index.cjs`, and `data/menu_items.json`.
 
 **Found:**
+
 - `pr-08`: 11 successful tool calls, then HTTP 503. The SDK's own retry is inert because `retryOptions` is never configured (`httpOptions` carries only `timeout`), and our wrapper retried only `RATE_LIMITED`. The run ended `incomplete` and was correctly not persisted.
 - `pr-11`: two `compute_cost` calls returned `NO_DATA` because the model listed the same item twice in one stop (`p128-m1` for `me` and for `m1`), and `budget-calculator.ts` throws `duplicate-item-price`, which the tool's bare `catch` hid. The final draft still charged `m1` (cap 0 VND) 134,000 VND, so 2 repair rounds ended in `REPAIR_ROUNDS`.
 
@@ -844,14 +859,17 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Asked for:** verify the `get_profile` data-boundary test (`GP-11b`) with a real failure demonstration, then fix `AL-11` in `agent-loop.spec.ts` so its title no longer claims a guarantee that its test layer cannot prove.
 
 **Changed:**
+
 - `apps/api/src/agent/tools/get-profile.tool.spec.ts` (commit `1ed4597`): added `GP-11b`, passing a `GroupMember` row carrying `email: 'leak@example.com'`, `displayName: 'Leaky Name'`, and `passwordHash: 'argon2-secret'` into `getProfileTool` and asserting none of those values appear in the serialized result.
 - `apps/api/src/agent/loop/agent-loop.spec.ts`: renamed `AL-11` from `'AL-11: no prompt or result carries a name, an email or a secret'` to `'AL-11: the loop sends no secret-looking text of its own (the name/email guarantee is GP-11b)'`. Previously `AL-11` ran `AgentLoop` with `{ userId: 'u1', groupId: null }` and a fake `ToolRegistry` whose stub tools contain no names, emails, or hashes—so `AL-11` could never fail if a repository row leaked PII through `get_profile`.
 
 **Rejected:**
+
 - Leaving `AL-11` under its original name as if it proved the no-name/no-email privacy boundary: at the loop layer with stubbed tools, the assertion `not.toContain('@')` was unfalsifiable for repository PII leaks and masked the missing coverage at the tool layer.
 - Deleting `AL-11` altogether: keeping it under an honest scope still checks that the loop's own prompt/result wrapper emits no secret-looking tokens (`apiKey`, `sk-`, `@`), while pointing explicitly to `GP-11b` for the repository PII boundary.
 
 **Checked by running, not by reading:**
+
 - `GP-11b` failure proof: temporarily spreading `...target` into the `return ok({ ... })` payload of `apps/api/src/agent/tools/get-profile.tool.ts` caused `GP-11b` to fail (`1 failed | 23 passed`) at `expect(serialized).not.toContain('leak@example.com')` with `result.ok === true`, then `get-profile.tool.ts` was restored via `git checkout --`.
 - Verified `agent-loop` tests, formatting, typecheck, and lint after renaming `AL-11`.
 
@@ -862,16 +880,38 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Asked for:** enforce confirmation 1 before `POST /api/v1/plans/:planId/save` with minimal code/schema impact, verify with test-first + mutation check, and fix any older tests broken by the gate.
 
 **Changed:**
+
 - `apps/api/test/plans/draft-lifecycle.e2e-spec.ts` (commit `3973688`): added `G-01` (saving an untouched revision-1 draft returns `409 PLACES_NOT_CONFIRMED` and publishes nothing) and `G-02` (saving after a `PATCH` returns `201`). Observed `G-01` red (`expected 201 to be 409`) and `G-02` green before implementation.
-- `apps/api/src/plans/plans.controller.ts` (commit `e5bab59`): rejected `revision.revisionNumber < 2` with `409 PLACES_NOT_CONFIRMED` (`type: 'places-not-confirmed'`). Initially placed the check right after the `412` revision check; full E2E (`npm run test:e2e --workspace=api`) failed 4 of 462 tests (`D-19`, `AUTHZ-001`, `AUTHZ-007`, `AUTHZ-008`). Moved the `revisionNumber < 2` check *after* the `archived`/`deleted` `PLAN_STATE_CONFLICT` check (still before `planValidator.validate`), updated `D-19` to perform confirmation 1 (`patchPlan`) before `savePlan`, and updated the `save-authorization.e2e-spec.ts` fixture from revision 1 (`plan-550e8400-rev-1`) to revision 2 (`plan-550e8400-rev-2`).
+- `apps/api/src/plans/plans.controller.ts` (commit `e5bab59`): rejected `revision.revisionNumber < 2` with `409 PLACES_NOT_CONFIRMED` (`type: 'places-not-confirmed'`). Initially placed the check right after the `412` revision check; full E2E (`npm run test:e2e --workspace=api`) failed 4 of 462 tests (`D-19`, `AUTHZ-001`, `AUTHZ-007`, `AUTHZ-008`). Moved the `revisionNumber < 2` check _after_ the `archived`/`deleted` `PLAN_STATE_CONFLICT` check (still before `planValidator.validate`), updated `D-19` to perform confirmation 1 (`patchPlan`) before `savePlan`, and updated the `save-authorization.e2e-spec.ts` fixture from revision 1 (`plan-550e8400-rev-1`) to revision 2 (`plan-550e8400-rev-2`).
 
 **Rejected:**
+
 - Changing `AUTHZ-007` or `AUTHZ-008` assertions or relying on fixture edits alone to hide the check-ordering issue: an archived or deleted plan must still report `409 PLAN_STATE_CONFLICT` (stored for idempotent replay) ahead of `PLACES_NOT_CONFIRMED`.
 - Adding a Prisma schema column or migration for confirmation state: `PATCH` already increments `revisionNumber` from `1` to `>= 2`.
 - Using `git add -A apps/api` when committing `e5bab59`: staged only `plans.controller.ts` and `apps/api/test/plans` so unrelated uncommitted work stayed out of the feature commit.
 
 **Checked by running, not by reading:**
+
 - After moving the gate and updating the fixtures (before commit `e5bab59`): `format:check`, `typecheck`, `lint` (`0 errors`, 2 pre-existing warnings), `npm test` (`78` unit files / `1092` tests pass; `17` e2e files / `462` tests pass — `4 failed` dropped to `0 failed`).
 - Mutation check after commit `e5bab59`: temporarily removing `if (revision.revisionNumber < 2)` made `G-01` fail (`expected 201 to be 409`, `1 failed | 23 passed`); `git restore` restored `plans.controller.ts` and `draft-lifecycle.e2e-spec.ts` returned to `24 passed (24)`.
 
 **Remaining limitations:** `revisionNumber >= 2` proves the owner sent at least one `PATCH` confirmation via the API after draft creation, but does not distinguish confirmation 1 from confirmation 2; deployment still needs a redeploy before live-site verification.
+
+## 2026-12-17 - PA#4: repair hints missing `OVER_CAP` / `OVER_AMOUNT`
+
+**Tool:** Antigravity (Gemini) + teammate eval review.
+
+**Asked for:** fix `pr-11` still failing on CI eval after adding `spendingLimitLine` and `ITEM_NOT_FOUND`/`NO_ITEM` hints.
+
+**Changed:**
+
+- `apps/api/src/agent/http/agent.composition.ts` (`buildDraftValidator`): the initial AI-suggested hint guard only checked `ITEM_NOT_FOUND` and `NO_ITEM`, omitting `OVER_CAP` and `OVER_AMOUNT`. When the model picked a paid item (e.g. 27,000 VND) under a 0 VND cap, the repair message reported `OVER_CAP` without listing the usable 0 VND item ids. Expanded the guard to `needsHint = new Set(['ITEM_NOT_FOUND', 'NO_ITEM', 'OVER_CAP', 'OVER_AMOUNT'])`.
+- `apps/api/src/agent/http/agent.composition.validate-plan.spec.ts`: added `BD-08` (cap 0 VND with a paid item > 0 VND) and confirmed it failed before updating `needsHint`, then passed afterward.
+
+**Rejected:**
+
+- Modifying or deleting `pr-11` in `travel-eval/private-requests.jsonl` to make the eval pass.
+
+**Checked by running, not by reading:**
+
+- Confirmed `BD-08` failed (`1 failed | 16 passed`) before expanding `needsHint`, then ran `format:check`, `typecheck`, `lint`, and `npm test` after the fix.
