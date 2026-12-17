@@ -519,24 +519,48 @@ export function buildDraftValidator(
         return `${violation.rule}${where}: ${violation.message}`;
       });
 
-      if (!outcome.violations.some((v) => v.rule === 'ITEM_NOT_FOUND')) {
+      if (
+        !outcome.violations.some(
+          (v) => v.rule === 'ITEM_NOT_FOUND' || v.rule === 'NO_ITEM',
+        )
+      ) {
         return messages;
       }
 
-      const hints = new Set<string>();
+      const caps = members
+        .map((m) => m.capVnd)
+        .filter((c): c is number => c !== null);
+      const limit =
+        prepared.request.budget.kind === 'individual'
+          ? prepared.request.budget.amountVnd
+          : caps.length > 0
+            ? Math.min(...caps)
+            : Infinity;
 
-      for (const stop of stops) {
-        const place = await deps.places.findById(stop.place);
+      const placeIds = new Set(stops.map((s) => s.place));
+
+      if (context.startingPoint) {
+        placeIds.add(context.startingPoint);
+      }
+
+      const hints: string[] = [];
+
+      for (const placeId of placeIds) {
+        const place = await deps.places.findById(placeId);
 
         if (!place) {
           continue;
         }
 
-        const ids: string[] = menuOf(place.menuItems).map((e) => e.itemId);
+        const usable = menuOf(place.menuItems)
+          .filter((e) => e.priceVnd <= limit)
+          .map((e) => `${e.itemId} (${e.priceVnd} VND)`);
 
-        if (stop.items.some((i) => !ids.includes(i.item))) {
-          hints.add(`Valid item ids at ${stop.place}: ${ids.join(', ')}`);
-        }
+        hints.push(
+          usable.length > 0
+            ? `Valid item ids at ${placeId} within the limit: ${usable.join(', ')}. Every member needs one at each stop.`
+            : `${placeId} has no item within the limit: use another place.`,
+        );
       }
 
       return [...messages, ...hints];
