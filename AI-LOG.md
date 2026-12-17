@@ -836,3 +836,42 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Rejected:** treating a 0 VND cap as no cap; hardcoding pr-11 or free places; putting caps in the prompt; a deterministic fallback builder (none exists); a second retry layer around the SDK's.
 
 **Remaining limitations:** `pr-11` may still fail on the model side; a paid rerun was not launched.
+
+## 2026-12-17 - PA#4: fixing unfalsifiable privacy test AL-11 and adding GP-11b
+
+**Tool:** Antigravity (Gemini), as an AI coding assistant in this repository.
+
+**Asked for:** verify the `get_profile` data-boundary test (`GP-11b`) with a real failure demonstration, then fix `AL-11` in `agent-loop.spec.ts` so its title no longer claims a guarantee that its test layer cannot prove.
+
+**Changed:**
+- `apps/api/src/agent/tools/get-profile.tool.spec.ts` (commit `1ed4597`): added `GP-11b`, passing a `GroupMember` row carrying `email: 'leak@example.com'`, `displayName: 'Leaky Name'`, and `passwordHash: 'argon2-secret'` into `getProfileTool` and asserting none of those values appear in the serialized result.
+- `apps/api/src/agent/loop/agent-loop.spec.ts`: renamed `AL-11` from `'AL-11: no prompt or result carries a name, an email or a secret'` to `'AL-11: the loop sends no secret-looking text of its own (the name/email guarantee is GP-11b)'`. Previously `AL-11` ran `AgentLoop` with `{ userId: 'u1', groupId: null }` and a fake `ToolRegistry` whose stub tools contain no names, emails, or hashes—so `AL-11` could never fail if a repository row leaked PII through `get_profile`.
+
+**Rejected:**
+- Leaving `AL-11` under its original name as if it proved the no-name/no-email privacy boundary: at the loop layer with stubbed tools, the assertion `not.toContain('@')` was unfalsifiable for repository PII leaks and masked the missing coverage at the tool layer.
+- Deleting `AL-11` altogether: keeping it under an honest scope still checks that the loop's own prompt/result wrapper emits no secret-looking tokens (`apiKey`, `sk-`, `@`), while pointing explicitly to `GP-11b` for the repository PII boundary.
+
+**Checked by running, not by reading:**
+- `GP-11b` failure proof: temporarily spreading `...target` into the `return ok({ ... })` payload of `apps/api/src/agent/tools/get-profile.tool.ts` caused `GP-11b` to fail (`1 failed | 23 passed`) at `expect(serialized).not.toContain('leak@example.com')` with `result.ok === true`, then `get-profile.tool.ts` was restored via `git checkout --`.
+- Verified `agent-loop` tests, formatting, typecheck, and lint after renaming `AL-11`.
+
+## 2026-12-17 - PA#4: enforcing confirmation 1 before Save (`409 PLACES_NOT_CONFIRMED`)
+
+**Tool:** Antigravity (Gemini) + teammate design review.
+
+**Asked for:** enforce confirmation 1 before `POST /api/v1/plans/:planId/save` with minimal code/schema impact, verify with test-first + mutation check, and fix any older tests broken by the gate.
+
+**Changed:**
+- `apps/api/test/plans/draft-lifecycle.e2e-spec.ts` (commit `3973688`): added `G-01` (saving an untouched revision-1 draft returns `409 PLACES_NOT_CONFIRMED` and publishes nothing) and `G-02` (saving after a `PATCH` returns `201`). Observed `G-01` red (`expected 201 to be 409`) and `G-02` green before implementation.
+- `apps/api/src/plans/plans.controller.ts` (commit `e5bab59`): rejected `revision.revisionNumber < 2` with `409 PLACES_NOT_CONFIRMED` (`type: 'places-not-confirmed'`). Initially placed the check right after the `412` revision check; full E2E (`npm run test:e2e --workspace=api`) failed 4 of 462 tests (`D-19`, `AUTHZ-001`, `AUTHZ-007`, `AUTHZ-008`). Moved the `revisionNumber < 2` check *after* the `archived`/`deleted` `PLAN_STATE_CONFLICT` check (still before `planValidator.validate`), updated `D-19` to perform confirmation 1 (`patchPlan`) before `savePlan`, and updated the `save-authorization.e2e-spec.ts` fixture from revision 1 (`plan-550e8400-rev-1`) to revision 2 (`plan-550e8400-rev-2`).
+
+**Rejected:**
+- Changing `AUTHZ-007` or `AUTHZ-008` assertions or relying on fixture edits alone to hide the check-ordering issue: an archived or deleted plan must still report `409 PLAN_STATE_CONFLICT` (stored for idempotent replay) ahead of `PLACES_NOT_CONFIRMED`.
+- Adding a Prisma schema column or migration for confirmation state: `PATCH` already increments `revisionNumber` from `1` to `>= 2`.
+- Using `git add -A apps/api` when committing `e5bab59`: staged only `plans.controller.ts` and `apps/api/test/plans` so unrelated uncommitted work stayed out of the feature commit.
+
+**Checked by running, not by reading:**
+- After moving the gate and updating the fixtures (before commit `e5bab59`): `format:check`, `typecheck`, `lint` (`0 errors`, 2 pre-existing warnings), `npm test` (`78` unit files / `1092` tests pass; `17` e2e files / `462` tests pass — `4 failed` dropped to `0 failed`).
+- Mutation check after commit `e5bab59`: temporarily removing `if (revision.revisionNumber < 2)` made `G-01` fail (`expected 201 to be 409`, `1 failed | 23 passed`); `git restore` restored `plans.controller.ts` and `draft-lifecycle.e2e-spec.ts` returned to `24 passed (24)`.
+
+**Remaining limitations:** `revisionNumber >= 2` proves the owner sent at least one `PATCH` confirmation via the API after draft creation, but does not distinguish confirmation 1 from confirmation 2; deployment still needs a redeploy before live-site verification.
