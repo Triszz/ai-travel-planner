@@ -806,7 +806,7 @@ describe('AgentLoop', () => {
 
     expect(
       assistant?.role === 'assistant' &&
-      assistant.toolCalls?.map((call) => call.id),
+        assistant.toolCalls?.map((call) => call.id),
     ).toEqual(['c1', 'c2']);
 
     const toolMessages = second.filter((message) => message.role === 'tool');
