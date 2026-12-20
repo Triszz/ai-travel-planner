@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { ApiError, getPlace } from "../../../lib/api";
+import { ApiError, getPlace, getSavedPlaces } from "../../../lib/api";
 import { formatVnd } from "../../../lib/format";
 import { messageForProblem } from "../../../lib/problems";
 import { WEEKDAYS } from "../../../lib/constants";
@@ -10,6 +10,9 @@ import { Attribution } from "../../../components/attribution";
 import { PlaceImage } from "../../../components/travel/place-image";
 import { Badge } from "../../../components/ui/badge";
 import { ErrorState } from "../../../components/ui/error-state";
+import { SubmitButton } from "../../../components/ui/submit-button";
+import { getAccessToken } from "../../../lib/session";
+import { toggleSavedPlaceAction } from "../actions";
 
 export const metadata: Metadata = {
   title: "Chi tiết địa điểm",
@@ -77,6 +80,20 @@ export default async function PlaceDetailPage({
 
   const { place, menuItems, openingHours } = detail;
 
+  // The want-to-go state is per member, so it needs the session. The page
+  // itself stays public: a visitor who is not signed in simply sees the
+  // button, and the action sends them to sign in first. A failure here must
+  // not hide the place, so it degrades to "not saved".
+  const token = await getAccessToken();
+  const saved =
+    token === null
+      ? false
+      : await getSavedPlaces(token)
+          .then((list) =>
+            list.items.some((entry) => entry.placeId === place.id),
+          )
+          .catch(() => false);
+
   const weekdayLabels = new Map<string, string>(
     WEEKDAYS.map((weekday) => [weekday.value, weekday.label]),
   );
@@ -137,6 +154,28 @@ export default async function PlaceDetailPage({
             {place.nameEn}
           </p>
         )}
+
+        {/* Want-to-go: one place, one entry, toggled in place. */}
+        <form action={toggleSavedPlaceAction} className="mt-4">
+          <input type="hidden" name="placeId" value={place.id} />
+          <input
+            type="hidden"
+            name="intent"
+            value={saved ? "remove" : "save"}
+          />
+          <SubmitButton
+            variant={saved ? "secondary" : "primary"}
+            pendingLabel={saved ? "Đang bỏ..." : "Đang lưu..."}
+          >
+            {saved ? "Đã lưu · Bỏ khỏi danh sách" : "Muốn ghé"}
+          </SubmitButton>
+          <Link
+            href="/places/mine"
+            className="ml-3 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Địa điểm của tôi
+          </Link>
+        </form>
       </header>
 
       {/* 4-5. Description beside the facts */}

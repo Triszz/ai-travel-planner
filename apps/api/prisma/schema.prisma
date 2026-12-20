@@ -42,10 +42,33 @@ model Place {
 
   openingPeriods PlaceOpeningPeriod[]
   menuItems      MenuItem[]
+  savedBy        SavedPlace[]
 
   @@index([category])
   @@index([district])
   @@index([priceLevel])
+}
+
+/// A place a member put on their want-to-go list (PA#5 "your places").
+///
+/// This is an intention, not a visit: a check-in is a different fact and is
+/// not modelled here. The pair (userId, placeId) is the primary key, so saving
+/// the same place twice cannot create a second row - the product has one
+/// entry per place per member.
+///
+/// No name or email is copied here: the member is a `userId`, and the place is
+/// a dataset id.
+model SavedPlace {
+  userId    String
+  placeId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's places newest first without scanning the table.
+  @@index([userId, createdAt])
 }
 
 /// One opening period of a place.
@@ -98,6 +121,8 @@ model User {
   planningRequests PlanningRequest[]
   /// The member's interest profile, one row per member. Empty means none set.
   profile     MemberProfile?
+  /// Places the member wants to go to. See `SavedPlace`.
+  savedPlaces SavedPlace[]
 }
 
 /// A member's declared interests (PA#5 "accounts and interests profile").

@@ -7,6 +7,7 @@ import { ObservabilityModule } from './observability/observability.module.js';
 import { PlacesModule } from './places/places.module.js';
 import { PlansModule } from './plans/plans.module.js';
 import { ProfileModule } from './profile/profile.module.js';
+import { SavedPlacesModule } from './saved-places/saved-places.module.js';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { ProfileModule } from './profile/profile.module.js';
     PlacesModule,
     GroupsModule,
     ProfileModule,
+    SavedPlacesModule,
     AgentModule,
     ObservabilityModule,
   ],

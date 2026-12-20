@@ -385,7 +385,7 @@ stopwatch. Alternating the mode order across the ten requests keeps the sequence
 
 | Scope part | Feature | Status | Gap |
 |---|---|---|---|
-| S3 Your places | F2 | MISSING | Models, API, review-after-check-in, visit map, want-to-go UI |
+| S3 Your places | F2 | PARTIAL | Want-to-go list done (Stage 2.5); check-in, visit map and reviews after check-in still missing |
 | S8 Report a problem | F9 | MISSING | Report model, endpoint, run-log link, UI |
 | S9 Posts | F10 | MISSING | Post/Like/Comment models, admin approval, business role, UI |
 | S10 Companions | F10 | MISSING | Opt-in, match score, block/report, UI |

@@ -1320,3 +1320,35 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Checked by running:** API unit 94 files / 1324 tests, API e2e 22 files / 556 tests (3 failures in `observability.e2e-spec.ts`, reproduced identically on a clean `HEAD` worktree, so pre-existing and unrelated), web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. Browser: interests saved and still present after a reload, read back from PostgreSQL.
 
 **Not done / limits:** Two-account collaborative editing is unchanged and still blocked by M5-B (see `docs/decisions/M5-B_COLLABORATIVE_EDITING_OPTIONS.md`). Your places, problem reports, posts and companions are not implemented.
+
+## 2026-12-21 - Your places: the want-to-go list
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement "Your Places" as the next Stage 2 vertical slice, with tests (unit, E2E, persistence, browser) and docs, while keeping the M5-B collaborative-editing question as a read-only analysis.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/saved-places`: `GET /me/places`, `GET/PUT/DELETE /me/places/:placeId`, guarded by the existing `AuthenticationGuard`. The member comes from the verified JWT (`callerId(request)`); no route takes a member id.
+- `SavedPlace` model with `@@id([userId, placeId])` and the additive migration `20261221010000_saved_place`. It stores a member id and a dataset place id, so no name or email is copied.
+- Web: `/places/mine`, a save/remove control on the place detail page, and the API client functions. `proxy.ts` now skips the reserved `mine` segment.
+- `PA5_SCOPE_MATRIX.md` S3 moves from MISSING to PARTIAL, not DONE.
+
+**Rejected:**
+
+- Treating "your places" as one list. The brief and the rubric name four different facts (want-to-go, check-in, visit map, review after check-in); storing an intention and a visit in one row would make the "reviews only after a check-in" rule impossible to enforce.
+- Feeding this table into the agent's `get_profile` `visitedPlaceIds`. A want-to-go place is not a visit, and the model would be told a member had been somewhere they had not.
+- Claiming S3 complete. Two of the four rubric behaviours are still missing.
+
+**By hand / found by running:**
+
+- The test YP-08 failed with `404` instead of `400` for an over-long id: the service only rejected blank ids, so a malformed id fell through to the not-found path. A length bound now separates "malformed" from "unknown".
+- `/places/mine` first rendered the not-found page: the proxy matcher `/places/:placeId` also matches `mine` and rewrote it. The reserved segment is now skipped.
+- The first browser save returned `500` on `SavedPlace_userId_fkey`: the browser held a token for a user that no longer existed after a database recreation. Signing in again fixed it. A valid token for a deleted member still produces a `500` rather than a `401`; that is a pre-existing auth-wide behaviour (`PATCH /me/profile` does the same), not fixed here.
+- The web dev server rewrote `apps/web/tsconfig.json` on start; the change was reverted, not committed.
+
+**Checked by running:** API unit 95 files / 1332 tests, API e2e 23 files / 566 tests, web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. The PostgreSQL integration spec ran 7/7 (not skipped): it needs a reachable database and the imported dataset. Migrations were applied from zero to a fresh database (all 10) and as an upgrade to the existing one, and the two resulting schemas are identical. The observability E2E spec now passes 10/10 (`OB-03`, `OB-04` and `OB-10` included), so the three failures reported earlier no longer occur on this tree; no observability code was changed here. Browser: saved `p001`, saw it on `/places/mine`, reloaded and saw "Da luu", removed it and saw the empty state.
+
+**Not done / limits:** Check-in, the map of visits and reviews are not implemented, so the rubric's S3 walkthrough would still fail. Nothing was verified on a public deployment.

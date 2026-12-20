@@ -148,6 +148,8 @@ Priority order follows: correctness and authorization, then missing P0/P1 featur
 - **Tests**: E2E for the refusal rule especially.
 - **Evidence**: the refusal test failing before the rule and passing after.
 - **Risk**: High (largest single gap: models, API, UI).
+- **Progress (Stage 2.5)**: the want-to-go list is done and verified. Check-in, the visit map
+  and reviews (with the refusal rule) remain open. See §9.2.
 
 ### C5 - Problem reports tied to a run log (P1)
 
@@ -254,3 +256,44 @@ that locks the plan row; the loser receives `412 PLAN_REVISION_CONFLICT`.
 Still open for C1: a second account cannot edit another member's draft,
 because `docs/DECISIONS.md` M5-B makes the pre-Save draft owner-private. That is
 an authorization decision for the team, not an implementation gap.
+
+### 9.2 Your places: the want-to-go list (C4, partial) - 2026-12-21
+
+The brief (scope part 3) and the rubric define "your places" as four behaviours:
+a want-to-go list, visited places through check-in, a map of where you have
+been, and 1-5 star reviews only after a check-in. These are four different
+facts, not one list, so they are modelled separately. Only the first was built
+here; the others are not claimed.
+
+| Evidence | Result |
+| -------- | ------ |
+| API E2E (`test/saved-places/saved-places.e2e-spec.ts`) | 10 tests passed (YP-01..YP-10), two real accounts |
+| API unit (`src/saved-places/saved-places.service.spec.ts`) | 8 tests passed (YS-01..YS-08) |
+| PostgreSQL integration (`test/saved-places/saved-place-persistence.integration-spec.ts`) | 7 tests passed (SPI-01..SPI-07) |
+| Migration on a fresh database | all 10 migrations applied from zero, schema identical to the upgraded one |
+| Migration on the existing database | applied as an upgrade by `prisma migrate deploy` |
+| Browser | saved `p001` from `/places/p001`, listed it on `/places/mine`, reloaded and saw "Đã lưu", removed it and saw the empty state |
+
+Decisions recorded:
+
+- The want-to-go entry is one row per (member, place), with that pair as the
+  primary key, so a repeated save cannot create a duplicate and no code has to
+  check first.
+- The list is per member and is read from the verified token. No route accepts a
+  member id, so another member's list is unreachable by construction.
+- The agent's `get_profile` `visitedPlaceIds` source is **not** fed from this
+  table: a want-to-go place is not a visit, and conflating them would tell the
+  model a member has been somewhere they have not.
+
+Limitations:
+
+- Check-in, the map of visits and reviews are not implemented, so the rubric's
+  S3 walkthrough (which asks for a check-in and a refused review) would still
+  fail.
+- `/places/mine` is not in the main navigation yet; it is reached from the place
+  detail page.
+
+Not verified:
+
+- The deployment walkthrough: this was verified locally, not on a public
+  deployment.

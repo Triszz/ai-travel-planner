@@ -1265,3 +1265,73 @@ export async function updateProfile(
 
   return (await response.json()) as ProfileView;
 }
+
+/** One entry of the member's want-to-go list. */
+export interface SavedPlaceView {
+  readonly placeId: string;
+  readonly savedAt: string;
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+}
+
+/** The member's want-to-go list (`GET /me/places`). */
+export interface SavedPlaceListResponse {
+  readonly items: readonly SavedPlaceView[];
+  readonly total: number;
+}
+
+/**
+ * `GET /me/places`: the signed-in member's own want-to-go list.
+ *
+ * Like the profile, there is no user id parameter: the API takes the caller
+ * from the verified token, so the UI cannot ask for another member's list.
+ */
+export async function getSavedPlaces(
+  token: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
+
+/** `PUT /me/places/:placeId`: saves a place, idempotently. */
+export async function savePlace(
+  token: string,
+  placeId: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "PUT" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
+
+/** `DELETE /me/places/:placeId`: removes a place from the list. */
+export async function removeSavedPlace(
+  token: string,
+  placeId: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
