@@ -5,6 +5,14 @@ export interface PlanRepository {
   findById(planId: string): Promise<Plan | null>;
 
   /**
+   * The plan created for this planning request, or null.
+   *
+   * `requestId` is unique in the database, so this answers "has this request
+   * already been used" under concurrency as well as in the ordinary case.
+   */
+  findByRequestId(requestId: string): Promise<Plan | null>;
+
+  /**
    * Inserts a new plan together with its first revision, atomically.
    *
    * A revision belongs to a plan (a foreign key in PostgreSQL), and the plan

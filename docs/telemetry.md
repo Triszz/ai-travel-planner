@@ -658,3 +658,75 @@ no request id appears as `<missing-request-id>`, not an `undefined` bucket) and
 RL-18 (a Save whose mode disagrees is counted in neither mode). Both modes are
 summarised separately, and no invalid pair is converted to zero.
 
+
+
+## 14. Request identity trust boundary (Phase 3.3)
+
+Section 13.2 recorded a real defect: the API stored whatever `mode` a caller
+sent with a draft, so a request opened as `manual` could be created as an
+`agent` plan. This section describes the fix and how it was verified.
+
+### 14.1 What changed
+
+`POST /request-lifecycle/opened` now writes the request it mints to a
+`PlanningRequest` row before emitting `request.opened`:
+
+| Column | Meaning |
+| ------------- | ------------------------------------------------------------------- |
+| `id` | The request id (`randomUUID()`), the primary key. |
+| `mode` | `agent` or `manual`, as recorded by the server. |
+| `ownerId` | The user who opened it (foreign key to `User`, cascade on delete). |
+| `createdAt` | When the server recorded it. |
+
+`POST /plans` now verifies a submitted `requestId` against that row instead of
+trusting the body:
+
+- The id must exist. A fabricated UUID is refused.
+- The row's owner must be the caller. Another user's id is reported as
+  *unknown* (`400 INVALID_REQUEST_LIFECYCLE`), never as forbidden, so an
+  existing id cannot be probed for.
+- The row's mode must equal the mode in the body. A mismatch is refused.
+- The stored mode is what the plan gets, so the body's value can only ever
+  echo the truth.
+- A request already bound to a plan is refused.
+
+`Plan.requestId` gained a unique index, so one request backs at most one plan.
+PostgreSQL allows many `NULL`s in a unique index, so unmeasured (legacy) plans
+are unaffected. The rejection is a database constraint, not only an
+application check, so two concurrent creates cannot both succeed.
+
+### 14.2 What did not change
+
+- `PATCH` still never writes `requestId` or `mode` (`prisma-plan.repository.ts`),
+  so an edit cannot re-attribute a request.
+- Save still reads the stored plan, so it uses the persisted identity.
+- A draft created without a request id is still allowed and unmeasured;
+  the registry is only consulted when one is sent.
+
+### 14.3 Expiry and abandonment
+
+No TTL was added. The rows are the audit trail the per-mode durations are
+computed from, and deleting them would delete the evidence. An abandoned
+request is simply a row with no plan: it measures nothing, because
+`measureRequestLifecycle` only pairs an open with a Save. This is a deliberate
+limitation, documented rather than filled with an arbitrary expiry.
+
+### 14.4 Verification
+
+| Check | Result |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Defect reproduced before the fix (LC-16, `manual` open sent as `agent`) | Failed as expected: `expected 201 not to be 201` |
+| LC-16 after the fix | Passes |
+| Agent request creates an agent plan / manual creates manual | Passes (LC-01, LC-02, LC-06, LC-08) |
+| `manual` request cannot create an `agent` plan and vice versa | Passes (LC-16, LC-17) |
+| Unknown / fabricated request id refused | Passes (LC-18) |
+| One request cannot create two plans | Passes (LC-19) |
+| Another user'"'"'s request id refused, indistinguishable from unknown | Passes (LC-20) |
+| Invalid open mode records nothing | Passes (LC-21) |
+| Registry survives a restart (fresh repository instance reads it) | Passes (PRI-01) |
+| Unique constraint enforced by PostgreSQL, asserted by constraint name | Passes (PRI-03) |
+| Legacy plans without metadata still read | Passes (PRI-05) |
+| Migration on a fresh database, no schema drift | `No difference detected` |
+| Migration on a database built from every earlier migration | Applied, exit 0 |
+
+The request lifecycle E2E file now has LC-01..21.

@@ -7,11 +7,12 @@ import {
 } from './domain/budget-calculator.js';
 import type { BudgetResult } from './domain/budget-calculator.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
-import type { Plan } from './domain/plan.js';
+import type { Plan, PlanMode } from './domain/plan.js';
 import type { PlanRevision } from './domain/plan-revision.js';
 import type { JsonValue } from './domain/json-value.js';
 import type { Schedule } from './domain/schedule.js';
 import { isPlanId } from './plan-id.js';
+import type { PlanningRequestRepository } from './repositories/planning-request.repository.js';
 import type { CreatePlanInput, UpdatePlanInput } from './plan-draft.request.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
@@ -81,6 +82,7 @@ export interface PlanDraftDependencies {
   readonly groups: GroupRepository;
   readonly groupMembers: GroupMemberRepository;
   readonly budgetData: BudgetDataProvider;
+  readonly planningRequests: PlanningRequestRepository;
 }
 
 function planNotFound(): ProblemDetailsException {
@@ -133,6 +135,12 @@ export class PlanDraftService {
       await this.requireActiveMember(userId, input.groupId);
     }
 
+    // The request identity is checked against what the server recorded when it
+    // opened the request, and the *stored* mode is what the plan gets. A body
+    // can therefore not relabel a request, and an id the server never minted is
+    // refused instead of being stored as if it were real.
+    const lifecycle = await this.verifyPlanningRequest(userId, input);
+
     const planId = randomUUID();
     const revision: PlanRevision = {
       id: randomUUID(),
@@ -155,13 +163,37 @@ export class PlanDraftService {
       trip: input.trip,
       // Set once, here, and never rewritten by an edit: Save reads them from
       // the stored plan, so a client cannot re-attribute a request later.
-      ...(input.requestId === null ? {} : { requestId: input.requestId }),
-      ...(input.mode === null ? {} : { mode: input.mode }),
+      // Both come from the verified registry row, never from the body.
+      ...(lifecycle === null
+        ? {}
+        : { requestId: lifecycle.requestId, mode: lifecycle.mode }),
     };
 
     // One write: a revision belongs to a plan, so neither row can be stored
     // alone. A failure leaves no half-created draft.
-    await this.dependencies.plans.createWithFirstRevision(plan, revision);
+    try {
+      await this.dependencies.plans.createWithFirstRevision(plan, revision);
+    } catch (error) {
+      // A concurrent create with the same request id loses on the unique
+      // index. It is the same answer as the sequential case: one request,
+      // one plan. Anything else is rethrown unchanged.
+      if (
+        lifecycle !== null &&
+        (await this.dependencies.plans.findByRequestId(lifecycle.requestId)) !==
+          null
+      ) {
+        throw new ProblemDetailsException({
+          status: 400,
+          type: 'invalid-request-lifecycle',
+          code: 'INVALID_REQUEST_LIFECYCLE',
+          title: 'Bad Request',
+          detail: 'This request has already been used to create a plan.',
+          extensions: { field: 'requestId' },
+        });
+      }
+
+      throw error;
+    }
 
     return this.toView(plan, revision);
   }
@@ -170,6 +202,61 @@ export class PlanDraftService {
     const { plan, revision } = await this.requireOwnedPlan(userId, planId);
 
     return this.toView(plan, revision);
+  }
+
+  /**
+   * The verified lifecycle identity of a draft, or null when it is unmeasured.
+   *
+   * A request id is only accepted when the server minted it (it is in the
+   * registry), the caller opened it (same owner), and the body did not claim a
+   * different mode than the one recorded. The returned mode is the stored one,
+   * so the caller's value can only ever be an echo of the truth.
+   */
+  private async verifyPlanningRequest(
+    userId: string,
+    input: CreatePlanInput,
+  ): Promise<{ requestId: string; mode: PlanMode } | null> {
+    if (input.requestId === null) {
+      return null;
+    }
+
+    const stored = await this.dependencies.planningRequests.findById(
+      input.requestId,
+    );
+
+    const invalid = (detail: string): ProblemDetailsException =>
+      new ProblemDetailsException({
+        status: 400,
+        type: 'invalid-request-lifecycle',
+        code: 'INVALID_REQUEST_LIFECYCLE',
+        title: 'Bad Request',
+        detail,
+        extensions: { field: 'requestId' },
+      });
+
+    if (stored === null) {
+      throw invalid('requestId was not issued by this server.');
+    }
+
+    // Someone else's request is reported as unknown, not as forbidden: an
+    // existing id of another user must not be distinguishable from a fake one.
+    if (stored.ownerId !== userId) {
+      throw invalid('requestId was not issued by this server.');
+    }
+
+    if (stored.mode === null || stored.mode !== input.mode) {
+      throw invalid('mode does not match the mode the request was opened in.');
+    }
+
+    // One request backs at most one plan. The unique index enforces it under
+    // concurrency; this check gives the ordinary case a clear answer.
+    if (
+      (await this.dependencies.plans.findByRequestId(stored.requestId)) !== null
+    ) {
+      throw invalid('This request has already been used to create a plan.');
+    }
+
+    return { requestId: stored.requestId, mode: stored.mode };
   }
 
   /**

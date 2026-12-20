@@ -95,6 +95,7 @@ model User {
   memberships GroupMember[]
   plans       Plan[]
   publications Publication[]
+  planningRequests PlanningRequest[]
 }
 
 /// A group of travellers with one shared budget.
@@ -192,6 +193,27 @@ model Plan {
 
   @@index([ownerId])
   @@index([groupId])
+  // One planning request can back at most one plan. PostgreSQL allows many
+  // NULLs, so every unmeasured (legacy) plan keeps working.
+  @@unique([requestId])
+}
+
+/// One planning request the server minted, and the mode it was opened in.
+///
+/// Written by `POST /request-lifecycle/opened`, checked at draft creation: a
+/// submitted request id must exist here, belong to the caller, and agree about
+/// the mode. It is the authority the client cannot supply for itself.
+model PlanningRequest {
+  id        String   @id
+  /// `agent` or `manual`, as recorded by the server when the request opened.
+  mode      String
+  /// The user who opened it. Only they can use it for a draft.
+  ownerId   String
+  createdAt DateTime @default(now())
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
 }
 
 /// One immutable revision of a plan's schedule.

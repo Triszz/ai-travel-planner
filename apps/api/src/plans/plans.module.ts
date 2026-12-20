@@ -41,6 +41,7 @@ import {
   GROUP_MEMBER_REPOSITORY,
   BUDGET_DATA_PROVIDER,
   PLAN_RULE_SOURCES,
+  PLANNING_REQUEST_REPOSITORY,
 } from './repositories/repository.tokens.js';
 
 import { InMemoryBudgetDataProvider } from './repositories/in-memory/in-memory-budget-data-provider.js';
@@ -50,6 +51,8 @@ import { PRICED_ITEM_PROVIDER } from './domain/priced-item-provider.js';
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
+import type { PlanningRequestRepository } from './repositories/planning-request.repository.js';
+import { PrismaPlanningRequestRepository } from './repositories/prisma/prisma-planning-request.repository.js';
 import type { PricedItemProvider } from './domain/priced-item-provider.js';
 import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
 import type { PublicationRepository } from './repositories/publication.repository.js';
@@ -125,6 +128,14 @@ function defaultDataDir(): string {
       useFactory: (groups: GroupStore) =>
         new GroupStoreGroupMemberRepository(groups),
       inject: [GROUP_STORE],
+    },
+    {
+      // The registry of requests the server minted. In-memory for the HTTP
+      // tests (the harness overrides it), PostgreSQL in the application.
+      provide: PLANNING_REQUEST_REPOSITORY,
+      useFactory: (provider: PrismaClientProvider): PlanningRequestRepository =>
+        new PrismaPlanningRequestRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
 
     {
@@ -209,6 +220,7 @@ function defaultDataDir(): string {
         groups: GroupRepository,
         groupMembers: GroupMemberRepository,
         budgetData: BudgetDataProvider,
+        planningRequests: PlanningRequestRepository,
       ) =>
         new PlanDraftService({
           plans,
@@ -217,6 +229,7 @@ function defaultDataDir(): string {
           groups,
           groupMembers,
           budgetData,
+          planningRequests,
         }),
       inject: [
         PLAN_REPOSITORY,
@@ -225,6 +238,7 @@ function defaultDataDir(): string {
         GROUP_REPOSITORY,
         GROUP_MEMBER_REPOSITORY,
         BUDGET_DATA_PROVIDER,
+        PLANNING_REQUEST_REPOSITORY,
       ],
     },
   ],

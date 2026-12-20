@@ -14,9 +14,11 @@ import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/i
 import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
 import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
 import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
+import { InMemoryPlanningRequestRepository } from '../../src/plans/repositories/in-memory/in-memory-planning-request.repository.js';
 import {
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
+  PLANNING_REQUEST_REPOSITORY,
   PUBLICATION_REPOSITORY,
 } from '../../src/plans/repositories/repository.tokens.js';
 import { createMemoryTelemetrySink } from '../../src/observability/sink.js';
@@ -97,6 +99,10 @@ export async function createTestApp(
     .useValue(new InMemoryPlanRevisionRepository(store))
     .overrideProvider(PUBLICATION_REPOSITORY)
     .useValue(new InMemoryPublicationRepository(store))
+    // The request registry, in memory for these tests only: the application
+    // reads it from PostgreSQL.
+    .overrideProvider(PLANNING_REQUEST_REPOSITORY)
+    .useValue(new InMemoryPlanningRequestRepository(store))
     .overrideProvider(PRICED_ITEM_PROVIDER)
     .useValue(new InMemoryPricedItemProvider(store))
     .overrideProvider(PLAN_RULE_SOURCES)

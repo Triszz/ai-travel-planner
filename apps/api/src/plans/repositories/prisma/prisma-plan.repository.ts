@@ -134,6 +134,15 @@ export class PrismaPlanRepository implements PlanRepository {
     return row ? toPlan(row) : null;
   }
 
+  async findByRequestId(requestId: string): Promise<Plan | null> {
+    // `requestId` is unique, so this is at most one row.
+    const row = await this.clientSource().plan.findUnique({
+      where: { requestId },
+    });
+
+    return row ? toPlan(row) : null;
+  }
+
   /**
    * Writes the plan and its first revision in one transaction.
    *

@@ -12,6 +12,16 @@ export class InMemoryPlanRepository implements PlanRepository {
     return plan ? structuredClone(plan) : null;
   }
 
+  async findByRequestId(requestId: string): Promise<Plan | null> {
+    for (const plan of this.store.plans.values()) {
+      if (plan.requestId === requestId) {
+        return structuredClone(plan);
+      }
+    }
+
+    return null;
+  }
+
   async createWithFirstRevision(
     plan: Plan,
     revision: PlanRevision,

@@ -235,6 +235,108 @@ describe('request lifecycle over HTTP', () => {
     expect(store.plans.size).toBe(0);
   });
 
+  it('LC-16: a manual request cannot create an agent plan', async () => {
+    const opened = await openRequest('manual');
+
+    // The defect found in Phase 3.2: the mode was taken from the body, so a
+    // manual request could be stored as an agent one.
+    const response = await createDraft({
+      schedule,
+      groupId,
+      requestId: opened.body.requestId,
+      mode: 'agent',
+    });
+
+    expect(response.status).not.toBe(201);
+
+    for (const plan of store.plans.values()) {
+      expect(plan.mode).not.toBe('agent');
+    }
+  });
+
+  it('LC-17: an agent request cannot create a manual plan', async () => {
+    const opened = await openRequest('agent');
+
+    const response = await createDraft({
+      schedule,
+      groupId,
+      requestId: opened.body.requestId,
+      mode: 'manual',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('INVALID_REQUEST_LIFECYCLE');
+    expect(store.plans.size).toBe(0);
+  });
+
+  it('LC-18: a request id the server never minted is refused', async () => {
+    // Well-formed UUID, but no `request.opened` ever produced it.
+    const fabricated = '99999999-9999-4999-8999-999999999999';
+
+    const response = await createDraft({
+      schedule,
+      groupId,
+      requestId: fabricated,
+      mode: 'agent',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('INVALID_REQUEST_LIFECYCLE');
+    expect(store.plans.size).toBe(0);
+  });
+
+  it('LC-19: one request cannot create two plans', async () => {
+    const opened = await openRequest('agent');
+    const body = {
+      schedule,
+      groupId,
+      requestId: opened.body.requestId,
+      mode: 'agent',
+    };
+
+    const first = await createDraft(body);
+    const second = await createDraft(body);
+
+    expect(first.status).toBe(201);
+    // The second attempt is refused rather than silently binding a second plan
+    // to the same request (the unique index makes it a conflict, not a race).
+    expect(second.status).toBe(400);
+    expect(store.plans.size).toBe(1);
+  });
+
+  it("LC-20: another user's request id is refused and looks unknown", async () => {
+    const opened = await openRequest('agent');
+
+    const response = await http()
+      .post('/api/v1/plans')
+      .set('Authorization', 'Bearer member-token')
+      .send({
+        schedule,
+        requestId: opened.body.requestId,
+        mode: 'agent',
+      });
+
+    expect(response.status).toBe(400);
+    // Not 403/404: an existing id of another user must be indistinguishable
+    // from a fabricated one.
+    expect(response.body.code).toBe('INVALID_REQUEST_LIFECYCLE');
+    expect(store.plans.size).toBe(0);
+  });
+
+  it('LC-21: an invalid open mode is refused and records nothing', async () => {
+    const before = named('request.opened').length;
+
+    const response = await http()
+      .post('/api/v1/request-lifecycle/opened')
+      .set('Authorization', 'Bearer owner-token')
+      .send({ mode: 'robot' });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('INVALID_MODE');
+    expect(named('request.opened')).toHaveLength(before);
+    expect(store.planningRequests.size).toBe(0);
+  });
+
   /** Creates a draft, confirms it, and returns what Save needs. */
   async function savablePlan(mode: 'agent' | 'manual' = 'agent') {
     const opened = await openRequest(mode);

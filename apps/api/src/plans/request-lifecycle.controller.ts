@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { Body, Controller, Inject, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Inject, Post, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
 
 import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
@@ -11,6 +12,8 @@ import {
   telemetryRecorderFor,
 } from '../observability/telemetry.module.js';
 import type { TelemetrySink } from '../observability/sink.js';
+import { PLANNING_REQUEST_REPOSITORY } from './repositories/repository.tokens.js';
+import type { PlanningRequestRepository } from './repositories/planning-request.repository.js';
 
 /**
  * The request lifecycle: where one measured planning request begins.
@@ -34,7 +37,11 @@ interface RequestOpenedBody {
 export class RequestLifecycleController {
   private readonly telemetry: TelemetryRecorder;
 
-  constructor(@Inject(TELEMETRY_SINK) sink: TelemetrySink) {
+  constructor(
+    @Inject(TELEMETRY_SINK) sink: TelemetrySink,
+    @Inject(PLANNING_REQUEST_REPOSITORY)
+    private readonly requests: PlanningRequestRepository,
+  ) {
     this.telemetry = telemetryRecorderFor(sink);
   }
 
@@ -47,10 +54,13 @@ export class RequestLifecycleController {
    * Agent-vs-Manual comparison.
    */
   @Post('opened')
-  open(@Body() body: RequestOpenedBody): {
+  async open(
+    @Req() request: Request,
+    @Body() body: RequestOpenedBody,
+  ): Promise<{
     readonly requestId: string;
     readonly mode: TelemetryMode;
-  } {
+  }> {
     const mode = body?.mode;
 
     if (!isTelemetryMode(mode)) {
@@ -64,7 +74,19 @@ export class RequestLifecycleController {
       });
     }
 
+    const ownerId = (request as Request & { user: { userId: string } }).user
+      .userId;
+
     const requestId = randomUUID();
+
+    // The registry is written before the event: a request that a draft could
+    // not be attributed to must not appear in the stream as opened.
+    await this.requests.create({
+      requestId,
+      mode,
+      ownerId,
+      createdAt: new Date(),
+    });
 
     this.telemetry.emit('request.opened', { requestId, mode });
 

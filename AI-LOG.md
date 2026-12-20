@@ -1175,3 +1175,58 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - Criterion 4 is **not** complete: the ten-request experiment has not been run.
 
 **Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. It was not reproduced in this phase's integration run (all 90 passed), and one clean run is not evidence that it is fixed.
+
+
+## 2026-12-20 - PA#5 Phase 3.3: persisted request identity and the mode trust boundary
+
+**Tool:** Cursor agent.
+
+**Asked for:** fix the trust defect Phase 3.2 found - the API stored whatever `mode` a caller sent with a draft, so a request opened as `manual` could be created as an `agent` plan - by giving the server a persisted record of the request ids it mints and checking it at draft creation. Reproduce it first, propose a design before coding, verify on disposable PostgreSQL, and keep ODS-07 open.
+
+**Phase coverage note:** this entry follows Phase 3.2 (`642fe75`). The chain from the baseline is recorded in the earlier entries of this log (Phases 1, 2.1, 2.2, 2.3, 2.4, 2.4.1, 3.0, 3.1, 3.2); nothing in them was rewritten here.
+
+**Reproduced before fixing:** added LC-16 (open as `manual`, submit as `agent`) to the tracked E2E lifecycle file and ran it against the unfixed code. It failed with `expected 201 not to be 201`: the API accepted the spoofed draft. The Phase 3.2 report was not taken on trust.
+
+**Design, checked against the code before implementing:**
+
+- The open endpoint already mints the id; it now *persists* it. `POST /request-lifecycle/opened` writes a `PlanningRequest` row (`id`, `mode`, `ownerId` from the session, `createdAt`) before emitting `request.opened`.
+- Mode is recorded by the server at open and is authoritative afterwards. It is not re-derived per route, because both pages call one endpoint; what changes is that the value is now stored by the server and cannot be replaced by the caller.
+- Draft creation verifies existence, owner and mode agreement, and uses the *stored* mode.
+- One request per plan is a unique index on `Plan.requestId`, not only an application check, so concurrency is handled by the database. Many NULLs are allowed, so legacy plans are unaffected.
+- No expiry was invented: the rows are the audit trail the durations come from. An abandoned request is a row with no plan and measures nothing.
+
+**Changed:**
+
+- `prisma/schema.prisma`: `PlanningRequest` model and a unique index on `Plan.requestId`.
+- `prisma/migrations/20261220120000_planning_request_registry/migration.sql`: additive only.
+- `src/plans/domain/planning-request.ts`, `repositories/planning-request.repository.ts`, `repositories/in-memory/in-memory-planning-request.repository.ts`, `repositories/prisma/prisma-planning-request.repository.ts`: the registry behind an interface, like every other repository.
+- `src/plans/plan-draft.service.ts`: `verifyPlanningRequest`, the stored mode used for the plan, and a mapped conflict when a concurrent create loses the unique index.
+- `src/plans/repositories/plan.repository.ts` (+ both implementations): `findByRequestId`.
+- `src/plans/request-lifecycle.controller.ts`: persists what it mints.
+- `src/plans/plans.module.ts`, `repositories/repository.tokens.ts`: wiring.
+- `test/support/create-test-app.ts`: the registry overridden in memory for HTTP tests only.
+- `test/plans/request-lifecycle.e2e-spec.ts`: LC-16..21.
+- `test/plans/planning-request-registry.integration-spec.ts` (new, tracked): PRI-01..05 in PostgreSQL.
+- `docs/telemetry.md` 14, `docs/manual-vs-agent.md` 7.
+
+**Decisions and mistakes worth recording:**
+
+- `PlanningRequestRepository.create` takes `MintedPlanningRequest` (mode non-null) while reads return a nullable mode. The read side can see a corrupted row, the write side never can; a nullable write type would have been a lie the compiler accepted.
+- Another user's request id answers `400 INVALID_REQUEST_LIFECYCLE`, the same as a fabricated one. A `403` or `404` would confirm that an id exists to someone who guessed it.
+- PRI-03 asserts the rejection by constraint name (`Plan_requestId_key`), not just "throws". The first version of my helper inserted a revision the repository had already written, and the test failed on `PlanRevision_pkey` - a passing "rejects" assertion would have hidden that.
+- The pre-existing untracked `plan-persistence.integration-spec.ts` was inspected and left untouched. It mixes earlier work (PPI-01..13) with Phase 3.2's PPI-14..16, so its ownership is unclear; this phase's persistence tests went into a new tracked file instead.
+
+**Checked by running, not by reading:**
+
+- LC-16 before the fix: failed (`expected 201 not to be 201`). After: the lifecycle file passes 16/16, then 21/21 with the new cases.
+- Migration on a fresh disposable `postgres:16-alpine`: applied, and `prisma migrate diff` reports `No difference detected` against the schema. On a database built from every earlier migration: applied, exit 0.
+- Integration (`REQUIRE_INTEGRATION=1`) against disposable PostgreSQL: 15 files, 98 tests pass, including PRI-01..05.
+- `npm test`: 93 files / 1312 tests, then E2E 21 files / 548 tests. `test:e2e --workspace=api`: 548 pass. `typecheck`, `lint`, `format:check`: exit 0 (the two lint warnings are pre-existing, in files this phase did not touch).
+
+**Not verified / limits:**
+
+- No full Agent or Manual flow was driven to a Save in a browser this phase; the Save path is covered by E2E tests only. `docs/manual-vs-agent.md` 7 still asks for one full Save per mode before the experiment.
+- No expiry or cleanup of old request rows exists. That is deliberate, and documented.
+- Criterion 4 is **not** complete: the ten-request experiment has not been run.
+
+**Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. The integration suite passed here, which is one more clean run, not a reproduction or a fix.

@@ -98,8 +98,9 @@ Checked by running the application; see `docs/telemetry.md` section 13.
 - One open per page navigation, in both modes, direct and client-side. A
   refresh starts a new request, so **record every reload** and avoid them.
 - The mode is set by the page that opened the request, and an edit cannot
-  change it. At creation the API stores what the caller sends, so the
-  experiment must use the real pages, not hand-made API calls.
+  change it. Since Phase 3.3 the API also *enforces* this: a plan's mode comes
+  from the recorded request, so a request opened as manual cannot be stored as
+  agent even by a hand-made API call (`docs/telemetry.md` section 14).
 - `plan.saved` is written only for a successful, first-time Save: a retry or a
   rejected Save cannot shorten a request.
 - The lifecycle migration was applied and read back on a disposable
