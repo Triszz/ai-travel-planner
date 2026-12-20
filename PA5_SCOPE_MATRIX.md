@@ -40,7 +40,7 @@ repository**. See "Official cut decisions" below.
 | S5 | Weather and public holidays (F4) | A rainy afternoon or a public holiday request is taken into account | Make such a request on the deployment | None found | Weather: `apps/api/src/agent/domain/weather.ts`, `get-weather.tool.ts`, V5 rain rule. Holidays: `holiday: string \| null` is part of the weather value | `weather.ts` L8, L19, L30, L79; `save-m6-rules.e2e-spec.ts` V5 cases executed green | `PARTIAL` | Holidays are carried as a weather field but there is no evidence of holiday-aware planning behaviour or a test for it. Needs a holiday-specific test and possibly agent policy. |
 | S6 | Schedule and spending in both Agent and Manual modes (F7) | Build a schedule in manual mode with the same data and the same validator | Use the deployment in manual mode | None found | Agent mode: complete (run → draft → confirmations → Save). Manual mode: **implemented in Phase 3.0** — `/plan/manual` (`apps/web/app/plan/manual/`, `components/travel/manual-planner.tsx`, `lib/manual-mode.ts`) builds a schedule by hand and stores it through the same `POST /plans` → `PATCH` → Save path, so the same `DefaultPlanValidator` and `calculateBudget` judge it (`test/plans/manual-mode.e2e-spec.ts`, MM-E2E-01..08). Phase 3.4 drove both modes to a successful Save in a real browser (publication `2185a051…` manual, `f5962361…` agent), verified locally, not yet on the deployment | Keyword searches; web routes; the manual-mode code and its tests; Phase 3.4 browser run | `PARTIAL` | The flow exists, is tested and has now been exercised end-to-end in a browser locally, but not on the deployment, and there is no read-only validate endpoint, so pre-Save feedback is structural only; the validator's own answer arrives at Save. See `PA5_IMPLEMENTATION_PLAN.md` §6. |
 | S7 | Collaborative editing without silently overwriting another member's change (F8) | Two accounts edit the same schedule at once; neither loses the other's change without warning | Two accounts edit one schedule | None found | Optimistic locking is real: mandatory `If-Match`, strong ETag, 412 naming the current ETag, frontend re-reads and reports conflicts rather than overwriting (`apps/web/app/plan/actions.ts` L363–L472) | `plans.controller.ts` L116–L176, L242; `draft-lifecycle.e2e-spec.ts` D-11, D-12, D-14; `save-m6-rules.e2e-spec.ts` M6-SAVE-STALE; frontend action comments 1–4 | `PARTIAL` | **Only the plan owner can edit the draft** (D-13: a non-owner cannot edit). So "two accounts edit the same schedule" is not achievable as the rubric describes, even though the anti-overwrite mechanism is sound. Needs a shared-edit or group-edit path plus a real two-account test. |
-| S8 | Report a problem on a stop, connected to the run log (F9) | Report a stop as closed or wrongly priced; see it in the report list linked to that run's log | Do it on the deployment | None found | None. `reportProblem` / `problem report` → 0 files. No report model | Keyword searches; `schema.prisma` model list | `MISSING` | Needs a ProblemReport model, endpoint, link to `run_id`, and UI. The run log itself exists (PA#3). |
+| S8 | Report a problem on a stop, connected to the run log (F9) | Report a stop as closed or wrongly priced; see it in the report list linked to that run's log | Do it on the deployment | None found | **Implemented in Stage 2.6** (`feat(pa5): implement problem reports`): `ProblemReport` model (`20261221020000_problem_report`), `apps/api/src/problem-reports` (`POST /problem-reports`, `GET /me/problem-reports`, `GET /problem-reports/:reportId`), web form on the place detail page and on the agent candidate page, and `/problem-reports` list. `runId` is nullable and is stored only when a real run is in context - no id is ever invented | Executed: `problem-reports.e2e-spec.ts` 14/14 (PR-01..PR-14, two real accounts), `problem-reports.service.spec.ts` 9/9 (PS-01..PS-09), `problem-report-persistence.integration-spec.ts` 6/6 on PostgreSQL (PRI-01..PRI-06), web `problem-report-form.test.mjs` 8/8. Browser: reported `p001` as wrong-price (no run), `p003` as too-far from a real agent run (run id kept), saw both on `/problem-reports` with the run log link only on the second | `PARTIAL` | All four brief categories, listing, place link and run correlation exist and are verified locally. Still missing for `WORKING — VERIFIED`: a deployment walkthrough, and the run-log link opens the operator-only observability page, so a non-operator member is refused (`403`) - the report keeps the id, but the member cannot read the log itself. |
 | S9 | Posts: moment posts, business promotional posts with admin approval, likes, comments (F10) | All five behaviours | On the deployment | None found | None. `promotional` → 0 files; `business`/`admin` hits are unrelated code (e.g. Prisma internals) | Keyword searches; no Post/Like/Comment model | `MISSING` | Needs models, admin approval flow (P3), and UI. Note P3 requires promotional posts never reach the agent. |
 | S10 | Travel companions: opt-in, AI match score, block and report (F10) | All four | On the deployment | None found | None. `companions` → 0 files; `matchScore` → 0 files | Keyword searches; no model | `MISSING` | Needs opt-in model, scoring service, block/report, UI. |
 
@@ -57,8 +57,8 @@ repository**. See "Official cut decisions" below.
 ## Totals
 
 - `WORKING — VERIFIED`: **1** (S4 Groups and caps)
-- `PARTIAL`: **6** (S1, S2, S3, S5, S6, S7)
-- `MISSING`: **3** (S8, S9, S10)
+- `PARTIAL`: **7** (S1, S2, S3, S5, S6, S7, S8)
+- `MISSING`: **2** (S9, S10)
 - `BROKEN`: **0**
 - `NOT VERIFIED`: **0**
 - `CUT` with official evidence: **0**
@@ -67,8 +67,13 @@ S3 moved from `MISSING` to `PARTIAL` in Stage 2.5: the want-to-go list is implem
 verified end to end, while the check-in, the map of visits and the reviews of that same
 brief part are still missing. It is not complete.
 
-Per the rubric's criterion 2 bands, three missing parts (S8, S9, S10) and six partial ones
-with no cut decision sit in the "three or four parts missing or broken → 7–14" band when only
+S8 moved from `MISSING` to `PARTIAL` in Stage 2.6: problem reports are implemented and
+verified locally for all four categories, the listing, the place link and the run
+correlation, but the deployment walkthrough is not done and the run-log link is
+operator-only, so a member cannot open the log it points to.
+
+Per the rubric's criterion 2 bands, two missing parts (S9, S10) and seven partial ones
+with no cut decision sit in the "one or two parts missing or broken → 15–22" band when only
 the missing parts are counted, and lower if the partials are counted as broken too.
 **No score is estimated here** — the matrix records state, not marks.
 

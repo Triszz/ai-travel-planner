@@ -1335,3 +1335,116 @@ export async function removeSavedPlace(
 
   return (await response.json()) as SavedPlaceListResponse;
 }
+
+/**
+ * The four problem categories of the brief (scope part 8).
+ *
+ * They are the whole vocabulary the API accepts: closed, wrong price, too far,
+ * and not a good fit. The vocabulary lives in `lib/problem-report-form.ts` so
+ * the pure checks can be tested without Next, and is re-exported here so pages
+ * keep importing from one place.
+ */
+export {
+  PROBLEM_CATEGORIES as PROBLEM_CATEGORY_OPTIONS,
+  problemCategoryLabel,
+} from "./problem-report-form";
+import type { ProblemCategory } from "./problem-report-form";
+
+export type { ProblemCategory };
+
+/** One stored report (`GET /problem-reports`). */
+export interface ProblemReportView {
+  readonly id: string;
+  readonly placeId: string;
+  readonly placeName: string;
+  readonly category: ProblemCategory;
+  readonly detail: string;
+  /** The agent run it came from, or null when there was none. */
+  readonly runId: string | null;
+  readonly createdAt: string;
+}
+
+/** The member's own reports (`GET /problem-reports`). */
+export interface ProblemReportListResponse {
+  readonly items: readonly ProblemReportView[];
+  readonly total: number;
+}
+
+/**
+ * `GET /problem-reports`: the signed-in member's own reports.
+ *
+ * There is no user id parameter: the API takes the caller from the verified
+ * token, so the UI cannot ask for another member's reports. The optional
+ * filters narrow within that member's own list.
+ */
+export async function getProblemReports(
+  token: string,
+  filter: { category?: string; runId?: string } = {},
+): Promise<ProblemReportListResponse> {
+  const query = new URLSearchParams();
+
+  if (filter.category !== undefined && filter.category !== "") {
+    query.set("category", filter.category);
+  }
+
+  if (filter.runId !== undefined && filter.runId !== "") {
+    query.set("runId", filter.runId);
+  }
+
+  const suffix = query.toString() === "" ? "" : `?${query.toString()}`;
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/problem-reports${suffix}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProblemReportListResponse;
+}
+
+/**
+ * `POST /problem-reports`: reports a problem on a place.
+ *
+ * The body carries no member id: the reporter comes from the token. `runId` is
+ * sent only when the report is made from a real agent run, so a report made
+ * from the place page is honestly uncorrelated rather than given a made-up id.
+ *
+ * A repeat of the same report answers `200` with the existing row instead of
+ * creating a second one, which `created` reports to the caller.
+ */
+export async function submitProblemReport(
+  token: string,
+  input: {
+    placeId: string;
+    category: ProblemCategory;
+    detail: string;
+    runId?: string;
+  },
+): Promise<{ report: ProblemReportView; created: boolean }> {
+  const response = await fetch(`${getApiUrl()}/api/v1/problem-reports`, {
+    ...authorized(token, { method: "POST" }),
+    headers: {
+      ...authorized(token).headers,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      placeId: input.placeId,
+      category: input.category,
+      detail: input.detail,
+      ...(input.runId === undefined || input.runId === ""
+        ? {}
+        : { runId: input.runId }),
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return {
+    report: (await response.json()) as ProblemReportView,
+    created: response.status === 201,
+  };
+}

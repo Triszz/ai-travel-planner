@@ -76,6 +76,14 @@ export interface PlanFormState {
   readonly draft: Schedule | null;
   /** True when the user must confirm an incomplete draft before it is saved. */
   readonly awaitingConfirmation: boolean;
+  /**
+   * The id of the agent run that produced `draft`, when one did.
+   *
+   * It is kept so an incomplete draft that the user confirms still carries the
+   * real run id to the report form. It is never generated here: a draft from a
+   * run that reported none stays uncorrelated rather than looking linked.
+   */
+  readonly runId: string | null;
 }
 
 export function initialPlanFormState(
@@ -100,6 +108,7 @@ export function initialPlanFormState(
     validated: false,
     draft: null,
     awaitingConfirmation: false,
+    runId: null,
   };
 }
 

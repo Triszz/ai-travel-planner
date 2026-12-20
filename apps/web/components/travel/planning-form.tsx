@@ -407,6 +407,10 @@ function Confirmation({
         key={JSON.stringify(state.draft)}
         defaultValue={JSON.stringify(state.draft)}
       />
+      {/* The real run id of the draft, so a confirmed draft stays correlated. */}
+      {state.runId !== null && (
+        <input type="hidden" name="runId" value={state.runId} />
+      )}
 
       <SubmitButton
         variant="secondary"

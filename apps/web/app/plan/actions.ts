@@ -164,7 +164,13 @@ export async function startPlanning(
       };
     }
 
-    return createPlanFromRun(token, schedule, groupId, values);
+    return createPlanFromRun(
+      token,
+      schedule,
+      groupId,
+      values,
+      String(formData.get("runId") ?? ""),
+    );
   }
 
   // The form is reachable by a direct POST, so it is checked again here.
@@ -267,11 +273,12 @@ export async function startPlanning(
       limitReached: run.limitReached,
       validated: run.validated,
       draft: run.draft,
+      runId: run.runId,
       awaitingConfirmation: true,
     };
   }
 
-  return createPlanFromRun(token, run.draft, groupId, values);
+  return createPlanFromRun(token, run.draft, groupId, values, run.runId);
 }
 
 /** Stores a run's draft as the caller's private plan, then opens step 1. */
@@ -280,6 +287,7 @@ async function createPlanFromRun(
   schedule: Schedule,
   groupId: string,
   values: PlanFormValues,
+  runId: string,
 ): Promise<PlanFormState> {
   let planId: string;
 
@@ -317,7 +325,7 @@ async function createPlanFromRun(
     throw error;
   }
 
-  redirect(`/plan/${planId}/candidates`);
+  redirect(`/plan/${planId}/candidates?runId=${encodeURIComponent(runId)}`);
 }
 
 /**

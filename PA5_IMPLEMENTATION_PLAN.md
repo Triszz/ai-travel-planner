@@ -386,7 +386,7 @@ stopwatch. Alternating the mode order across the ten requests keeps the sequence
 | Scope part | Feature | Status | Gap |
 |---|---|---|---|
 | S3 Your places | F2 | PARTIAL | Want-to-go list done (Stage 2.5); check-in, visit map and reviews after check-in still missing |
-| S8 Report a problem | F9 | MISSING | Report model, endpoint, run-log link, UI |
+| S8 Report a problem | F9 | PARTIAL | Report model, endpoint, four categories, list, place link and run correlation done (Stage 2.6); no deployment walkthrough, and the run-log link is operator-only |
 | S9 Posts | F10 | MISSING | Post/Like/Comment models, admin approval, business role, UI |
 | S10 Companions | F10 | MISSING | Opt-in, match score, block/report, UI |
 | S6 Manual mode | F7 | MISSING | The whole mode |
@@ -440,7 +440,7 @@ false precision.
 |---|---|---|---|---|---|---|
 | P1-1 | Manual mode (S6/F7) reusing the validator and cost code | MISSING | Build a schedule manually with the same data and validator | L | Medium | §6 acceptance tests pass; no second validator or cost function |
 | P1-2 | Your places (S3/F2): want-to-go, check-in, visit map, review after check-in only | MISSING | All four, and a review without check-in is refused | L | Medium | Models + API + UI; a test refuses a review without a check-in (P2) |
-| P1-3 | Problem reports linked to the run log (S8/F9) | MISSING | A reported stop appears in the list linked to its run | M | Low | Report → `run_id` → log line, end to end |
+| P1-3 | Problem reports linked to the run log (S8/F9) | PARTIAL | A reported stop appears in the list linked to its run | M | Low | Report → `run_id` → log line, end to end. Done locally in Stage 2.6; the member-visible log is still operator-gated |
 | P1-4 | Interests profile (S2/F2) | DONE | The user sets interests | M | Low | `apps/api/src/profile` + `apps/web/app/profile`; the agent's `get_profile` reads them |
 | P1-5 | Agent-vs-manual on 10 requests, timed from events, `docs/manual-vs-agent.md` | MISSING | The comparison document | M | Medium: depends on P1-1 + P0-1/2 | Ten requests, both modes, alternating order, raw event lines, median ratio |
 | P1-6 | Post-mortem of a real incident | MISSING | `docs/postmortem/<date>-<slug>.md` | M | Medium: needs real evidence | All seven sections with evidence-linked timeline |

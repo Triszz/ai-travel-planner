@@ -1352,3 +1352,38 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Checked by running:** API unit 95 files / 1332 tests, API e2e 23 files / 566 tests, web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. The PostgreSQL integration spec ran 7/7 (not skipped): it needs a reachable database and the imported dataset. Migrations were applied from zero to a fresh database (all 10) and as an upgrade to the existing one, and the two resulting schemas are identical. The observability E2E spec now passes 10/10 (`OB-03`, `OB-04` and `OB-10` included), so the three failures reported earlier no longer occur on this tree; no observability code was changed here. Browser: saved `p001`, saw it on `/places/mine`, reloaded and saw "Da luu", removed it and saw the empty state.
 
 **Not done / limits:** Check-in, the map of visits and reviews are not implemented, so the rubric's S3 walkthrough would still fail. Nothing was verified on a public deployment.
+
+
+## 2026-12-21 - Problem reports
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement Problem Reports (brief scope part S8, feature F9) as the next Stage 2 vertical slice, with tests (unit, E2E, PostgreSQL persistence, migration fresh and upgrade, browser evidence) and docs, while keeping the M5-B collaborative-editing question as a read-only analysis.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/problem-reports`: `POST /problem-reports`, `GET /me/problem-reports`, `GET /problem-reports/:reportId`, guarded by the existing `AuthenticationGuard`. The reporter is the verified JWT subject (`callerId(request)`); no route takes a member id, and an extra one in the body is refused rather than ignored.
+- `ProblemReport` model (`reporterId`, `placeId`, `category`, `detail`, nullable `runId`, `dedupeKey` unique) with the additive migration `20261221020000_problem_report`, cascade on user and place deletion, and indexes for the member list, the per-place list and the run id.
+- The four categories are the brief's own (`closed`, `wrong-price`, `too-far`, `not-a-good-fit`). No moderation workflow was added, because no source asks for one.
+- Web: a report form on the place detail page and on the agent candidate page, and `/problem-reports` listing the member's own reports with a category filter, a run id and a log link where a run exists.
+- `PA5_SCOPE_MATRIX.md` S8 moves from MISSING to PARTIAL, not DONE.
+
+**Rejected:**
+
+- Requiring a run id. The brief lets a member report a place they are simply looking at, so `runId` is nullable and the UI says "reported from the place page, no run attached" instead of inventing an id.
+- Rejecting a repeated report with a conflict. The tuple (reporter, place, category, run) is unique, and a duplicate is answered with `200` and `created: false`, so a double click is not an error the member has to decode.
+- Storing the reporter's name or email on the row. The id is enough, and the row stays free of PII.
+- Declaring S8 complete. The deployment walkthrough is not done, and the run-log link is operator-only.
+
+**By hand / found by running:**
+
+- The submit button stayed disabled for ever: it was computed from the server action's state while the inputs were uncontrolled, so typing never changed the value it judged. The inputs are now controlled, and the state is synced during render rather than in an effect, because ESLint's `react-hooks/set-state-in-effect` refuses the effect form.
+- A browser submission failed with `ProblemReport_reporterId_fkey`: the token belonged to a user registered against a database instance that had since been replaced. Registering fresh fixed it; a valid token for a deleted member still gives `500` rather than `401`, which is the pre-existing auth-wide behaviour noted for `PATCH /me/profile`.
+- The Next.js dev overlay covered the submit button on the candidate page, so the click was routed to the button through the DevTools protocol instead.
+- The web dev server rewrote `apps/web/tsconfig.json` on start (adding `.next/dev/dev/types` and reformatting it). That is the only `format:check` failure, and it was left untouched and not staged.
+
+**Checked by running:** API unit 96 files / 1341 tests, API e2e 24 files / 608 tests, web 55 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 1 on `apps/web/tsconfig.json` only (see above). The PostgreSQL integration spec ran 6/6 against the real database. Migrations were applied from zero to a scratch database (all 11) and as an upgrade to the existing one, and `prisma migrate diff` reports zero drift for both. Browser: reported `p001` as wrong-price with no run, `p003` as too-far from a real agent run (the run id was stored), saw both listed with the log link only on the second, and saw the empty state when filtering by a category with no reports.
+
+**Not done / limits:** The run-log link opens the operator-only observability page, so a member without that role is refused. Nothing was verified on a public deployment. Check-ins, posts, companions and two-account collaborative editing are unchanged; the last is still blocked by M5-B.

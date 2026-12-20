@@ -43,6 +43,7 @@ model Place {
   openingPeriods PlaceOpeningPeriod[]
   menuItems      MenuItem[]
   savedBy        SavedPlace[]
+  problemReports ProblemReport[]
 
   @@index([category])
   @@index([district])
@@ -69,6 +70,51 @@ model SavedPlace {
   @@id([userId, placeId])
   /// Lists one member's places newest first without scanning the table.
   @@index([userId, createdAt])
+}
+
+/// A problem a member reported on a place (PA#5 "report a problem", F9).
+///
+/// The brief names four kinds of problem: a place that is closed, a wrong
+/// price, one that is too far, and one that is not a good fit. `category`
+/// holds exactly one of those four values; the service rejects anything else,
+/// so no moderation workflow or free-form status is implied here.
+///
+/// `runId` is the agent run the report was made from, when there was one. It
+/// is nullable on purpose: a member can report a place from its detail page
+/// with no run at all, and inventing an id for that case would make the report
+/// look correlated when it is not. It is a plain string, not a foreign key,
+/// because runs are not a database table: the run log is the evidence, and a
+/// report keeps the id so it can be found there.
+///
+/// No name or email is copied here: the reporter is a `userId` and the place is
+/// a dataset id, and the place's name is read by joining `Place`.
+///
+/// `dedupeKey` is the idempotency guarantee: the same member reporting the
+/// same category on the same place in the same run collides on the unique
+/// index instead of appending a duplicate.
+model ProblemReport {
+  id        String   @id @default(uuid())
+  /// Who reported it. Always the verified token's user, never a body value.
+  reporterId String
+  placeId    String
+  /// One of `closed`, `wrong-price`, `too-far`, `not-a-good-fit`.
+  category   String
+  /// The member's own words. Bounded by the service, never a model output.
+  detail     String
+  /// The agent run this came from, or null when there was none.
+  runId      String?
+  /// `<reporterId>:<placeId>:<category>:<runId or '-'>`, for idempotency.
+  dedupeKey  String   @unique
+  createdAt  DateTime @default(now())
+
+  reporter User  @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  place    Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  /// One member's reports, newest first.
+  @@index([reporterId, createdAt])
+  /// Every report on one place, and reports grouped by run.
+  @@index([placeId, createdAt])
+  @@index([runId])
 }
 
 /// One opening period of a place.
@@ -123,6 +169,8 @@ model User {
   profile     MemberProfile?
   /// Places the member wants to go to. See `SavedPlace`.
   savedPlaces SavedPlace[]
+  /// Problems the member reported. See `ProblemReport`.
+  problemReports ProblemReport[]
 }
 
 /// A member's declared interests (PA#5 "accounts and interests profile").

@@ -12,6 +12,8 @@ import { Badge } from "../../../components/ui/badge";
 import { ErrorState } from "../../../components/ui/error-state";
 import { SubmitButton } from "../../../components/ui/submit-button";
 import { getAccessToken } from "../../../lib/session";
+import { ProblemReportForm } from "../../../components/problem-reports/problem-report-form";
+import { submitProblemReportAction } from "../../problem-reports/actions";
 import { toggleSavedPlaceAction } from "../actions";
 
 export const metadata: Metadata = {
@@ -289,6 +291,51 @@ export default async function PlaceDetailPage({
                   </div>
                 ))}
               </dl>
+            )}
+          </section>
+
+          {/*
+            Problem report: the brief's "report a problem on any stop". It
+            sits at the end of the place's own content so a reader who has
+            noticed something wrong finds it after the details they checked.
+            The member comes from the token, so the form is only offered to a
+            signed-in visitor; anyone else is sent to sign in by the action.
+          */}
+          <section aria-labelledby="bao-cao" className="mt-10">
+            <h2 id="bao-cao" className="font-display text-xl font-semibold">
+              Báo cáo vấn đề
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Địa điểm đóng cửa, sai giá, quá xa hay không phù hợp? Cho chúng
+              tôi biết để dữ liệu được sửa.
+            </p>
+            <div className="mt-3">
+              {token === null ? (
+                <p className="text-sm text-muted-foreground">
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/places/${place.id}`)}`}
+                    className="underline underline-offset-4 hover:text-foreground"
+                  >
+                    Đăng nhập
+                  </Link>{" "}
+                  để gửi báo cáo.
+                </p>
+              ) : (
+                <ProblemReportForm
+                  action={submitProblemReportAction}
+                  places={[{ placeId: place.id, name: place.name }]}
+                />
+              )}
+            </div>
+            {token !== null && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                <Link
+                  href="/problem-reports"
+                  className="underline underline-offset-4 hover:text-foreground"
+                >
+                  Báo cáo của tôi
+                </Link>
+              </p>
             )}
           </section>
         </div>

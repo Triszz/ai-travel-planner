@@ -25,6 +25,12 @@ const MESSAGES: Record<string, string> = {
   INVALID_SEARCH_FILTER: "Bộ lọc chưa hợp lệ.",
   PLACE_NOT_FOUND: "Không tìm thấy địa điểm này.",
 
+  // Problem reports
+  INVALID_CATEGORY: "Loại vấn đề không hợp lệ.",
+  INVALID_DETAIL: "Mô tả vấn đề cần từ 1 đến 1000 ký tự.",
+  INVALID_PLACE_ID: "Mã địa điểm không hợp lệ.",
+  INVALID_RUN_ID: "Mã lượt chạy không hợp lệ.",
+
   // Groups and invites
   GROUP_NOT_FOUND: "Không tìm thấy nhóm, hoặc bạn không còn là thành viên.",
   INVITE_NOT_FOUND: "Link mời không hợp lệ, đã hết hạn hoặc đã bị thu hồi.",

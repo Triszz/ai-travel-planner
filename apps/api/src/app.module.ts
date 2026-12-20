@@ -6,6 +6,7 @@ import { GroupsModule } from './groups/groups.module.js';
 import { ObservabilityModule } from './observability/observability.module.js';
 import { PlacesModule } from './places/places.module.js';
 import { PlansModule } from './plans/plans.module.js';
+import { ProblemReportsModule } from './problem-reports/problem-reports.module.js';
 import { ProfileModule } from './profile/profile.module.js';
 import { SavedPlacesModule } from './saved-places/saved-places.module.js';
 
@@ -16,6 +17,7 @@ import { SavedPlacesModule } from './saved-places/saved-places.module.js';
     GroupsModule,
     ProfileModule,
     SavedPlacesModule,
+    ProblemReportsModule,
     AgentModule,
     ObservabilityModule,
   ],

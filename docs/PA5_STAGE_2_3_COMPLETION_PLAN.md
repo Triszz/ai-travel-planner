@@ -49,7 +49,7 @@ implementation found), NOT VERIFIED (cannot be checked safely from here).
 | A6  | Agent mode                                                                | DONE    | `apps/web/app/plan/*`, `apps/api/src/agent/*`                                                                         | API + web suites green                                      | **Yes** (Phase 3.4) | Full flow: prompt, model loop, candidates, review, Save, publication `f5962361…`.                                                                                                                                                                                               | P0          |
 | A7  | Manual mode                                                               | DONE    | `apps/web/app/plan/manual/*`, `components/travel/manual-planner.tsx`, `lib/manual-mode.ts`                            | `manual-mode.e2e-spec.ts` MM-E2E-01..08                     | **Yes** (Phase 3.4) | Full flow: group, date, hand-added stops, review, Save, publication `2185a051…`. Three web defects were fixed to get there.                                                                                                                                                     | P0          |
 | A8  | Collaborative editing, concurrent updates                                 | PARTIAL | `apps/web/app/plan/actions.ts`, `apps/api/src/plans/plans.controller.ts`                                              | `draft-lifecycle.e2e-spec.ts` D-11/D-12/D-14, M6-SAVE-STALE | No                  | Optimistic locking is sound (`If-Match`, strong ETag, 412 names the current ETag). But **only the plan owner may edit**, so the rubric's "two accounts edit one schedule" cannot be performed. Done when a second group member can edit and a two-account conflict test passes. | P0          |
-| A9  | Problem reports                                                           | MISSING | None                                                                                                                  | None                                                        | No                  | No model, endpoint or UI, and no link to a run log. Done when a stop can be reported as closed or wrongly priced, stored against the run id, and listed.                                                                                                                        | P1          |
+| A9  | Problem reports                                                           | PARTIAL | `apps/api/src/problem-reports`, `apps/web/app/problem-reports`, form on the place detail and candidate pages | Executed: `problem-reports.e2e-spec.ts` 14/14, `problem-reports.service.spec.ts` 9/9, PostgreSQL `problem-report-persistence.integration-spec.ts` 6/6, web `problem-report-form.test.mjs` 8/8 | **Yes** (local) | Four categories, listing, place link and run correlation exist (Stage 2.6). Still open: the deployment walkthrough, and the run-log link leads to the operator-only observability page, so a member without the operator role is refused. | P1          |
 | A10 | Posts (moments, promotional with admin approval, likes, comments)         | MISSING | None                                                                                                                  | None                                                        | No                  | Nothing exists. Needs models, admin approval, and the rule that promotional posts never reach the agent.                                                                                                                                                                        | P2          |
 | A11 | Travel companions (opt-in, match score, block, report)                    | MISSING | None                                                                                                                  | None                                                        | No                  | Nothing exists. Needs opt-in model, scoring service, block/report and UI.                                                                                                                                                                                                       | P2          |
 
@@ -161,6 +161,10 @@ Priority order follows: correctness and authorization, then missing P0/P1 featur
 - **Tests**: E2E create/read and authorization.
 - **Evidence**: one real report from the browser.
 - **Risk**: Medium.
+- **Progress (Stage 2.6)**: implemented and verified locally. The report is stored with a real run id
+  when one is in context and with `null` otherwise, the member sees only their own reports, and a
+  repeated identical report is answered with `created: false` instead of a second row. The run-log
+  link is rendered only for a report that has a run id, but the page behind it is operator-only.
 
 ### C6 - Holiday-aware planning (P1)
 
@@ -297,3 +301,45 @@ Not verified:
 
 - The deployment walkthrough: this was verified locally, not on a public
   deployment.
+
+### 9.3 Problem reports (C5 / S8 / F9) - 2026-12-21
+
+The brief asks a member to report a stop as closed or wrongly priced and to see
+it in the report list linked to that run's log. The rubric adds the place link
+and the run correlation. The four categories are the brief's own:
+`closed`, `wrong-price`, `too-far`, `not-a-good-fit`; no moderation workflow was
+invented, because nothing in the sources asks for one.
+
+| Evidence | Result |
+| -------- | ------ |
+| API E2E (`test/problem-reports/problem-reports.e2e-spec.ts`) | 14 tests passed (PR-01..PR-14), two real accounts |
+| API unit (`src/problem-reports/problem-reports.service.spec.ts`) | 9 tests passed (PS-01..PS-09) |
+| PostgreSQL integration (`test/problem-reports/problem-report-persistence.integration-spec.ts`) | 6 tests passed (PRI-01..PRI-06) |
+| Web unit (`apps/web/lib/problem-report-form.test.mjs`) | 8 tests passed |
+| Migration on a fresh database | all 11 migrations applied from zero to `atp_problem_fresh`, zero drift against `schema.prisma` |
+| Migration on the existing database | `20261221020000_problem_report` applied as an upgrade, zero drift |
+| Browser | reported `p001` as wrong-price with no run context; reported `p003` as too-far from a real agent run and the stored row kept that run id; both listed on `/problem-reports`, the run-log link only on the second; filtering by a category with no reports showed the empty state |
+
+Decisions recorded:
+
+- `runId` is optional and nullable. A report from the place detail page stores
+  `null` and the UI says so; no id is invented to fill the field.
+- The reporter comes from the verified token only (`callerId(request)`); no
+  route accepts a member id, and an extra one in the body is refused.
+- A repeated identical report is not an error and not a second row: the
+  (reporter, place, category, run) tuple is unique and a duplicate is answered
+  with `200` and `created: false`.
+- The detail text is length-bounded and stored as plain text; no name, email or
+  credential is written to the row.
+
+Limitations:
+
+- The run-log link goes to `/observability/run?runId=...`, which is operator-only.
+  A member without that role gets `403`, so the correlation is stored and shown
+  but the linked log is not readable by the reporter.
+- Reports from a run context are made from the candidate review page; the stored
+  run id is what keeps them traceable afterwards.
+
+Not verified:
+
+- The deployment walkthrough: verified locally, not on a public deployment.
