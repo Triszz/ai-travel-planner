@@ -3,11 +3,18 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AgentModule } from './agent/http/agent.module.js';
 import { GroupsModule } from './groups/groups.module.js';
+import { ObservabilityModule } from './observability/observability.module.js';
 import { PlacesModule } from './places/places.module.js';
 import { PlansModule } from './plans/plans.module.js';
 
 @Module({
-  imports: [PlansModule, PlacesModule, GroupsModule, AgentModule],
+  imports: [
+    PlansModule,
+    PlacesModule,
+    GroupsModule,
+    AgentModule,
+    ObservabilityModule,
+  ],
   controllers: [AppController],
   providers: [AppService],
 })

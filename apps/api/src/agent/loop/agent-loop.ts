@@ -3,13 +3,20 @@ import {
   InvalidScheduleError,
 } from '../../plans/domain/schedule.js';
 import type { ToolContext, ToolResult } from '../tools/tool.js';
-import type { ToolRegistry } from '../tools/registry.js';
+import type { DispatchObservation, ToolRegistry } from '../tools/registry.js';
 import type { RunLogEntry } from './run-log.js';
 import { buildRunLogEntry } from './run-log.js';
 import { SEVEN_TOOL_NAMES } from '../tools/registry.js';
+import { PLAN_RULE_NAMES } from '../domain/plan-rules.js';
+import type { TelemetryRecorder } from '../../observability/recorder.js';
+import type {
+  TelemetryContext,
+  TelemetryEventName,
+} from '../../observability/event.js';
 import type {
   ModelMessage,
   ModelProvider,
+  ModelUsage,
   ToolDefinitionForModel,
 } from '../port/model-provider.js';
 
@@ -132,6 +139,15 @@ export interface AgentLoopOptions {
    * is evidence, never a reason.
    */
   readonly onToolCall?: (call: ObservedToolCall) => void;
+  /**
+   * Optional telemetry recorder.
+   *
+   * It receives structured spans for the run, each model call, each tool
+   * call, each repair round and the final validator. It is never a reason for
+   * a run to fail: the recorder itself contains every error, and a run's
+   * outcome is decided before anything is recorded.
+   */
+  readonly telemetry?: TelemetryRecorder;
   /** Identity written to the run log. Defaults keep a direct caller quiet. */
   readonly runLogIdentity?: {
     readonly runId: string;
@@ -219,6 +235,7 @@ export class AgentLoop {
   private readonly validateDraft: DraftValidator;
   private readonly onRunLogged: ((entry: RunLogEntry) => void) | undefined;
   private readonly onToolCall: ((call: ObservedToolCall) => void) | undefined;
+  private readonly telemetry: TelemetryRecorder | undefined;
   private readonly runLogIdentity: NonNullable<
     AgentLoopOptions['runLogIdentity']
   >;
@@ -230,6 +247,7 @@ export class AgentLoop {
     this.validateDraft = options.validateDraft;
     this.onRunLogged = options.onRunLogged;
     this.onToolCall = options.onToolCall;
+    this.telemetry = options.telemetry;
     this.runLogIdentity = options.runLogIdentity ?? {
       runId: '',
       requestId: '',
@@ -296,6 +314,224 @@ export class AgentLoop {
     }
   }
 
+  /**
+   * The one terminal event of a run, decided by the run's own outcome.
+   *
+   * `status` alone is not enough: a run stopped by a limit is `failed` or
+   * `incomplete`, and the limit is what explains it. The mapping is therefore
+   * limit first, then status.
+   */
+  private recordTerminal(result: AgentRunResult, durationMs: number): void {
+    if (!this.telemetry) {
+      return;
+    }
+
+    const base = { durationMs };
+
+    if (result.limitReached === 'TIMEOUT') {
+      this.emitSpan('run.timed_out', base);
+
+      return;
+    }
+
+    if (result.limitReached !== null) {
+      this.emitSpan('run.stopped_by_limit', {
+        ...base,
+        attributes: { limit: result.limitReached },
+      });
+
+      return;
+    }
+
+    if (result.status === 'completed') {
+      this.emitSpan('run.completed', base);
+
+      return;
+    }
+
+    if (result.status === 'incomplete') {
+      this.emitSpan('run.incomplete', base);
+
+      return;
+    }
+
+    this.emitSpan('run.failed', base);
+  }
+
+  /**
+   * The rule codes of a list of violation messages, as a bounded code list.
+   *
+   * A message starts with its rule (`CLOSED at stop 1: ...`), and the hint
+   * lines the validator appends start with prose. Only a leading token that is
+   * a known rule code is kept, so a hint can never be read as a rule.
+   */
+  private static ruleCodesOf(violations: readonly string[]): string {
+    // The plan rules, plus the two codes the loop itself can produce when it
+    // cannot run the validator at all (`NO_DATA` from the validator's context,
+    // `VALIDATOR` when it threw).
+    const known = new Set<string>([...PLAN_RULE_NAMES, 'NO_DATA', 'VALIDATOR']);
+    const codes = new Set<string>();
+
+    for (const violation of violations) {
+      const token = violation.split(/[\s:]/u)[0] ?? '';
+
+      if (known.has(token)) {
+        codes.add(token);
+      }
+    }
+
+    return [...codes].sort().join(',');
+  }
+
+  /**
+   * Emits one event with this run's identity attached.
+   *
+   * Every span of a run carries the same `runId`/`requestId`, taken from the
+   * identity the run was created with, so no span invents its own id.
+   */
+  private emitSpan(
+    eventName: TelemetryEventName,
+    context: TelemetryContext = {},
+  ): void {
+    const { runId, requestId } = this.runLogIdentity;
+
+    this.telemetry?.emit(eventName, {
+      ...(runId === '' ? {} : { runId }),
+      ...(requestId === '' ? {} : { requestId }),
+      ...context,
+    });
+  }
+
+  /**
+   * A tool name that is safe to record: one of the seven, or `UNKNOWN_TOOL`.
+   *
+   * The model can name any string; the telemetry must not echo it. The run
+   * log already applies the same rule.
+   */
+  private knownToolName(name: string): string {
+    return (SEVEN_TOOL_NAMES as readonly string[]).includes(name)
+      ? name
+      : 'UNKNOWN_TOOL';
+  }
+
+  /** One model call's span, around the existing deadline race. */
+  private recordModelCall(
+    outcome: 'succeeded' | 'failed' | 'timed_out',
+    durationMs: number,
+    usage?: ModelUsage,
+  ): void {
+    if (!this.telemetry) {
+      return;
+    }
+
+    const attributes: Record<string, unknown> = { model: this.model.id };
+
+    if (outcome === 'succeeded' && usage !== undefined) {
+      if (usage.promptTokens !== undefined) {
+        attributes.promptTokens = usage.promptTokens;
+      }
+
+      if (usage.completionTokens !== undefined) {
+        attributes.completionTokens = usage.completionTokens;
+      }
+
+      if (usage.totalTokens !== undefined) {
+        attributes.totalTokens = usage.totalTokens;
+      }
+    }
+
+    this.emitSpan(`model.call.${outcome}`, {
+      durationMs,
+      ...(outcome === 'succeeded' ? {} : { errorCode: 'MODEL_CALL' }),
+      attributes,
+    });
+  }
+
+  /** One tool call's span, from the registry's own observation. */
+  private recordToolCall(
+    observation: DispatchObservation | null,
+    outcome: 'succeeded' | 'failed' | 'timed_out',
+    durationMs: number,
+  ): void {
+    if (!this.telemetry) {
+      return;
+    }
+
+    this.emitSpan(`tool.call.${outcome}`, {
+      durationMs,
+      attributes:
+        observation === null
+          ? {}
+          : {
+              tool: observation.tool,
+              argumentStructure: observation.argumentStructure,
+              outputStructure: observation.outputStructure,
+            },
+    });
+  }
+
+  /**
+   * The final validator's span.
+   *
+   * Only codes and counts are recorded, never a violation message and never
+   * the schedule: a message can quote a place, an item or a member.
+   */
+  private recordValidator(
+    violations: readonly string[],
+    durationMs: number,
+  ): void {
+    if (!this.telemetry) {
+      return;
+    }
+
+    if (violations.length === 0) {
+      this.emitSpan('validator.passed', {
+        durationMs,
+        attributes: { violationCount: 0 },
+      });
+
+      return;
+    }
+
+    this.emitSpan('validator.rejected', {
+      durationMs,
+      attributes: {
+        ruleCodes: AgentLoop.ruleCodesOf(violations),
+        violationCount: violations.length,
+      },
+    });
+  }
+
+  /** One repair round's span. The budget itself is never changed here. */
+  private recordRepair(
+    phase: 'requested' | 'exhausted',
+    repairRound: number,
+    violations: readonly string[],
+    durationMs: number,
+  ): void {
+    if (!this.telemetry) {
+      return;
+    }
+
+    if (phase === 'exhausted') {
+      this.emitSpan('repair.exhausted', {
+        durationMs,
+        attributes: {
+          repairRound,
+          ruleCodes: AgentLoop.ruleCodesOf(violations),
+          violationCount: violations.length,
+        },
+      });
+
+      return;
+    }
+
+    this.emitSpan('repair.round.started', {
+      durationMs,
+      attributes: { repairRound },
+    });
+  }
+
   async run(
     userRequest: string,
     context: ToolContext,
@@ -323,6 +559,8 @@ export class AgentLoop {
      */
     const runController = new AbortController();
 
+    this.emitSpan('run.started');
+
     let draft: Record<string, unknown> | null = null;
     let repairRounds = 0;
 
@@ -331,6 +569,14 @@ export class AgentLoop {
       // completion aborts nothing that matters, and a timeout aborts the very
       // work the run stopped waiting for.
       runController.abort();
+
+      const durationMs = Math.max(0, this.now() - startedAt);
+
+      // Exactly one terminal event per run: this function is the single exit
+      // path of every return in `run`, so emitting here is what makes that
+      // true. The event is decided by the run's own outcome, never by whether
+      // the log write below succeeded.
+      this.recordTerminal(result, durationMs);
 
       // One entry per run, on every exit path, built by the safe builder.
       try {
@@ -346,7 +592,7 @@ export class AgentLoop {
               limitReached: result.limitReached,
               toolCalls: result.toolCalls,
               repairRounds: result.repairRounds,
-              durationMs: Math.max(0, this.now() - startedAt),
+              durationMs,
             },
             {
               knownTools: SEVEN_TOOL_NAMES,
@@ -388,6 +634,12 @@ export class AgentLoop {
         return finish('TIMEOUT');
       }
 
+      const modelStartedAt = this.telemetry?.mark();
+
+      this.emitSpan('model.call.started', {
+        attributes: { model: this.model.id },
+      });
+
       const response = await this.withinDeadline(
         this.model.complete({
           system: SYSTEM_PROMPT,
@@ -400,18 +652,29 @@ export class AgentLoop {
         runController,
       );
 
+      const modelDurationMs =
+        modelStartedAt === undefined
+          ? 0
+          : (this.telemetry?.since(modelStartedAt) ?? 0);
+
       // A late answer cannot turn an expired run into a completed one.
       if (response === TIMED_OUT || this.now() >= deadline) {
+        this.recordModelCall('timed_out', modelDurationMs);
+
         return finish('TIMEOUT');
       }
 
       // A cancellation is not a provider failure: it ends the run as a
       // timeout, never as an error and never as a repair round.
       if (response.kind === 'cancelled') {
+        this.recordModelCall('timed_out', modelDurationMs);
+
         return finish('TIMEOUT');
       }
 
       if (response.kind === 'error') {
+        this.recordModelCall('failed', modelDurationMs);
+
         warnings.push(`The model provider failed: ${response.message}`);
 
         return logged({
@@ -423,6 +686,13 @@ export class AgentLoop {
           repairRounds,
         });
       }
+
+      // The call answered: one success span, with usage only if reported.
+      this.recordModelCall(
+        'succeeded',
+        modelDurationMs,
+        'usage' in response ? response.usage : undefined,
+      );
 
       if (response.kind === 'tool-calls') {
         // A duplicate call id would make a result ambiguous.
@@ -476,17 +746,36 @@ export class AgentLoop {
 
           const seq = dispatchedCount;
 
+          const toolStartedAt = this.telemetry?.mark();
+          let dispatchObservation: DispatchObservation | null = null;
+
+          this.emitSpan('tool.call.started', {
+            attributes: { tool: this.knownToolName(call.name) },
+          });
+
           const dispatched = await this.withinDeadline(
-            this.registry.dispatch(call.name, call.arguments, context),
+            this.registry.dispatch(call.name, call.arguments, context, (o) => {
+              dispatchObservation = o;
+            }),
             deadline,
             runController,
           );
+
+          const toolDurationMs =
+            toolStartedAt === undefined
+              ? 0
+              : (this.telemetry?.since(toolStartedAt) ?? 0);
 
           if (dispatched === TIMED_OUT) {
             // Observed exactly once, as a timeout: the dispatch happened, but
             // its answer never arrived before the deadline. The entry is
             // frozen, so a late settlement cannot mutate it afterwards.
             toolCalls.push(Object.freeze({ name: call.name, ok: false }));
+            this.recordToolCall(
+              dispatchObservation,
+              'timed_out',
+              toolDurationMs,
+            );
             this.observe({
               seq,
               id: call.id,
@@ -503,6 +792,12 @@ export class AgentLoop {
           const result: ToolResult<unknown> = dispatched;
 
           toolCalls.push(Object.freeze({ name: call.name, ok: result.ok }));
+
+          this.recordToolCall(
+            dispatchObservation,
+            result.ok ? 'succeeded' : 'failed',
+            toolDurationMs,
+          );
 
           // Observed where the call happens: a caller can log the real
           // sequence, never a reconstruction from the final plan.
@@ -570,6 +865,8 @@ export class AgentLoop {
 
         // A validator failure must never read as success.
         try {
+          const validatorStartedAt = this.telemetry?.mark();
+
           const validated = await this.withinDeadline(
             this.validateDraft.validate(draft, context),
             deadline,
@@ -581,8 +878,17 @@ export class AgentLoop {
           }
 
           violations = validated;
+
+          this.recordValidator(
+            violations,
+            validatorStartedAt === undefined
+              ? 0
+              : (this.telemetry?.since(validatorStartedAt) ?? 0),
+          );
         } catch {
           violations = ['VALIDATOR: the plan validator failed'];
+
+          this.recordValidator(violations, 0);
         }
       } else {
         violations = ['SCHEMA: the plan is not a valid schedule'];
@@ -604,14 +910,28 @@ export class AgentLoop {
             )}${violations.length > MAX_REPORTED_VIOLATIONS ? ` (+${violations.length - MAX_REPORTED_VIOLATIONS} more)` : ''}`,
         );
 
+        this.recordRepair('exhausted', repairRounds, violations, 0);
+
         return finish('REPAIR_ROUNDS');
       }
 
       repairRounds += 1;
+
+      const repairStartedAt = this.telemetry?.mark();
+
       messages.push({
         role: 'user',
         content: `Repair round ${repairRounds}: ${violations.join('; ')}. Reply with the corrected JSON plan.`,
       });
+
+      this.recordRepair(
+        'requested',
+        repairRounds,
+        violations,
+        repairStartedAt === undefined
+          ? 0
+          : (this.telemetry?.since(repairStartedAt) ?? 0),
+      );
     }
   }
 }

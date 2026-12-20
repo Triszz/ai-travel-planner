@@ -33,6 +33,76 @@ export const SEVEN_TOOL_NAMES = [
 
 export type SevenToolName = (typeof SEVEN_TOOL_NAMES)[number];
 
+/** The tool-error codes, used to check a result's envelope shape. */
+const TOOL_ERROR_CODES = [
+  'INVALID_ARGUMENTS',
+  'NOT_AUTHORIZED',
+  'NOT_FOUND',
+  'NOT_CANDIDATE',
+  'NO_DATA',
+  'LIMIT_EXCEEDED',
+] as const;
+
+/**
+ * What one dispatch really did, for a telemetry observer.
+ *
+ * The structure verdicts are the actual validation results, never a guess:
+ *
+ * - `argumentStructure` is `valid` only when the tool's own parser accepted
+ *   the model's arguments.
+ * - `outputStructure` checks the result envelope (a discriminated
+ *   `ToolResult`: `ok` with data, or a failure with a known code and a
+ *   message). It is `not_checked` when no result exists (a timeout), and it
+ *   deliberately says nothing about the deep shape of `data`: no tool yet
+ *   declares a data schema, so claiming more would be a guess.
+ */
+export interface DispatchObservation {
+  readonly tool: string;
+  readonly argumentStructure: 'valid' | 'invalid';
+  readonly outputStructure: 'valid' | 'invalid' | 'not_checked';
+  readonly outcome: 'ok' | 'error';
+  readonly code: string | null;
+}
+
+export type DispatchObserver = (observation: DispatchObservation) => void;
+
+/** Whether a result is a well-formed `ToolResult`. */
+function envelopeIsValid(result: ToolResult<unknown>): boolean {
+  if (typeof result !== 'object' || result === null) {
+    return false;
+  }
+
+  if (result.ok === true) {
+    return 'data' in result && result.data !== undefined;
+  }
+
+  if (result.ok === false) {
+    return (
+      (TOOL_ERROR_CODES as readonly string[]).includes(result.code) &&
+      typeof result.message === 'string' &&
+      result.message.length > 0
+    );
+  }
+
+  return false;
+}
+
+/** Reports one dispatch, exactly once, without ever failing the call. */
+function observeDispatch(
+  observe: DispatchObserver | undefined,
+  observation: DispatchObservation,
+): void {
+  if (observe === undefined) {
+    return;
+  }
+
+  try {
+    observe(Object.freeze(observation));
+  } catch {
+    // Telemetry is evidence, never a reason for a call to fail.
+  }
+}
+
 export class ToolRegistryError extends Error {
   constructor(message: string) {
     super(message);
@@ -102,19 +172,53 @@ export class ToolRegistry {
    *
    * Never throws: an unknown tool, an invalid argument or a tool failure is a
    * structured result for the model.
+   *
+   * `observe` is an optional telemetry observer. It receives the real
+   * validation verdicts of this dispatch and can never change its result: a
+   * throwing observer is contained.
    */
   async dispatch(
     name: string,
     rawArguments: unknown,
     context: ToolContext,
+    observe?: DispatchObserver,
   ): Promise<ToolResult<unknown>> {
+    const result = await this.dispatchObserved(
+      name,
+      rawArguments,
+      context,
+      observe,
+    );
+
+    return result.result;
+  }
+
+  private async dispatchObserved(
+    name: string,
+    rawArguments: unknown,
+    context: ToolContext,
+    observe: DispatchObserver | undefined,
+  ): Promise<{
+    readonly result: ToolResult<unknown>;
+    readonly argumentStructure: 'valid' | 'invalid';
+  }> {
     const tool = this.tools.get(name);
 
     if (!tool) {
-      return fail(
+      const result = fail(
         'INVALID_ARGUMENTS',
         `Unknown tool ${JSON.stringify(name)}. Available: ${this.names().join(', ')}.`,
       );
+
+      observeDispatch(observe, {
+        tool: 'UNKNOWN_TOOL',
+        argumentStructure: 'invalid',
+        outputStructure: envelopeIsValid(result) ? 'valid' : 'invalid',
+        outcome: 'error',
+        code: result.ok ? null : result.code,
+      });
+
+      return { result, argumentStructure: 'invalid' };
     }
 
     let parsed;
@@ -123,20 +227,55 @@ export class ToolRegistry {
       parsed = tool.parse(rawArguments);
     } catch {
       // A parser bug must not escape the boundary or leak its message.
-      return fail('INVALID_ARGUMENTS', 'The arguments could not be parsed.');
+      const result = fail(
+        'INVALID_ARGUMENTS',
+        'The arguments could not be parsed.',
+      );
+
+      observeDispatch(observe, {
+        tool: name,
+        argumentStructure: 'invalid',
+        outputStructure: envelopeIsValid(result) ? 'valid' : 'invalid',
+        outcome: 'error',
+        code: result.ok ? null : result.code,
+      });
+
+      return { result, argumentStructure: 'invalid' };
     }
 
     if (!parsed.ok) {
-      return fail('INVALID_ARGUMENTS', parsed.message);
+      const result = fail('INVALID_ARGUMENTS', parsed.message);
+
+      observeDispatch(observe, {
+        tool: name,
+        argumentStructure: 'invalid',
+        outputStructure: envelopeIsValid(result) ? 'valid' : 'invalid',
+        outcome: 'error',
+        code: result.ok ? null : result.code,
+      });
+
+      return { result, argumentStructure: 'invalid' };
     }
 
+    let result: ToolResult<unknown>;
+
     try {
-      return await tool.execute(parsed.value, context);
+      result = await tool.execute(parsed.value, context);
     } catch {
-      return fail(
+      result = fail(
         'NO_DATA',
         `The tool ${JSON.stringify(name)} failed unexpectedly.`,
       );
     }
+
+    observeDispatch(observe, {
+      tool: name,
+      argumentStructure: 'valid',
+      outputStructure: envelopeIsValid(result) ? 'valid' : 'invalid',
+      outcome: result.ok ? 'ok' : 'error',
+      code: result.ok ? null : result.code,
+    });
+
+    return { result, argumentStructure: 'valid' };
   }
 }

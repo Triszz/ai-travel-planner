@@ -910,3 +910,261 @@ export interface GroupView {
     readonly spendingCapVnd: number | null;
   }[];
 }
+
+/* -------------------------------------------------------------------------
+ * Observability (read-only, operator only)
+ *
+ * The backend decides who may read these; this client only carries the
+ * token. Nothing here mutates: there is no write call to add.
+ * ---------------------------------------------------------------------- */
+
+export interface MetricsSnapshotView {
+  readonly schemaVersion: number;
+  readonly eventCount: number;
+  readonly runCount: number;
+  readonly plansPerHour: readonly {
+    readonly hourUtc: string;
+    readonly plans: number;
+  }[];
+  readonly planDurationMs: DurationSummary;
+  readonly successfulPlanDurationMs: DurationSummary;
+  readonly runStatuses: Readonly<Record<string, number>>;
+  readonly toolStructure: {
+    readonly total: number;
+    readonly valid: number;
+    readonly invalid: number;
+    readonly unknown: number;
+    readonly startedWithoutCompletion: number;
+    readonly rate: number | null;
+    readonly argumentValid: number;
+    readonly argumentInvalid: number;
+    readonly outputValid: number;
+    readonly outputInvalid: number;
+    readonly outputUnknown: number;
+  };
+  readonly repairs: {
+    readonly total: number;
+    readonly runsWithRepair: number;
+    readonly eligibleRuns: number;
+    readonly averagePerEligibleRun: number | null;
+    readonly exhaustedRuns: number;
+  };
+  readonly validator: {
+    readonly rejectedExecutions: number;
+    readonly rejectedRuns: number;
+    readonly passedExecutions: number;
+    readonly violationInstances: number;
+    readonly byCode: Readonly<Record<string, number>>;
+  };
+  readonly limits: {
+    readonly total: number;
+    readonly byLimit: Readonly<Record<string, number>>;
+  };
+  readonly modelCalls: {
+    readonly total: number;
+    readonly succeeded: number;
+    readonly failed: number;
+    readonly timedOut: number;
+    readonly promptTokens: number | null;
+    readonly completionTokens: number | null;
+    readonly totalTokens: number | null;
+  };
+  readonly modelSpend: {
+    readonly available: boolean;
+    readonly reason: string;
+  };
+  readonly dataQuality: {
+    readonly complete: boolean;
+    readonly issues: readonly {
+      readonly code: string;
+      readonly count: number;
+    }[];
+  };
+}
+
+export interface DurationSummary {
+  readonly samples: number;
+  readonly p50: number | null;
+  readonly p90: number | null;
+}
+
+export interface SloView {
+  readonly sloId: string;
+  readonly state: "HEALTHY" | "BREACHED" | "INSUFFICIENT_DATA";
+  readonly achievedPercent: number | null;
+  readonly targetPercent: number;
+  readonly eligible: number;
+  readonly good: number;
+  readonly slow: number;
+  readonly failed: number;
+  readonly exclusions: {
+    readonly inFlight: number;
+    readonly ambiguous: number;
+    readonly invalidDuration: number;
+  };
+  readonly minimumSamples: number;
+  readonly thresholdMs: number;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly reason: string | null;
+}
+
+export interface AlertStateView {
+  readonly open: AlertRecordView | null;
+  readonly lastEvaluatedAt: string | null;
+  readonly lastState: string | null;
+}
+
+export interface AlertRecordView {
+  readonly alertId: string;
+  readonly ruleId: string;
+  readonly severity: string;
+  readonly status: "firing" | "resolved";
+  readonly timestamp: string;
+  readonly sloId: string;
+  readonly measuredPercent: number | null;
+  readonly thresholdPercent: number;
+  readonly eligible: number;
+  readonly good: number;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly source: "production" | "rehearsal";
+  readonly transition: string;
+  readonly worstPercent: number | null;
+  readonly evaluations: number;
+}
+
+export interface ObservabilityMetricsResponse {
+  readonly generatedAt: string;
+  readonly timezone: "UTC";
+  readonly rangeStart: string;
+  readonly rangeEnd: string;
+  readonly dataUpdatedAt: string | null;
+  readonly metrics: MetricsSnapshotView;
+  readonly slo: SloView;
+  readonly alert: AlertStateView;
+  readonly source: {
+    readonly available: boolean;
+    readonly error: { readonly code: string; readonly message: string } | null;
+    readonly linesKept: number;
+    readonly parseErrors: readonly {
+      readonly line: number;
+      readonly reason: string;
+    }[];
+  };
+}
+
+export interface RunLookupResponse {
+  readonly runId: string;
+  readonly timezone: "UTC";
+  readonly dataUpdatedAt: string | null;
+  readonly events: readonly {
+    readonly timestamp: string;
+    readonly eventName: string;
+    readonly runId?: string;
+    readonly durationMs?: number;
+    readonly status?: string;
+    readonly attributes: Readonly<
+      Record<string, string | number | boolean | null>
+    >;
+  }[];
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly trace: {
+    readonly runId: string;
+    readonly startedAt: string | null;
+    readonly terminatedAt: string | null;
+    readonly terminalOutcome: string | null;
+    readonly durationMs: number | null;
+    readonly steps: readonly {
+      readonly index: number;
+      readonly kind: string;
+      readonly timestamp: string | null;
+      readonly eventName: string;
+      readonly status: string | null;
+      readonly durationMs: number | null;
+      readonly name: string | null;
+      readonly argumentStructure: string | null;
+      readonly outputStructure: string | null;
+      readonly repairRound: number | null;
+      readonly ruleCodes: string | null;
+      readonly violationCount: number | null;
+      readonly limit: string | null;
+      readonly unmatchedStart: boolean;
+    }[];
+    readonly limitations: readonly string[];
+  };
+  readonly source: {
+    readonly available: boolean;
+    readonly error: { readonly code: string; readonly message: string } | null;
+  };
+}
+
+export interface AlertHistoryResponse {
+  readonly rule: {
+    readonly id: string;
+    readonly severity: string;
+    readonly sloId: string;
+    readonly firingState: string;
+  };
+  readonly current: AlertStateView;
+  readonly entries: readonly AlertRecordView[];
+  readonly total: number;
+  readonly truncated: boolean;
+}
+
+/** `GET /observability/metrics`: the Phase 2.2 aggregation, as the API built it. */
+export async function getObservabilityMetrics(
+  token: string,
+  range: { readonly from?: string; readonly to?: string } = {},
+): Promise<ObservabilityMetricsResponse> {
+  const params = new URLSearchParams();
+
+  if (range.from !== undefined) params.set("from", range.from);
+  if (range.to !== undefined) params.set("to", range.to);
+
+  const query = params.toString();
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/metrics${query === "" ? "" : `?${query}`}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ObservabilityMetricsResponse;
+}
+
+/** `GET /observability/runs/:runId`: every event of one run, and its trace. */
+export async function getObservabilityRun(
+  token: string,
+  runId: string,
+): Promise<RunLookupResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/runs/${encodeURIComponent(runId)}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as RunLookupResponse;
+}
+
+/** `GET /observability/alerts`: the alert history. */
+export async function getObservabilityAlerts(
+  token: string,
+): Promise<AlertHistoryResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/alerts`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as AlertHistoryResponse;
+}

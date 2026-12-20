@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { join } from 'node:path';
 
 import { AuthModule } from '../../auth/auth.module.js';
+import { DatabaseModule } from '../../database/database.module.js';
+import { PrismaClientProvider } from '../../places/repositories/prisma-client.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
 import { PlansModule } from '../../plans/plans.module.js';
@@ -23,6 +25,14 @@ import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
 import { createFileRunLogSink } from './run-log.sink.js';
+import {
+  createDurableTelemetrySink,
+  createFileTelemetrySink,
+  type TelemetrySink,
+} from '../../observability/sink.js';
+import { createPrismaTelemetryAppender } from '../../observability/prisma-stores.js';
+import { storageBackendFromEnv } from '../../observability/observability.module.js';
+import { createTelemetryRecorder } from '../../observability/recorder.js';
 import { buildAgentLoop } from './agent.composition.js';
 import { PlanningRunService } from './planning-run.service.js';
 import { PlanningRunsController } from './planning-runs.controller.js';
@@ -37,7 +47,13 @@ function defaultDataDir(): string {
 }
 
 @Module({
-  imports: [AuthModule, GroupsModule, PlansModule, PlacesModule],
+  imports: [
+    AuthModule,
+    DatabaseModule,
+    GroupsModule,
+    PlansModule,
+    PlacesModule,
+  ],
   controllers: [PlanningRunsController],
   providers: [
     {
@@ -87,12 +103,27 @@ function defaultDataDir(): string {
         groups: GroupStore,
         validator: PlanValidator,
         model: ModelProvider,
+        prismaClient: PrismaClientProvider,
       ) => {
         const referenceData = createReferenceDataLoader(defaultDataDir());
         const runLogPath =
           process.env.AGENT_RUN_LOG_PATH ??
           join(process.cwd(), 'logs', 'agent-runs.jsonl');
         const onRunLogged = createFileRunLogSink(runLogPath);
+        // Telemetry is a second, structured stream: one JSON event per span.
+        // Where it goes is decided once, by the same rule as the dashboard's
+        // reader: PostgreSQL when the deployment has one (its filesystem is
+        // ephemeral), a JSONL file otherwise (a local checkout).
+        const telemetrySink: TelemetrySink =
+          storageBackendFromEnv(process.env) === 'postgresql'
+            ? createDurableTelemetrySink(
+                createPrismaTelemetryAppender(() => prismaClient.getClient()),
+              )
+            : createFileTelemetrySink(
+                process.env.AGENT_TELEMETRY_PATH ??
+                  join(process.cwd(), 'logs', 'agent-telemetry.jsonl'),
+                { stdout: process.env.AGENT_RUN_LOG_STDOUT === '1' },
+              );
 
         return (
           groupId: string | null,
@@ -113,9 +144,11 @@ function defaultDataDir(): string {
               now: () => Date.now(),
             },
             groupId,
-            identity === undefined
-              ? { onRunLogged }
-              : { runLogIdentity: identity, onRunLogged },
+            {
+              ...(identity === undefined ? {} : { runLogIdentity: identity }),
+              onRunLogged,
+              telemetry: createTelemetryRecorder({ sink: telemetrySink }),
+            },
           );
       },
       inject: [
@@ -123,6 +156,7 @@ function defaultDataDir(): string {
         GROUP_STORE,
         DefaultPlanValidator,
         AGENT_MODEL,
+        PrismaClientProvider,
       ],
     },
     {

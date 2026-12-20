@@ -915,3 +915,145 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Checked by running, not by reading:**
 
 - Confirmed `BD-08` failed (`1 failed | 16 passed`) before expanding `needsHint`, then ran `format:check`, `typecheck`, `lint`, and `npm test` after the fix.
+
+
+---
+
+# PA#5 (CSC13114)
+
+Recorded on 2026-12-20, in the order the phases were done. Each entry cites the artifacts that exist in the repository; nothing here is recorded that was not produced.
+
+## 2026-12-20 - PA#5 Phase 1: audit, verification and design
+
+**Tool:** Cursor agent.
+
+**Asked for:** act as senior engineer: inspect the repository, verify the core flow by running it, map validator rules to tests, and design the remaining scope before writing any feature.
+
+**Changed:**
+
+- `PA5_SCOPE_MATRIX.md` and `PA5_IMPLEMENTATION_PLAN.md` (new): the working-tree inventory and git-safety report, the current architecture summary, the executed-evidence table, the validator rule-to-test mapping, the two-account editing gap, a manual-mode design, an observability design, and a prioritized backlog with acceptance criteria.
+- No product code in this phase: audit and design only.
+
+**Rejected:**
+
+- Implementing features while auditing, which would have mixed "what exists" with "what I just wrote".
+
+**Checked by running, not by reading:**
+
+- The existing suites, `typecheck`, `lint` and `format:check`, with the results recorded in the plan's evidence table.
+- Nothing was run against the live deployment: Phase 1 could not, and a deployment claim needs a deployment.
+
+## 2026-12-20 - PA#5 Phase 2.1: instrumentation of the agent loop
+
+**Tool:** Cursor agent.
+
+**Asked for:** emit structured telemetry for agent runs without changing behavior.
+
+**Changed:**
+
+- `apps/api/src/observability/event.ts`: the event schema and `buildTelemetryEvent`, which rejects an event outside the catalog rather than writing a half-valid record.
+- `recorder.ts`, `sink.ts` (buffered append, `flush()` for tests), `redaction.ts` (a boundary that drops names, emails and secrets before anything is written), `run-trace.ts` and `run-index.ts` (reading one run from its id).
+- `apps/api/src/agent/loop/agent-loop.ts` emits the events; `agent-loop.telemetry.spec.ts` covers them.
+
+**Rejected:**
+
+- Logging the raw tool arguments: they can contain user text, so events go through the redaction boundary instead.
+
+**Checked by running, not by reading:**
+
+- `event.spec.ts`, `redaction.spec.ts`, `sink.spec.ts` and `agent-loop.telemetry.spec.ts` with `npm test --workspace=api`.
+
+## 2026-12-20 - PA#5 Phase 2.2: metrics aggregation
+
+**Tool:** Cursor agent.
+
+**Asked for:** turn the events into the numbers the SLO needs, without a second definition drifting from the first.
+
+**Changed:**
+
+- `metrics.ts` (pure aggregation over events) and `metrics-reader.ts` (read a stream and aggregate it), with `metrics.spec.ts` and `metrics-reader.spec.ts`.
+- `docs/telemetry.md` section 9: the metric definitions and what each one counts.
+
+**Rejected:**
+
+- Computing the metrics in the web app: the dashboard would then own a second, drifting definition. It renders what the API computes.
+
+**Checked by running, not by reading:**
+
+- The two specs, then the whole API suite.
+
+## 2026-12-20 - PA#5 Phase 2.3: operator dashboard, SLO and alert
+
+**Tool:** Cursor agent.
+
+**Asked for:** an SLO with an alert lifecycle, an operator-only view, and a dashboard.
+
+**Changed:**
+
+- `slo.ts` (`evaluateSlo`, returning `INSUFFICIENT_DATA` rather than a number when nothing is eligible), `alerting.ts` (append-only history, `replayHistory`, `evaluateAlert`, `alertDedupeKey`), `operator-access.ts` (an allowlist; no user id means nobody).
+- `apps/api/src/observability/observability.controller.ts` and `observability.service.ts`.
+- `apps/web/app/observability/` (`page.tsx`, `alerts/page.tsx`, `run/page.tsx`, `layout.tsx`) and `apps/web/lib/observability-format.ts` with `observability-format.test.mjs`.
+- `docs/telemetry.md` section 10.
+
+**Rejected:**
+
+- Showing a percentage when there is no data: an SLO with no eligible runs reports `INSUFFICIENT_DATA`, because 0/0 as "100%" would be a false claim of health.
+
+**Checked by running, not by reading:**
+
+- `slo.spec.ts`, `alerting.spec.ts`, `operator-access.spec.ts`, `observability.service.spec.ts`, the web tests, and `observability.e2e-spec.ts`.
+
+## 2026-12-20 - PA#5 Phase 2.4: production observability operations
+
+**Tool:** Cursor agent.
+
+**Asked for:** make the observability durable in the real deployment (Render, ephemeral disk; Supabase; GitHub Actions) rather than only local.
+
+**Changed:**
+
+- `apps/api/prisma/schema.prisma` and migration `20261220040000_observability_durable_storage`: `TelemetryEvent`, `AlertHistory` (unique `dedupeKey`), `ObservabilityLease`, `ObservabilityEvaluation`.
+- `prisma-stores.ts` (the four Prisma stores; the lease is an atomic conditional `updateMany`), `file-evaluator.ts` (the local equivalents), `evaluator.ts` (`evaluateOnce`: take the lease, evaluate, append idempotently, record the outcome, always release).
+- `apps/api/src/cli/alert-evaluate.ts` (`npm run alert:evaluate`) and `.github/workflows/observability-evaluate.yml` (every 15 minutes plus manual dispatch, invoking the real CLI, never reimplementing the SLO in YAML).
+- `apps/api/test/observability/observability-storage.integration-spec.ts`, `docs/observability-runbook.md`.
+
+**Rejected:**
+
+- Keeping JSONL on Render: the free service's filesystem is ephemeral and it sleeps after 15 minutes idle, so the file would be lost and the "scheduler" would stop.
+- A cron inside the API process, for the same reason.
+- An in-process mutex instead of a database lease: it cannot exclude a second process, and the workflow and the API are separate processes.
+
+**Checked by running, not by reading:**
+
+- The migration applied to a throwaway `postgres:17` container (a local container only, then removed).
+- `observability-storage.integration-spec.ts` against that container: durable reads from new store instances, dedupe of a repeated transition, one winner of two concurrent lease attempts, an expired lease reclaimed, one alert opening from two concurrent evaluators.
+
+**Not verified:** nothing was run against the deployed Render or Supabase environment.
+
+## 2026-12-20 - PA#5 Phase 2.4.1: production readiness hardening
+
+**Tool:** Cursor agent.
+
+**Asked for:** harden Phase 2.4: make production storage fail closed, move `DATABASE_URL` to a Secret, re-verify operations, and complete the documentation.
+
+**Changed:**
+
+- `apps/api/src/observability/config.ts`: `storageBackendFromEnv` now fails closed. In production an unset value means PostgreSQL and a missing or malformed `DATABASE_URL` is an error; `file` is refused in production; an explicit `postgresql` without a database fails in every environment; an unknown value is still an error. Added `isProduction` and `hasUsableDatabaseUrl`, which checks only the shape (scheme and host) and never echoes the value.
+- `config.spec.ts`: `CFG-01`/`CFG-02` rewritten for the new rule (the old ones asserted the permissive behavior), plus `CFG-05` to `CFG-09` (production without a URL, production with one, production refusing files, a malformed URL with no leak, explicit postgresql without a URL).
+- `observability.service.ts` and `observability.module.ts`: the health view now reports a production process on the file backend as a problem, because a durability failure can look healthy while every read succeeds.
+- `apps/api/src/cli/alert-evaluate.ts`: `main(argv, env)` is exported and runs only when invoked as the CLI, so it is testable; a configuration error is one line and exit code `2` instead of a stack trace. New `alert-evaluate.spec.ts` (`CE-01` to `CE-05`).
+- `.github/workflows/observability-evaluate.yml`: `DATABASE_URL` now comes from `${{ secrets.DATABASE_URL }}` (an Environment Secret), not `${{ vars.DATABASE_URL }}`. `contents: read`, the schedule, the dispatch input and the lease behavior are unchanged; the header documents what belongs in the `observability` environment and in Render.
+- `docs/observability-runbook.md`: the fail-closed storage table, a dashboard-settings section, workflow-failure and expired-lease investigation, the rollback note on Variable-to-Secret, and a "what has actually been verified" section separating local, disposable-PostgreSQL and not-yet-production evidence.
+- `docs/telemetry.md` section 10.2: the storage rule restated as fail-closed.
+
+**Rejected / corrected:**
+
+- The Phase 2.4 behavior itself: "`DATABASE_URL` set, otherwise JSONL" silently selected ephemeral storage in production. It looked like a fallback and was a durability bug; it is now an error. Caught by reading `config.ts` (the fallback was on the last line of `storageBackendFromEnv`) rather than trusting the Phase 2.4 report.
+- Keeping `main` at module top level: importing the CLI in a test would have run the whole evaluation as a side effect of the import.
+- A first CLI check in this phase ran the stale Phase 2.4 `dist` and appeared to succeed on the file backend in production. The build was stale, not the rule; after `npm run build` the same command exited `1` with the configuration error. Recorded because the first result was misleading and only re-running with a fresh build showed it.
+
+**Checked by running, not by reading:**
+
+- `node apps/api/dist/cli/alert-evaluate.js` with `NODE_ENV=production` and no `DATABASE_URL`: exit `1` before the fix of the exit code, with `Production requires durable observability storage...` and no connection string in the output.
+- `npm test`: 1292 API tests and 519 web tests passing, in 92 and 19 files.
+- `npm run typecheck` (it caught `StorageBackend` imported from `observability.module.js`, which does not export it; the import was moved to `config.js`), `npm run lint` (two pre-existing warnings in files this phase did not touch), `npm run format:check` (clean).
+- `npm run test:integration` against the disposable container: the observability storage suite passes. The places and plans suites fail there because the throwaway database has no seeded dataset, which is an environment gap, not a code change. `ODS-07` failed once in a parallel run and passed alone and on rerun: it is an intermittent race, recorded as such and not claimed as fixed.

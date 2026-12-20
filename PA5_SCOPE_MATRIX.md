@@ -1,0 +1,90 @@
+# PA#5 Scope Matrix
+
+Phase 1 deliverable. Read-only audit of the repository at
+`main` / `30b562773a1ba954a5ba045b5c88229b35208f63` (merge of PR #46, tag `pa4`).
+No `pa5` tag exists yet. No product feature was implemented or changed to produce this file.
+
+## How to read this
+
+The project brief has **ten scope parts** (section 4). The milestones document organises the
+product into **eleven features F1–F11**. These are two different counting systems and this
+matrix keeps them apart: every row below is one of the ten brief scope parts, and the
+`Feature` column only says which F-id(s) the milestone document attaches to it.
+
+The PA#5 rubric (criterion 2, 25 points) marks exactly these ten parts on the running deployment,
+with a cut part costing nothing *only* if the product owners posted a decision under
+"AI Travel Planner — questions for the product owners" and PA5.md links it.
+
+### Status vocabulary
+
+| Status | Meaning |
+|---|---|
+| `WORKING — VERIFIED` | End-to-end path exists in code **and** tests that were executed green in this phase. |
+| `PARTIAL` | Something real exists, but the rubric's own walkthrough step would fail. |
+| `MISSING` | No implementation found. |
+| `BROKEN` | Implemented but observed not to work. |
+| `NOT VERIFIED` | Cannot be checked safely in this phase. |
+| `CUT — OFFICIAL EVIDENCE FOUND` | An official product-owner decision is in the repository. |
+
+No row is `CUT` in this phase: **no official cut decision was found anywhere in the
+repository**. See "Official cut decisions" below.
+
+## The matrix
+
+| ID | Required scope | Brief requirement | PA#5 verification requirement | Official cut decision | Current implementation | Evidence | Status | Gap / next action |
+|---|---|---|---|---|---|---|---|---|
+| S1 | Places: description, photos, map, menu, prices (F1) | Detail page with description, photos, map, a menu with prices | Open a detail page on the deployment | None found | `apps/web/app/places/[placeId]/page.tsx` renders description, `PlaceImage`, opening hours and menu; `apps/api/src/places` serves place + menu items in one response | Source read: page.tsx L67, L113, L151, L161. API detail endpoint exists | `PARTIAL` | **No map on the place detail page** (searched the page for Map/map: no match). Add a map component on the detail page. |
+| S2 | Accounts: sign-in and interests profile (F2) | Sign in, set a profile of interests | Sign in, then set interests on the deployment | None found | Sign-in/registration: `apps/api/src/auth/auth.controller.ts` (`POST register`, `POST login`), `apps/web/app/login`, `app/register`. Interests: **only a read-only field on a place** (`apps/web/lib/api.ts` L57) | `auth.controller.ts` L10, L15. Interests hits in web = `lib/api.ts` only | `PARTIAL` | No user profile of interests and no endpoint to change one: `apps/api/src` has no `users` module, `/me` exists only as an agent alias (`CALLER_ALIAS = 'me'`). Need a user-profile endpoint + screen. |
+| S3 | Your places: want-to-go, check-in, visit map, reviews only after check-in (F2) | All four, and a review without check-in is refused | Add want-to-go, check in, see visit map, review with/without check-in | None found | None. `want-to-go` → 0 files. `checkIn` hits are unrelated (`checkIndexedStop` in the validator). Prisma models: no check-in, review or want-to-go model | Keyword searches; `schema.prisma` models are Place, PlaceOpeningPeriod, MenuItem, User, Group, GroupMember, GroupInvite, Plan, PlanRevision, Publication | `MISSING` | Largest single gap: needs DB models, API endpoints, review-after-check-in rule (P2), and UI. |
+| S4 | Groups: invite by link, group total, per-member spending caps (F3) | Invite a second account by link, set group total and a cap per member | Do it on the deployment | None found | Invites: `apps/api/src/groups/invites.controller.ts`, `invites.service.ts`, `invite.ts`; join UI `apps/web/app/groups/join/page.tsx`. Caps + total: `caps.e2e-spec.ts` (16 tests) and the group page with `CapForm` | Executed: full API suite green including `caps.e2e-spec.ts`. CAP-01/01b/01c/06/08, CAP-09 (identity from token, not body), CAP-10 (non-member 403) | `WORKING — VERIFIED` | Deployment re-check still needed in Phase 3 (local tests only, not the live site). |
+| S5 | Weather and public holidays (F4) | A rainy afternoon or a public holiday request is taken into account | Make such a request on the deployment | None found | Weather: `apps/api/src/agent/domain/weather.ts`, `get-weather.tool.ts`, V5 rain rule. Holidays: `holiday: string \| null` is part of the weather value | `weather.ts` L8, L19, L30, L79; `save-m6-rules.e2e-spec.ts` V5 cases executed green | `PARTIAL` | Holidays are carried as a weather field but there is no evidence of holiday-aware planning behaviour or a test for it. Needs a holiday-specific test and possibly agent policy. |
+| S6 | Schedule and spending in both Agent and Manual modes (F7) | Build a schedule in manual mode with the same data and the same validator | Use the deployment in manual mode | None found | Agent mode: complete (run → draft → confirmations → Save). Manual mode: **none** (`manual-mode` → 0 files; no drag-and-drop planning UI) | Keyword searches; web routes are only groups, login, places, plan, register | `PARTIAL` | Manual mode is entirely unbuilt. See the Manual mode design in `PA5_IMPLEMENTATION_PLAN.md` §6. |
+| S7 | Collaborative editing without silently overwriting another member's change (F8) | Two accounts edit the same schedule at once; neither loses the other's change without warning | Two accounts edit one schedule | None found | Optimistic locking is real: mandatory `If-Match`, strong ETag, 412 naming the current ETag, frontend re-reads and reports conflicts rather than overwriting (`apps/web/app/plan/actions.ts` L363–L472) | `plans.controller.ts` L116–L176, L242; `draft-lifecycle.e2e-spec.ts` D-11, D-12, D-14; `save-m6-rules.e2e-spec.ts` M6-SAVE-STALE; frontend action comments 1–4 | `PARTIAL` | **Only the plan owner can edit the draft** (D-13: a non-owner cannot edit). So "two accounts edit the same schedule" is not achievable as the rubric describes, even though the anti-overwrite mechanism is sound. Needs a shared-edit or group-edit path plus a real two-account test. |
+| S8 | Report a problem on a stop, connected to the run log (F9) | Report a stop as closed or wrongly priced; see it in the report list linked to that run's log | Do it on the deployment | None found | None. `reportProblem` / `problem report` → 0 files. No report model | Keyword searches; `schema.prisma` model list | `MISSING` | Needs a ProblemReport model, endpoint, link to `run_id`, and UI. The run log itself exists (PA#3). |
+| S9 | Posts: moment posts, business promotional posts with admin approval, likes, comments (F10) | All five behaviours | On the deployment | None found | None. `promotional` → 0 files; `business`/`admin` hits are unrelated code (e.g. Prisma internals) | Keyword searches; no Post/Like/Comment model | `MISSING` | Needs models, admin approval flow (P3), and UI. Note P3 requires promotional posts never reach the agent. |
+| S10 | Travel companions: opt-in, AI match score, block and report (F10) | All four | On the deployment | None found | None. `companions` → 0 files; `matchScore` → 0 files | Keyword searches; no model | `MISSING` | Needs opt-in model, scoring service, block/report, UI. |
+
+## Cross-cutting rubrics (not one of the ten parts, but scored)
+
+| ID | Required | Current state | Status |
+|---|---|---|---|
+| X1 | Public deployment of `pa5` over HTTPS showing its commit (criterion 1, 10 pts) | Deploy configs exist (`docker-compose.prod.yml`, `deploy.env.example`). **No version endpoint and no commit-hash display** were found. No `pa5` tag | `PARTIAL` |
+| X2 | Logs, metrics, traces, dashboard, SLO, alert that has fired (criterion 3, 20 pts) | Only a JSONL run log: `apps/api/src/agent/loop/run-log.ts` + `run-log.sink.ts` (runId, requestId, userId, groupId, model, status, limitReached, toolCalls, repairRounds, durationMs). **No trace with per-tool spans, no metrics, no dashboard, no SLO, no alert** | `PARTIAL` |
+| X3 | Agent vs manual on 10 requests, timed from system events (criterion 4, 15 pts) | `docs/manual-vs-agent.md` does not exist. Manual mode does not exist, so the comparison cannot be run | `MISSING` |
+| X4 | One incident post-mortem with evidence-linked timeline (criterion 5, 20 pts) | `docs/postmortem/` does not exist | `MISSING` |
+| X5 | PA5.md, ACCESS.md (never committed), walkthrough recording | `PA5.md` absent; `ACCESS.md` absent **and not in .gitignore** (rubric requires it be listed there) | `MISSING` |
+
+## Totals
+
+- `WORKING — VERIFIED`: **1** (S4 Groups and caps)
+- `PARTIAL`: **5** (S1, S2, S5, S6, S7)
+- `MISSING`: **4** (S3, S8, S9, S10)
+- `BROKEN`: **0**
+- `NOT VERIFIED`: **0**
+- `CUT` with official evidence: **0**
+
+Per the rubric's criterion 2 bands, four missing parts with no cut decision sits in the
+"more than four missing or broken → 0–6" region only if the partials are counted as broken;
+counting strictly, four missing is the "three or four parts missing or broken → 7–14" band.
+**No score is estimated here** — the matrix records state, not marks.
+
+## Official cut decisions
+
+Searched the whole repository (`.md` files, excluding `node_modules`) for
+"questions for the product owners" and "product owner".
+
+Found: only references to the product owners' **data** repository
+(`DuyITLOR/ai-travel-planner`, `data/` at commit `50d277c`) in `PA3.md` line 32 and
+`docs/DECISIONS.md` line 30.
+
+**No scope-cut decision and no URL to such a decision exist in the repository.**
+Therefore every one of the ten parts remains in scope, and any part we do not build counts as
+missing. The team must obtain the decisions externally from
+"AI Travel Planner — questions for the product owners" before PA5.md can list a cut.
+
+## Unresolved scope decisions
+
+1. Is any part officially cut? No decision is available locally; S1–S10 are all in scope until one is produced.
+2. Whether "editing together" is satisfied by owner-only editing with a conflict warning, or requires two distinct accounts to edit one schedule. The rubric says "two accounts edit the same schedule at once", which the current owner-only rule does not meet.
+3. Whether public holidays need planning behaviour beyond being carried in the weather value.
+4. Whether the place detail map is required on the detail page or the search page suffices (the F1 text says the detail page has a map).

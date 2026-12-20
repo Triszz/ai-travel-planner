@@ -229,3 +229,74 @@ model Publication {
   @@unique([planId, revisionId])
   @@index([groupId, publishedAt])
 }
+
+/// One telemetry event, append-only.
+///
+/// The deployed API runs on a host with an ephemeral filesystem, so the JSONL
+/// stream lives here instead of on disk: `payload` is the exact event object
+/// the sink would have written as one JSONL line, so the reader parses it with
+/// the same parser and the format stays compatible.
+model TelemetryEvent {
+  id        String   @id @default(uuid())
+  /// The event's own ISO UTC timestamp, as written in the payload.
+  timestamp DateTime
+  /// Null for an event that carries none (the run id is optional).
+  runId     String?
+  eventName String
+  payload   Json
+  recordedAt DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([runId])
+}
+
+/// One entry of the alert history, append-only.
+///
+/// `dedupeKey` is the idempotency guarantee: two evaluations that would record
+/// the same transition collide on it instead of appending a duplicate, so a
+/// retry or a concurrent run cannot create a second opening of one alert.
+model AlertHistory {
+  id         String   @id @default(uuid())
+  dedupeKey  String   @unique
+  alertId    String
+  status     String
+  transition String
+  timestamp  DateTime
+  payload    Json
+  recordedAt DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([alertId])
+}
+
+/// The evaluator's lease: one row, at most one holder at a time.
+///
+/// A lease with an expiry rather than a lock, because a process that crashes
+/// must not block the next evaluation forever.
+model ObservabilityLease {
+  name       String   @id
+  holder     String
+  acquiredAt DateTime
+  expiresAt  DateTime
+}
+
+/// What one evaluator execution did. The latest row answers "when did it last
+/// run, and did it succeed" without reading the alert history.
+model ObservabilityEvaluation {
+  id              String   @id @default(uuid())
+  evaluatedAt     DateTime
+  /// `production` for the deployed scheduler, `rehearsal` for a rehearsal.
+  source          String
+  /// `recorded`, `no_change`, `insufficient_data`, `skipped_locked`, `failed`.
+  outcome         String
+  sloState        String
+  measuredPercent Float?
+  eligible        Int
+  good            Int
+  transition      String
+  alertId         String?
+  durationMs      Int
+  recordedAt      DateTime @default(now())
+
+  @@index([evaluatedAt])
+}

@@ -96,9 +96,30 @@ export interface ModelRequest {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * Token usage a provider actually reported.
+ *
+ * It is present only when the provider returned the numbers: a provider that
+ * says nothing leaves it absent, and nothing is ever estimated to fill it.
+ * Cost is not here, because no verified price table exists in this backend.
+ */
+export interface ModelUsage {
+  readonly promptTokens?: number;
+  readonly completionTokens?: number;
+  readonly totalTokens?: number;
+}
+
 export type ModelResponse =
-  | { readonly kind: 'tool-calls'; readonly calls: readonly ModelToolCall[] }
-  | { readonly kind: 'final'; readonly content: string }
+  | {
+      readonly kind: 'tool-calls';
+      readonly calls: readonly ModelToolCall[];
+      readonly usage?: ModelUsage;
+    }
+  | {
+      readonly kind: 'final';
+      readonly content: string;
+      readonly usage?: ModelUsage;
+    }
   | { readonly kind: 'error'; readonly message: string }
   /**
    * The run was cancelled before an answer existed.

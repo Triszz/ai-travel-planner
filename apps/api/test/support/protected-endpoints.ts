@@ -73,4 +73,19 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     method: 'post',
     path: '/api/v1/invites/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/accept',
   },
+  {
+    name: 'GET /observability/metrics',
+    method: 'get',
+    path: '/api/v1/observability/metrics',
+  },
+  {
+    name: 'GET /observability/runs/:runId',
+    method: 'get',
+    path: '/api/v1/observability/runs/550e8400-e29b-41d4-a716-446655440000',
+  },
+  {
+    name: 'GET /observability/alerts',
+    method: 'get',
+    path: '/api/v1/observability/alerts',
+  },
 ];

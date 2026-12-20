@@ -578,6 +578,7 @@ export function buildAgentLoop(
   options: {
     readonly runLogIdentity?: AgentLoopOptions['runLogIdentity'];
     readonly onRunLogged?: AgentLoopOptions['onRunLogged'];
+    readonly telemetry?: AgentLoopOptions['telemetry'];
   } = {},
 ): AgentLoop {
   return new AgentLoop({
@@ -591,5 +592,8 @@ export function buildAgentLoop(
     ...(options.onRunLogged === undefined
       ? {}
       : { onRunLogged: options.onRunLogged }),
+    ...(options.telemetry === undefined
+      ? {}
+      : { telemetry: options.telemetry }),
   });
 }
