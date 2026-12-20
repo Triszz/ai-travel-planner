@@ -173,6 +173,14 @@ model Plan {
   hoursFrom       String?
   hoursTo         String?
   startingPoint   String?
+  /// The one request id of the planning request this draft belongs to,
+  /// minted when the request was opened and kept across every edit. Save
+  /// reads it here to pair `request.opened` with `plan.saved`. Null for a
+  /// draft created outside a measured request.
+  requestId       String?
+  /// `agent` or `manual`: the mode the request was opened in, stored beside
+  /// the request id so Save never has to trust a client-supplied value.
+  mode            String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 

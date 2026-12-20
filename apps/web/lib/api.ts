@@ -578,6 +578,50 @@ export async function runAgent(
   return (await response.json()) as PlanningRunResult;
 }
 
+/**
+ * `POST /request-lifecycle/opened`: starts the measurement of one request.
+ *
+ * Called once when a planning page opens, in both modes. The id it returns is
+ * carried through the draft and its edits to Save, where the backend writes the
+ * matching `plan.saved` from its own clock. The time of this call is therefore
+ * the start of the measured interval, and it is the server's time, not the
+ * browser's.
+ *
+ * A failure returns null instead of throwing: an unmeasured request must still
+ * be plannable. Nothing is then recorded for it, and no duration is invented.
+ */
+export async function openRequest(
+  token: string,
+  mode: "agent" | "manual",
+): Promise<{ requestId: string; mode: string } | null> {
+  try {
+    const response = await fetch(
+      `${getApiUrl()}/api/v1/request-lifecycle/opened`,
+      authorized(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      }),
+    );
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const opened = (await response.json()) as {
+      requestId?: unknown;
+      mode?: unknown;
+    };
+
+    return typeof opened.requestId === "string" &&
+      typeof opened.mode === "string"
+      ? { requestId: opened.requestId, mode: opened.mode }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `POST /plans`: stores the draft the user is about to review. */
 export async function createDraft(
   token: string,
@@ -588,6 +632,14 @@ export async function createDraft(
     hoursFrom?: string;
     hoursTo?: string;
     startingPoint?: string;
+    /**
+     * The measured request this draft belongs to, from `openRequest`.
+     *
+     * Both are sent together or not at all: the backend rejects a half pair
+     * rather than storing a draft it could not attribute.
+     */
+    requestId?: string;
+    mode?: string;
   },
 ): Promise<PlanDraft> {
   const response = await fetch(

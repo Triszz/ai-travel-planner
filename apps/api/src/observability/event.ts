@@ -20,8 +20,25 @@ import {
 /** Where telemetry comes from. One value today. */
 export const TELEMETRY_SERVICE = 'api';
 
-/** The planning mode. Manual mode does not exist yet. */
-export type TelemetryMode = 'agent';
+/**
+ * The planning mode a request was made in.
+ *
+ * It is the mode of the *request*, not of the event: the same lifecycle event
+ * is emitted for both modes, and the mode is always stated by the caller that
+ * knows it (see `request.opened` and `plan.saved`). A span of an agent run is
+ * `agent`, because only the agent loop emits it.
+ */
+export const TELEMETRY_MODES = ['agent', 'manual'] as const;
+
+export type TelemetryMode = (typeof TELEMETRY_MODES)[number];
+
+/** Whether a value is a mode the stream can carry. */
+export function isTelemetryMode(value: unknown): value is TelemetryMode {
+  return (
+    typeof value === 'string' &&
+    (TELEMETRY_MODES as readonly string[]).includes(value)
+  );
+}
 
 export type TelemetryLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -91,6 +108,16 @@ const LIMITS = ['REPAIR_ROUNDS', 'TOOL_CALLS', 'TIMEOUT'] as const;
 interface EventSpec {
   readonly level: TelemetryLevel;
   readonly status: TelemetryStatus;
+  /**
+   * Where the event's `mode` comes from.
+   *
+   * Absent means the event is emitted only by the agent loop, so its mode is
+   * `agent` by construction: no manual request ever produces a run span.
+   * `request` means the event is lifecycle-scoped and the emitting caller must
+   * state the mode; the event is dropped when it does not, because a lifecycle
+   * event with a guessed mode would corrupt the Agent-vs-Manual comparison.
+   */
+  readonly mode?: 'request';
   readonly attributes: AttributeSpec;
 }
 
@@ -110,6 +137,24 @@ const TOOL_ATTRIBUTES: AttributeSpec = {
  * A field name that is not listed for an event cannot be written for it.
  */
 export const TELEMETRY_EVENTS = {
+  // --- Request lifecycle: one measured request, both modes. --------------
+  //
+  // These two events are the measurement of PA#5 criterion 4. They are the
+  // only events whose mode is stated by the caller, and the only ones that
+  // span a whole user request instead of one agent span.
+  'request.opened': {
+    level: 'info',
+    status: 'started',
+    mode: 'request',
+    attributes: NO_ATTRIBUTES,
+  },
+  'plan.saved': {
+    level: 'info',
+    status: 'success',
+    mode: 'request',
+    attributes: NO_ATTRIBUTES,
+  },
+
   // --- Run lifecycle: exactly one terminal event per run. ----------------
   'run.started': {
     level: 'info',
@@ -247,6 +292,13 @@ export const TELEMETRY_EVENT_NAMES = Object.keys(
 
 /** What a caller may supply: the safe identity fields, never arbitrary data. */
 export interface TelemetryContext {
+  /**
+   * The mode of the request, for a lifecycle event only.
+   *
+   * It is ignored for an agent span (whose mode is `agent` by construction)
+   * and required for `request.opened` / `plan.saved`.
+   */
+  readonly mode?: TelemetryMode;
   readonly runId?: string;
   readonly requestId?: string;
   readonly planId?: string;
@@ -270,6 +322,11 @@ export function isoTimestamp(epochMs: number): string {
  *
  * It never throws: a malformed event is dropped rather than written, because
  * telemetry is evidence, never a reason for a run to fail.
+ *
+ * A lifecycle event (`mode: 'request'`) is rejected without a valid `mode` and
+ * a `requestId`: an event that cannot be attributed or correlated cannot be
+ * measured, and dropping it is honest, while writing it with a default would
+ * not be.
  */
 export function buildTelemetryEvent(
   eventName: TelemetryEventName,
@@ -278,6 +335,16 @@ export function buildTelemetryEvent(
 ): TelemetryEvent | null {
   const spec: EventSpec = TELEMETRY_EVENTS[eventName];
 
+  let mode: TelemetryMode = 'agent';
+
+  if (spec.mode === 'request') {
+    if (!isTelemetryMode(context.mode) || context.requestId === undefined) {
+      return null;
+    }
+
+    mode = context.mode;
+  }
+
   const base: {
     -readonly [K in keyof TelemetryEvent]?: TelemetryEvent[K];
   } = {
@@ -285,7 +352,7 @@ export function buildTelemetryEvent(
     level: spec.level,
     service: TELEMETRY_SERVICE,
     eventName,
-    mode: 'agent',
+    mode,
     status: spec.status,
     attributes: sanitizeAttributes(spec.attributes, context.attributes),
   };

@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import type { INestApplication } from '@nestjs/common';
 
 import { AppModule } from '../../src/app.module.js';
 import { ACCESS_TOKEN_VERIFIER } from '../../src/auth/access-token-verifier.js';
@@ -18,7 +19,23 @@ import {
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
 } from '../../src/plans/repositories/repository.tokens.js';
+import { createMemoryTelemetrySink } from '../../src/observability/sink.js';
+import type { TelemetryEvent } from '../../src/observability/event.js';
+import { TELEMETRY_SINK } from '../../src/observability/telemetry.module.js';
 import { configureApp } from '../../src/configure-app.js';
+
+/**
+ * The telemetry events one test app recorded.
+ *
+ * The harness replaces the application's sink with an in-memory one, so a test
+ * reads the exact events the running code emitted, in order, and no test writes
+ * a telemetry file. Keyed by app, so a suite can hold several.
+ */
+const telemetryByApp = new WeakMap<INestApplication, TelemetryEvent[]>();
+
+export function telemetryEventsOf(app: INestApplication): TelemetryEvent[] {
+  return telemetryByApp.get(app) ?? [];
+}
 
 /**
  * The HTTP test application.
@@ -41,6 +58,9 @@ export async function createTestApp(
   // The one in-memory store of these tests, shared by every plan adapter so
   // a draft written by one route is the draft Save reads.
   const store = new InMemoryStore();
+  // One in-memory telemetry stream per test app: a test reads exactly the
+  // events the running code emitted, and no test writes a log file.
+  const memory = createMemoryTelemetrySink();
 
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
@@ -81,6 +101,10 @@ export async function createTestApp(
     .useValue(new InMemoryPricedItemProvider(store))
     .overrideProvider(PLAN_RULE_SOURCES)
     .useValue(options.ruleSources ?? createDefaultRuleSources())
+    // One in-memory telemetry stream per test app: a test reads exactly the
+    // events the running code emitted, and no test writes a log file.
+    .overrideProvider(TELEMETRY_SINK)
+    .useValue(memory.sink)
     .compile();
 
   const app = moduleFixture.createNestApplication({
@@ -90,6 +114,9 @@ export async function createTestApp(
   configureApp(app);
 
   await app.init();
+
+  // The sink's own array, so appends made after init are visible to a test.
+  telemetryByApp.set(app, memory.events);
 
   return app;
 }

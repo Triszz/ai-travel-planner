@@ -1092,3 +1092,47 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - The API lint still reports the same two pre-existing warnings in files this phase did not touch.
 
 **Open risk carried forward:** `ODS-07` failed once in a parallel integration run and passed alone and on rerun. It is an intermittent race in a test that shares database state, and it is **not** fixed.
+
+## 2026-12-20 - PA#5 Phase 3.1: request lifecycle telemetry for Agent vs Manual
+
+**Tool:** Cursor agent.
+
+**Asked for:** close the Phase 3.0 gaps that made criterion 4 unmeasurable: the hardcoded telemetry `mode`, no request-open event, no Save event. Define equivalent start boundaries for both modes, implement `request.opened` and `plan.saved` with a stable request id, make the duration computable without inventing numbers, and update the docs and this log.
+
+**Phase coverage note:** this log has one entry per PA#5 phase from Phase 1 onward (1, 2.1, 2.2, 2.3, 2.4, 2.4.1, 3.0, 3.1). There is no separate Phase 0 entry: the baseline it describes is the repository as it stood at `main` / `30b5627` (tag `pa4`), which is what `PA5_SCOPE_MATRIX.md` audited and what the Phase 1 entry records. Nothing about Phase 0 is reconstructed here, because no record of it exists to be accurate to.
+
+**Decided with the product owner before coding** (two questions, answered in this session):
+
+- The start boundary is the **page open** (`/plan` for agent, `/plan/manual` for manual), not form submission. Submission would have excluded the person's authoring time, which is most of manual mode, and would have compared agent latency against a review-only edit.
+- The request id and mode are **persisted on the plan** (a migration), not trusted from headers at Save and not held in memory.
+
+**Changed:**
+
+- `apps/api/src/observability/event.ts`: `TelemetryMode` is now `agent | manual` (`TELEMETRY_MODES`, `isTelemetryMode`). Two new catalogued events, `request.opened` and `plan.saved`, are the only ones with `mode: 'request'`: their mode comes from the caller and the event is dropped without a valid mode and a `requestId`. Every other event is `agent` by construction, and `TelemetryContext` gained `mode`.
+- `apps/api/src/observability/telemetry.module.ts` (new): one `TELEMETRY_SINK` provider, exported. The agent built its own sink before; two sinks would have been two streams.
+- `apps/api/src/agent/http/agent.module.ts`: imports `TelemetryModule` and injects `TELEMETRY_SINK` instead of building a file/durable sink itself.
+- `apps/api/src/plans/request-lifecycle.controller.ts` (new): `POST /api/v1/request-lifecycle/opened`. Authenticated, validates the mode (`400 INVALID_MODE` otherwise), mints the UUID and emits `request.opened`.
+- `apps/api/src/plans/plans.controller.ts`: emits `plan.saved` on the `201` path only, after the publication is created, reading `requestId`/`mode` from the stored plan. Injects the shared sink.
+- `apps/api/src/plans/domain/plan.ts`, `plan-draft.request.ts`, `plan-draft.service.ts`, `prisma/schema.prisma`, `prisma/migrations/20261220060000_plan_request_lifecycle/migration.sql` (new), `repositories/prisma/prisma-plan.repository.ts`: `Plan.requestId` and `Plan.mode` (both nullable), accepted by `POST /plans` as a pair and stored with the first revision.
+- `apps/api/src/observability/request-lifecycle.ts` (new): `measureRequestLifecycle`, a pure function that pairs events by `requestId` only, excludes and reports `MISSING_OPEN`, `MISSING_SAVE`, `DUPLICATE_EVENT`, `MODE_MISMATCH`, `NEGATIVE_DURATION`, `INVALID_TIMESTAMP`, keeps the raw measurements and summaries per mode, and computes the headline median-over-median ratio.
+- Web: `apps/web/lib/api.ts` (`openRequest`, lifecycle fields on `createDraft`), `apps/web/app/plan/page.tsx` and `apps/web/app/plan/manual/page.tsx` (open the request when the page renders), `planning-form.tsx` and `manual-planner.tsx` (hidden fields), `apps/web/app/plan/actions.ts` and `apps/web/app/plan/manual/actions.ts` (carry them to `createDraft`), `apps/web/lib/plan-form.ts` (the values gain `requestId`/`mode`).
+- Tests: `request-lifecycle.spec.ts` (RL-01..15), `request-lifecycle.e2e-spec.ts` (LC-01..15), `EV-09`/`EV-10`, `EV-08` updated, and the harness `test/support/create-test-app.ts` now overrides `TELEMETRY_SINK` with an in-memory sink and exposes the events (`telemetryEventsOf`).
+- `docs/telemetry.md` section 12 (boundaries, propagation, mode assignment, formula, exclusions, limitations), `docs/manual-vs-agent.md` (new: the method, no results), `PA5_SCOPE_MATRIX.md` X3.
+
+**Rejected / corrected:**
+
+- A next phase that minted a *new* request id per edit. The id is stored on the plan and never rewritten by `PATCH`; the Prisma `update` deliberately omits both columns, so an edit cannot re-attribute a request.
+- Emitting `plan.saved` on every `200` Save. A replay and an already-published revision are successes but not new completions, so only `201` emits, and a retry cannot inflate the count.
+- Defaulting the mode when it is absent. The event is dropped instead: a guessed mode would silently corrupt the comparison.
+- Trusting a client-supplied mode at Save, or keeping the identity in memory only.
+- My own first draft of the Save tests dropped `Content-Type: application/json`; the endpoint answered `415` for eight tests. The header is required by `validateRequest`, and the fix was in the test helper, not in the check.
+
+**Checked by running, not by reading:**
+
+- `npm test`: 93 API files, 1309 tests pass; then `test:e2e`: 21 files, 542 tests pass (includes LC-01..15).
+- `npm run typecheck` (it caught a missing `INestApplication` import and a union-typed `.mode` access in `EV-08`; both fixed), `npm run lint` (clean apart from two pre-existing warnings in files this phase did not touch), `npm run format:check` (clean).
+- `npx prisma generate` after the schema change; the migration was **not** applied to any database in this phase, and no integration test was run (no database infrastructure was used).
+
+**Not verified:** nothing was run against the deployed environment. The ten-request experiment has not been run, so criterion 4 is measurable but not measured, and it is not claimed.
+
+**Open risk carried forward:** `ODS-07` (the intermittent race in the observability storage integration suite) is unchanged and **not** fixed. Nothing in this phase reproduced or addressed it.

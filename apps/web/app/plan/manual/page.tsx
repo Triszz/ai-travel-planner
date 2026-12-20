@@ -8,6 +8,7 @@ import {
   getGroup,
   getPlace,
   listGroups,
+  openRequest,
   searchPlaces,
 } from "../../../lib/api";
 import { loadActiveGroup } from "../../../lib/active-group";
@@ -120,6 +121,12 @@ export default async function ManualPlanPage() {
     }
   }
 
+  // Opening this page is the start of one measured request in manual mode,
+  // the same boundary as the agent page: the server records it with its own
+  // clock, and the id is carried to the draft and Save. A failure leaves the
+  // page usable and the request unmeasured.
+  const opened = await openRequest(token, "manual");
+
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8">
       <header className="mb-6 border-b border-border/70 pb-5">
@@ -162,6 +169,8 @@ export default async function ManualPlanPage() {
         groups={groups.map((group) => ({ id: group.id, name: group.name }))}
         defaultGroupId={choice.status === "selected" ? choice.group.id : ""}
         prices={prices}
+        requestId={opened?.requestId ?? ""}
+        mode={opened?.mode ?? ""}
       />
     </div>
   );

@@ -133,11 +133,18 @@ export async function startManualPlan(
 
   let planId: string;
 
+  // The measured request of this page open, if the page could open one. Both
+  // values are echoed from hidden fields; the backend stores them on the plan
+  // and Save reads them from there, so an edit cannot change them.
+  const requestId = String(formData.get("requestId") ?? "");
+  const mode = String(formData.get("mode") ?? "");
+
   try {
     const draft = await createDraft(token, {
       schedule,
       groupId: values.groupId.trim(),
       tripDate: values.date,
+      ...(requestId === "" ? {} : { requestId, mode }),
     });
 
     planId = draft.planId;

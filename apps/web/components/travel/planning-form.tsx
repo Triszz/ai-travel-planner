@@ -42,6 +42,8 @@ export function PlanningForm({
   groups,
   choice,
   places,
+  requestId,
+  mode,
 }: {
   action: (state: PlanFormState, formData: FormData) => Promise<PlanFormState>;
   today: string;
@@ -55,6 +57,16 @@ export function PlanningForm({
     readonly name: string;
     readonly district: string;
   }[];
+  /**
+   * The measured request of this page open, or "" when none was opened.
+   *
+   * It is submitted with every intent (run and confirm), so the draft and its
+   * edits keep one id. It is not a secret and not an authorization: the
+   * backend re-checks it against the stored plan at Save.
+   */
+  requestId: string;
+  /** `agent` for this page, or "" alongside an empty request id. */
+  mode: string;
 }) {
   const [state, formAction, pending] = useActionState(
     action,
@@ -96,6 +108,11 @@ export function PlanningForm({
         hoursFrom: String(data.get("hoursFrom") ?? ""),
         hoursTo: String(data.get("hoursTo") ?? ""),
         startingPoint: String(data.get("startingPoint") ?? ""),
+        // Not validated here: the request id is opaque to the browser and the
+        // backend re-checks both values. They are passed so the value has the
+        // form's own type.
+        requestId,
+        mode,
       },
       today,
     );
@@ -121,6 +138,13 @@ export function PlanningForm({
           onSubmit={onSubmit}
           className="flex flex-col gap-4"
         >
+          {/*
+            The measured request of this page open. Both values are hidden
+            fields of the one form, so every intent (start a run, confirm a
+            draft) carries the same id: an edit never starts a new request.
+          */}
+          <input type="hidden" name="requestId" value={requestId} />
+          <input type="hidden" name="mode" value={mode} />
           <Field
             label="Bạn muốn đi đâu, làm gì?"
             hint="Tối đa 2000 ký tự."

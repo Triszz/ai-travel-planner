@@ -46,6 +46,8 @@ export function ManualPlanner({
   groups,
   defaultGroupId,
   prices,
+  requestId,
+  mode,
 }: {
   action: (
     state: ManualFormState,
@@ -61,6 +63,15 @@ export function ManualPlanner({
   defaultGroupId: string;
   /** `placeId|itemId` to unit price, for the preview only. */
   prices: Readonly<Record<string, number>>;
+  /**
+   * The measured request of this page open, or "" when none was opened.
+   *
+   * It is a hidden field of the form that creates the draft, so the plan stores
+   * it and Save reads it back. Edits after that keep it: it lives on the plan.
+   */
+  requestId: string;
+  /** `manual` for this page, or "" alongside an empty request id. */
+  mode: string;
 }) {
   const [state, formAction] = useActionState(action, initialManualState());
   const [date, setDate] = useState(
@@ -313,6 +324,9 @@ export function ManualPlanner({
       <form action={formAction} className="mt-4">
         <input type="hidden" name="date" value={date} />
         <input type="hidden" name="days" value={JSON.stringify(days)} />
+        {/* The measured request of this page open, carried to the draft. */}
+        <input type="hidden" name="requestId" value={requestId} />
+        <input type="hidden" name="mode" value={mode} />
         <div className="flex flex-wrap items-center gap-3">
           <SubmitButton
             pendingLabel="Đang mở bản nháp…"

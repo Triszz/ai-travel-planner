@@ -105,13 +105,56 @@ describe('telemetry event contract', () => {
     expect(parsed.durationMs).toBe(5);
   });
 
-  it('EV-08: every catalogued event builds with no attributes', () => {
+  it('EV-08: every catalogued event builds with the context it requires', () => {
     for (const name of TELEMETRY_EVENT_NAMES) {
-      const event = build(name);
+      // A lifecycle event requires an explicit mode and request id; every
+      // other event is an agent span and builds on its own.
+      const spec = TELEMETRY_EVENTS[name] as {
+        readonly status: string;
+        readonly mode?: string;
+      };
+      const event = build(
+        name,
+        spec.mode === 'request' ? { mode: 'manual', requestId: 'req-1' } : {},
+      );
 
       expect(event.eventName).toBe(name);
-      expect(TELEMETRY_EVENTS[name].status).toBe(event.status);
+      expect(spec.status).toBe(event.status);
     }
+  });
+
+  it('EV-09: a lifecycle event states its own mode, never a default', () => {
+    expect(
+      build('request.opened', { mode: 'manual', requestId: 'r-1' }).mode,
+    ).toBe('manual');
+    expect(
+      build('request.opened', { mode: 'agent', requestId: 'r-1' }).mode,
+    ).toBe('agent');
+    expect(build('plan.saved', { mode: 'manual', requestId: 'r-1' }).mode).toBe(
+      'manual',
+    );
+
+    // No mode, an unknown mode, or no id: rejected, never written as `agent`.
+    expect(buildTelemetryEvent('request.opened', {}, AT)).toBeNull();
+    expect(
+      buildTelemetryEvent(
+        'request.opened',
+        // @ts-expect-error an unknown mode is a type error and a runtime drop
+        { mode: 'robot', requestId: 'r-1' },
+        AT,
+      ),
+    ).toBeNull();
+    expect(
+      buildTelemetryEvent('request.opened', { mode: 'agent' }, AT),
+    ).toBeNull();
+  });
+
+  it('EV-10: an agent span ignores a mode it is given', () => {
+    // The mode of a run span is a property of where it comes from, not of the
+    // caller: no manual request produces a run span.
+    const event = build('run.started', { mode: 'manual', runId: 'run-1' });
+
+    expect(event.mode).toBe('agent');
   });
 });
 

@@ -38,10 +38,18 @@ import {
   PlanDraftRequestError,
 } from './plan-draft.request.js';
 import { isPlanId, isStrongEtag } from './plan-id.js';
+import type { TelemetryRecorder } from '../observability/recorder.js';
+import {
+  TELEMETRY_SINK,
+  telemetryRecorderFor,
+} from '../observability/telemetry.module.js';
+import type { TelemetrySink } from '../observability/sink.js';
 
 @Controller('plans')
 @UseGuards(AuthenticationGuard)
 export class PlansController {
+  private readonly telemetry: TelemetryRecorder;
+
   constructor(
     @Inject(PLAN_REPOSITORY)
     private readonly planRepository: PlanRepository,
@@ -63,7 +71,10 @@ export class PlansController {
     private readonly store: InMemoryStore,
 
     private readonly planDrafts: PlanDraftService,
-  ) {}
+    @Inject(TELEMETRY_SINK) sink: TelemetrySink,
+  ) {
+    this.telemetry = telemetryRecorderFor(sink);
+  }
 
   /**
    * `POST /api/v1/plans`: creates the caller's private draft.
@@ -822,6 +833,21 @@ export class PlansController {
 
       // 15. Return the first successful publication.
       response.status(201).set(headers);
+
+      // The measured request completed: this is the only place a
+      // `plan.saved` is written, so a rejected, conflicted, stale or
+      // replayed Save can never look like a completion. The identity comes
+      // from the stored plan, never from the request, and the event is
+      // dropped by the catalog when the draft carries no request id.
+      if (latestPlan.requestId !== undefined && latestPlan.requestId !== null) {
+        this.telemetry.emit('plan.saved', {
+          requestId: latestPlan.requestId,
+          ...(latestPlan.mode === undefined || latestPlan.mode === null
+            ? {}
+            : { mode: latestPlan.mode }),
+          planId,
+        });
+      }
 
       return responseBody;
     } catch (error) {

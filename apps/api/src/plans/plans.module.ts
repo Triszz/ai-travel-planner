@@ -19,6 +19,8 @@ import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-mat
 import { rainAt as lookupRain } from '../agent/domain/weather.js';
 import { PlansController } from './plans.controller.js';
 import { GroupPublicationsController } from './group-publications.controller.js';
+import { RequestLifecycleController } from './request-lifecycle.controller.js';
+import { TelemetryModule } from '../observability/telemetry.module.js';
 
 import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
 import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
@@ -70,8 +72,18 @@ function defaultDataDir(): string {
 }
 
 @Module({
-  imports: [AuthModule, GroupsModule, PlacesModule, DatabaseModule],
-  controllers: [PlansController, GroupPublicationsController],
+  imports: [
+    AuthModule,
+    GroupsModule,
+    PlacesModule,
+    DatabaseModule,
+    TelemetryModule,
+  ],
+  controllers: [
+    PlansController,
+    GroupPublicationsController,
+    RequestLifecycleController,
+  ],
   providers: [
     AuthenticationGuard,
 

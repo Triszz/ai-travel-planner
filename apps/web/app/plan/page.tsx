@@ -3,7 +3,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
-import { ApiError, listGroups, searchPlaces } from "../../lib/api";
+import { ApiError, listGroups, openRequest, searchPlaces } from "../../lib/api";
 import { loadActiveGroup } from "../../lib/active-group";
 import type { GroupChoice } from "../../lib/group-selection";
 import { getAccessToken } from "../../lib/session";
@@ -74,6 +74,12 @@ export default async function PlanPage() {
     places = [];
   }
 
+  // Opening this page is the start of one measured request in agent mode. The
+  // API mints the id and records `request.opened` with its own clock; the page
+  // only carries it. A failure to open one leaves the page fully usable and
+  // the request unmeasured.
+  const opened = await openRequest(token, "agent");
+
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-8">
       <header className="mb-6 border-b border-border/70 pb-5">
@@ -99,6 +105,8 @@ export default async function PlanPage() {
         }))}
         choice={choice}
         places={places}
+        requestId={opened?.requestId ?? ""}
+        mode={opened?.mode ?? ""}
       />
     </div>
   );

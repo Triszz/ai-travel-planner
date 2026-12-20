@@ -22,6 +22,23 @@ export interface PlanFormValues {
   readonly hoursTo: string;
   /** The place id every day starts from. */
   readonly startingPoint: string;
+  /**
+   * The id of the measured request this form belongs to.
+   *
+   * It is minted when the planning page opens (one request per page open) and
+   * carried in a hidden field through every round-trip of the form, so the
+   * draft and its edits keep one id and Save can be paired with the open. It
+   * is empty when the page could not open a request, in which case nothing is
+   * measured rather than something being measured wrongly.
+   */
+  readonly requestId: string;
+  /**
+   * The mode of that request: `agent` on this page, `manual` on the manual one.
+   *
+   * It travels with the id so the backend receives both together, and it is
+   * re-checked there: a client can only echo what it was given.
+   */
+  readonly mode: string;
 }
 
 export type PlanField = keyof PlanFormValues;
@@ -72,6 +89,8 @@ export function initialPlanFormState(
       hoursFrom: values.hoursFrom ?? "09:00",
       hoursTo: values.hoursTo ?? "17:00",
       startingPoint: values.startingPoint ?? "",
+      requestId: values.requestId ?? "",
+      mode: values.mode ?? "",
     },
     fieldErrors: {},
     error: null,

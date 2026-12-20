@@ -1,4 +1,9 @@
-import type { Plan, PlanStatus, PlanTripContext } from '../../domain/plan.js';
+import type {
+  Plan,
+  PlanMode,
+  PlanStatus,
+  PlanTripContext,
+} from '../../domain/plan.js';
 import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { PrismaClientSource } from '../../../places/repositories/prisma-client.js';
 import type { PlanRepository } from '../plan.repository.js';
@@ -9,6 +14,8 @@ const PLAN_STATUSES: readonly PlanStatus[] = [
   'archived',
   'deleted',
 ];
+
+const PLAN_MODES: readonly PlanMode[] = ['agent', 'manual'];
 
 /**
  * Narrows the stored status string to the domain's own vocabulary.
@@ -37,6 +44,8 @@ interface PlanRow {
   hoursFrom: string | null;
   hoursTo: string | null;
   startingPoint: string | null;
+  requestId: string | null;
+  mode: string | null;
 }
 
 /**
@@ -70,6 +79,20 @@ function toTrip(row: PlanRow): PlanTripContext | null {
   };
 }
 
+function toMode(value: string | null): PlanMode | null {
+  if (value === null) {
+    return null;
+  }
+
+  const mode = PLAN_MODES.find((candidate) => candidate === value);
+
+  if (mode === undefined) {
+    throw new Error(`Unexpected plan mode in the database: ${value}`);
+  }
+
+  return mode;
+}
+
 /**
  * Maps a row to the domain plan.
  *
@@ -82,6 +105,7 @@ function toPlan(row: PlanRow): Plan | null {
   }
 
   const trip = toTrip(row);
+  const mode = toMode(row.mode);
 
   return {
     id: row.id,
@@ -93,6 +117,9 @@ function toPlan(row: PlanRow): Plan | null {
     // Omitted when the plan has no trip context, so a plan round-trips to the
     // same value it was written as (the field is optional, absent means none).
     ...(trip === null ? {} : { trip }),
+    // Same rule for the lifecycle identity: absent means "not measured".
+    ...(row.requestId === null ? {} : { requestId: row.requestId }),
+    ...(mode === null ? {} : { mode }),
   };
 }
 
@@ -132,6 +159,8 @@ export class PrismaPlanRepository implements PlanRepository {
           hoursFrom: plan.trip?.hoursFrom ?? null,
           hoursTo: plan.trip?.hoursTo ?? null,
           startingPoint: plan.trip?.startingPoint ?? null,
+          requestId: plan.requestId ?? null,
+          mode: plan.mode ?? null,
         },
       });
 
@@ -156,6 +185,11 @@ export class PrismaPlanRepository implements PlanRepository {
   async update(plan: Plan): Promise<Plan> {
     // `update` throws P2025 when the row is gone: the same "must exist"
     // contract as the in-memory repository.
+    //
+    // `requestId` and `mode` are deliberately not written here: an edit
+    // belongs to the request that opened it, so the lifecycle identity set at
+    // creation is immutable. Writing it back from the caller's copy would let
+    // an edit re-attribute a request.
     const row = await this.clientSource().plan.update({
       where: { id: plan.id },
       data: {

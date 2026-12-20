@@ -124,6 +124,8 @@ export async function startPlanning(
     hoursFrom: String(formData.get("hoursFrom") ?? ""),
     hoursTo: String(formData.get("hoursTo") ?? ""),
     startingPoint: String(formData.get("startingPoint") ?? ""),
+    requestId: String(formData.get("requestId") ?? ""),
+    mode: String(formData.get("mode") ?? ""),
   };
 
   // The second step: the user confirmed an incomplete draft. Nothing is
@@ -291,6 +293,12 @@ async function createPlanFromRun(
       hoursFrom: values.hoursFrom,
       hoursTo: values.hoursTo,
       startingPoint: values.startingPoint.trim(),
+      // The measured request this draft belongs to, when the page opened one.
+      // Both travel together or neither does; the backend stores them on the
+      // plan and Save reads them from there.
+      ...(values.requestId === ""
+        ? {}
+        : { requestId: values.requestId, mode: values.mode }),
     });
 
     planId = draft.planId;

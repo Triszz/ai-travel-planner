@@ -153,6 +153,10 @@ export class PlanDraftService {
       currentRevisionNumber: revision.revisionNumber,
       status: 'draft',
       trip: input.trip,
+      // Set once, here, and never rewritten by an edit: Save reads them from
+      // the stored plan, so a client cannot re-attribute a request later.
+      ...(input.requestId === null ? {} : { requestId: input.requestId }),
+      ...(input.mode === null ? {} : { mode: input.mode }),
     };
 
     // One write: a revision belongs to a plan, so neither row can be stored

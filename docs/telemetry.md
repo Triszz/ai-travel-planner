@@ -42,7 +42,9 @@ One JSON object per line:
 - `level`: `debug` | `info` | `warn` | `error`.
 - `service`: `api`.
 - `eventName`: from the closed catalog below.
-- `mode`: `agent` (manual mode does not exist yet).
+- `mode`: `agent` or `manual`. Every run span is `agent` by construction; the
+  lifecycle events (`request.opened`, `plan.saved`) carry the mode of the
+  request, which their caller must state (section 12.4).
 - `runId`, `requestId`, `planId`, `errorCode`, `durationMs`, `status`:
   **omitted when they do not apply**, never written as `null`.
 - `durationMs`: whole milliseconds from a **monotonic** clock, never negative.
@@ -434,17 +436,156 @@ scheduled evaluator to run against real traffic.
 - **Model cost**: needs a reviewed price table and a configured cap.
 - **Deep output-schema validation**: `outputStructure` checks the `ToolResult`
   envelope only, because no tool declares a data schema yet.
-- **Request-open and Save events**, for the Agent vs Manual comparison. Manual
-  Mode is implemented (`/plan/manual`), but nothing records when a request was
-  opened or when Save was pressed, so request-open-to-Save time cannot be
-  measured from system events yet. What *can* be measured today, for both
-  modes, is the terminal `run.*` event's own `durationMs` (agent runs) and the
-  plan revision number from the draft lifecycle (one edit per `PATCH`). Those
-  are not the same measurement as criterion 4 asks for, and are not reported as
-  if they were.
-- **Manual mode instrumentation**: the `mode` field exists but has one value
-  (`agent`): a manual plan produces no run, and no event is emitted on the
-  draft or Save path, so a manual request is not represented in the stream.
+- **Request-open and Save events**: implemented in Phase 3.1, see section 12.
 - **Span pairing**: events carry no span id, so a started span cannot be
   matched to its completion; `startedWithoutCompletion` is a run-level
   difference, not a per-call pairing.
+
+## 12. Request lifecycle: measuring Agent vs Manual (Phase 3.1)
+
+This section defines the measurement PA#5 criterion 4 asks for: one planning
+request, timed from the moment it is opened to the moment its schedule is saved,
+in both modes. It makes the experiment **measurable**; it does not run it, and
+criterion 4 is not claimed as complete.
+
+### 12.1 The start boundary, per mode
+
+| Mode | The user/system action that starts the measurement |
+| ---------- | ---------------------------------------------------------------------------------- |
+| Agent | The user opens `/plan`, the planning request page, before typing anything. |
+| Manual | The user opens `/plan/manual`, the manual planner page, before adding anything. |
+
+Both pages call `POST /api/v1/request-lifecycle/opened` with their own mode while
+they render, and the API records `request.opened` with its own clock.
+
+**Why these two are equivalent:** each is the server-rendered entry page of one
+planning request in its mode, reached before any authoring, any model call, any
+draft and any edit. Neither is an API submission, so neither mode is favoured:
+the agent's generation time and the person's assembly time are both *inside*
+the interval. A boundary at submission time would have excluded the person's
+authoring work entirely, which is the bulk of manual mode, and would have
+compared agent latency against a review-only edit.
+
+**Known limitation:** a page reload opens a new request (the id is minted per
+page render), and the interval includes time the user spends away from the
+screen. Section 12.8 says what that means for the experiment.
+
+### 12.2 The successful Save boundary
+
+`plan.saved` is emitted in `PlansController.savePlan`, on the `201 Created` path
+only, after `publicationRepository.create` has committed the publication and
+before the response is returned. It is the one place a completion is written.
+
+Never recorded as `plan.saved`:
+
+| Outcome | Status | Why |
+| -------------------------------------- | ------ | --------------------------------------- |
+| Validation rejection (validator/budget) | `422` | No publication exists. |
+| Stale revision | `412` | The user has not seen the current draft. |
+| State or key conflict | `409` | Nothing was published. |
+| Not confirmed / not found / unauthorized | `409`/`404` | Nothing was published. |
+| Idempotency replay of the same request | `200` | The publication already existed. |
+| Already published by another key | `200` | No new publication was created. |
+| Network error / lost response | none | No answer, so no event. |
+
+The two `200` cases are successes for the user but not new completions, so
+they emit nothing: a retry can never inflate the completion count.
+
+### 12.3 Request id lifecycle and propagation
+
+1. The API mints it (`randomUUID()`) when the request is opened, and returns it
+   to the page.
+2. The page puts it (and the mode) in hidden form fields, so every intent of
+   the form carries it: starting a run, confirming an incomplete draft, adding
+   stops manually.
+3. `POST /plans` stores it on the plan (`Plan.requestId`, `Plan.mode`), in the
+   same transaction as the first revision.
+4. `PATCH /plans/:id` **never** rewrites it: the edit belongs to the request
+   that opened it. `PlanDraftService.update` copies the stored plan, and the
+   Prisma repository deliberately omits both columns from its `update`.
+5. Save reads it from the stored plan, never from the request.
+
+Consequences: one id per request, not one per edit; the id survives an
+arbitrary number of revisions; and it is the same id for the agent's draft and
+for the manual one. Two independent requests always have different ids,
+because each is a fresh UUID.
+
+### 12.4 Mode assignment
+
+`mode` is `agent` or `manual`, and it is **never defaulted**:
+
+- For the lifecycle events it is required. `buildTelemetryEvent` returns null
+  (the event is dropped) when a `mode: 'request'` event has no valid mode or no
+  `requestId`, and `POST /request-lifecycle/opened` answers `400 INVALID_MODE`
+  for an unknown value.
+- For every other event the mode is `agent` by construction, because only the
+  agent loop emits them; a caller that passes another mode is ignored.
+- The API accepts the mode on `POST /plans` only as one of the two values, and
+  stores it beside the id. Save never trusts a client-supplied mode.
+
+### 12.5 Timestamp source and the duration formula
+
+Both events are stamped by the API's wall clock (`Date.now()` through the
+recorder), never by the browser. The duration is
+
+```
+request-open-to-save = plan.saved.timestamp - request.opened.timestamp
+```
+
+computed by `measureRequestLifecycle` in
+`apps/api/src/observability/request-lifecycle.ts`, a pure function over events.
+
+Note that this is a difference of two wall-clock timestamps, by necessity: the
+two events are separated by minutes and by an HTTP round trip, so no process
+holds a monotonic mark across them. `durationMs` on a run span stays
+monotonic-clock based. An NTP step during a request could therefore make one
+duration wrong; a negative one is rejected (12.6) rather than counted.
+
+### 12.6 Missing, duplicated, mismatched and invalid pairs
+
+Events are paired **only** by `requestId`. A pair is excluded and reported, never
+filled with `0`, when:
+
+| Issue | Meaning |
+| ------------------ | -------------------------------------------------------------- |
+| `MISSING_OPEN` | A Save with no open for its id. |
+| `MISSING_SAVE` | An opened request with no Save: abandoned, failed or still open. |
+| `DUPLICATE_EVENT` | More than one open or more than one Save for one id. |
+| `MODE_MISMATCH` | The two events disagree about the mode; counted in neither. |
+| `NEGATIVE_DURATION` | The Save is not strictly after the open (zero included). |
+| `INVALID_TIMESTAMP` | A timestamp that is not UTC ISO 8601 with milliseconds. |
+
+The report keeps every measurement (`requestId`, `mode`, `planId`, both
+timestamps, `durationMs`), so the lecturer can inspect one line rather than a
+summary, and it summarises each mode **separately** (count, median, mean, min,
+max). The headline ratio is `median(agent) / median(manual)`, the number the
+criterion names; it is null unless both modes have a median, and it is never
+the median of per-request ratios.
+
+### 12.7 How to reproduce the experiment
+
+For each of the ten requests, in both modes, alternating which mode goes first:
+
+1. Open the mode's page; note the `request.opened` line (id and time).
+2. Build the schedule, edit as needed, press Save once it succeeds.
+3. Keep the `plan.saved` line with the same `requestId`.
+4. Compute the duration per mode, then the median ratio.
+
+The raw lines are the evidence. A request whose Save failed and was retried
+still has one `plan.saved` (the retry replays), so its duration is the first
+successful publication.
+
+### 12.8 Known limitations
+
+- The start boundary is a page open, so a reload starts a new request and idle
+  time is counted. The experiment should note reloads and avoid them.
+- No aggregate is persisted or shown in the dashboard: the report is computed
+  from the events. A dashboard tile would be a later phase.
+- `mode` on the plan is written from the client-echoed value at draft creation
+  (the API validates it is one of the two). A caller could mislabel its own
+  request at creation, but cannot change it afterwards, and cannot change it at
+  Save.
+- The agent's run spans and the lifecycle events share one stream but not one
+  id: `runId` is the agent's own id, `requestId` is the lifecycle id. Joining
+  them is a later improvement (the draft's request id would have to reach the
+  run).
