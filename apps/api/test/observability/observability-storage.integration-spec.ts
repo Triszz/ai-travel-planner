@@ -52,7 +52,19 @@ async function createClient(): Promise<PrismaClient | null> {
 
 const prisma = await createClient();
 
-const NOW = Date.parse('2026-12-20T00:00:00.000Z');
+/**
+ * The evaluated instant.
+ *
+ * Every alert id, dedupe key and window end is derived from it, so two spec
+ * files that share one database must not share one value: with a fixed
+ * instant they write the same alert rows, and the first file's cleanup
+ * deletes what the other is still asserting on (ODS-04 and ODS-07 failed
+ * exactly that way when run in parallel). A per-run instant keeps each file's
+ * rows its own, and the arithmetic is unchanged: everything is relative to it.
+ */
+const NOW =
+  Date.parse('2026-12-20T00:00:00.000Z') +
+  Math.floor(Math.random() * 1_000_000) * 1000;
 const at = (offsetMs: number): string => new Date(NOW + offsetMs).toISOString();
 
 /** A run that completed in `durationMs`. */

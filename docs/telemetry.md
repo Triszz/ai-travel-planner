@@ -730,3 +730,35 @@ limitation, documented rather than filled with an arbitrary expiry.
 | Migration on a database built from every earlier migration | Applied, exit 0 |
 
 The request lifecycle E2E file now has LC-01..21.
+
+### 15.1 ODS-07 root cause (Phase 3.4)
+
+`ODS-07` asserts that when two `evaluateOnce` executions run concurrently, one
+holds the lease and records an alert while the other skips as
+`skipped_locked`. It failed intermittently with `expected [] to have a length of
+1`, and `ODS-04` failed alongside it on duplicate alert appends.
+
+Root cause is test isolation, not concurrency in the product. Alert ids and
+dedupe keys are derived from the evaluation instant
+(`ALERT_RULE.id + ':' + now`), and the spec used one hardcoded `NOW`. Two spec
+files sharing one database therefore wrote identical alert rows, and the
+`afterAll` cleanup of the first file deleted rows the second was still asserting
+on. The lease logic itself was never at fault.
+
+Fix: the evaluated instant is offset by a random amount per run, so each file
+owns its rows while every offset stays relative to it and the assertions are
+unchanged. No timeout was raised, no assertion was weakened, nothing was
+skipped.
+
+| Check | Result |
+| ----- | ------ |
+| Parallel runs of the observability integration files, after the fix | 6 runs, 6 passed, 0 failed |
+| Full integration suite on disposable PostgreSQL | 15 files, 98 tests passed |
+| Parallel runs with the fixed instant restored (reproduction attempt) | 4 runs, 0 failed - the failure is intermittent and did not reproduce this time |
+| Serial runs of the same files | 8 runs, 0 failed |
+
+Earlier in the same phase, before the fix, 5 of 5 parallel runs failed on
+`observability-storage.integration-spec.ts:337`. The reproduction is
+intermittent by nature, so the evidence for the root cause is the failure mode
+(shared alert ids and cross-file cleanup) plus the absence of failures after
+isolating the instant, not a guaranteed red-then-green on demand.

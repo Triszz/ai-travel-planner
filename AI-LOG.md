@@ -1230,3 +1230,31 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - Criterion 4 is **not** complete: the ten-request experiment has not been run.
 
 **Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. The integration suite passed here, which is one more clean run, not a reproduction or a fix.
+
+## 2026-12-20 - Phase 3.4: end-to-end browser verification and ODS-07 root cause
+
+**What was tested:** both planning modes, driven in a real browser against the real web app (3000), real API (3001) and a disposable PostgreSQL (`atp-pg34`, 55435), with no mocked UI and no stubbed recorder.
+
+- Agent (`/plan`): prompt, real model tool loop, 2 suggested stops, candidate confirmation, review, Save. Plan `fda8d333-...`, request `38aba408-...`, publication `f5962361-...`.
+- Manual (`/plan/manual`): group, date, two hand-added stops with times, review, Save. Plan `dac52fd0-...`, request `12b4dc8d-...`, publication `2185a051-...`.
+- Exactly one `request.opened` and one `plan.saved` per request, same request id as the persisted plan, mode matching both the route and the `PlanningRequest` row. Intervals 131 s manual, 199 s agent, from server timestamps only.
+- Save replay with the same `Idempotency-Key`: `200 OK`, no second publication, no second `plan.saved`.
+
+**What was changed (three real defects found by running the flows):**
+
+- `manual-planner.tsx`: the group `<Select>` sat outside the draft `<form>`, so the form posted no group and every draft was rejected. It is now controlled state submitted through a hidden field inside the form.
+- `manual/actions.ts`: `startManualPlan` sent only `tripDate`, and the API refuses a partial trip context (`INVALID_TRIP_CONTEXT`). The partial context was removed; the day is already in the schedule.
+- `plan/actions.ts`: Save requires revision >= 2, but `confirmAndSave` only sent the confirming PATCH when the schedule had changed, so an unedited manual plan could never be saved (`PLACES_NOT_CONFIRMED`). It now PATCHes when the revision is still 1.
+
+**ODS-07 - genuinely resolved, root cause identified:** not a product race. Alert ids and dedupe keys derive from the evaluation instant, and the spec hardcoded one `NOW`, so parallel files sharing a database wrote identical rows and each file's `afterAll` deleted rows the other was still asserting on. The instant is now offset per run; assertions, timeouts and skips are untouched. After the fix: 6 parallel runs passed (0 failures) and the full integration suite passed (15 files, 98 tests). Earlier in the phase, before the fix, 5 of 5 parallel runs failed at `observability-storage.integration-spec.ts:337`.
+
+**Rejected approach:** re-running ODS-07 until it went green and calling it fixed. It passed 4 times in a row even with the fixed instant restored, which is exactly why a green run proves nothing on its own; the root cause had to come from the failure mode, and the fix from isolating the shared state.
+
+**Checked by running, not by reading:**
+
+- Web `npm test`: 41 tests, 41 passed.
+- API `npm test`: exit 0. API `test:e2e`: 21 files, 548 tests passed (after clearing a stale `DATABASE_URL` left exported by the integration setup, which had made 3 observability E2E tests read the wrong store - not a code regression).
+- Integration on disposable PostgreSQL: 15 files, 98 tests passed.
+- `typecheck`, `lint`, `format:check`: exit 0 (2 pre-existing lint warnings in files this phase did not touch; `next typegen` had rewritten `apps/web/tsconfig.json`, which was reverted as unrelated).
+
+**Not verified / limits:** the ten-request experiment was not run, so Criterion 4 is **not** complete. No deployment, no production alert verification. ODS-07's reproduction is intermittent by nature, so the evidence is the identified failure mode plus the absence of failures after the fix, not a forced red-then-green.

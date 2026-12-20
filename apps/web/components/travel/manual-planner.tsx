@@ -79,6 +79,10 @@ export function ManualPlanner({
   );
   const [days, setDays] = useState<readonly ManualDay[]>([]);
   const [picking, setPicking] = useState("");
+  // The group select is rendered above the draft form, so its value is held
+  // here and submitted by a hidden field inside the form. Without it the form
+  // posted no group at all and the action rejected every draft.
+  const [groupId, setGroupId] = useState(defaultGroupId);
 
   const problems = manualProblems(days);
   const priceMap = new Map(Object.entries(prices));
@@ -205,7 +209,12 @@ export function ManualPlanner({
           hint="Lịch trình luôn thuộc về một nhóm."
           error={state.fieldErrors.groupId}
         >
-          <Select name="groupId" defaultValue={defaultGroupId} required>
+          <Select
+            name="groupId"
+            value={groupId}
+            onChange={(event) => setGroupId(event.target.value)}
+            required
+          >
             <option value="" disabled>
               Chọn nhóm
             </option>
@@ -323,6 +332,7 @@ export function ManualPlanner({
 
       <form action={formAction} className="mt-4">
         <input type="hidden" name="date" value={date} />
+        <input type="hidden" name="groupId" value={groupId} />
         <input type="hidden" name="days" value={JSON.stringify(days)} />
         {/* The measured request of this page open, carried to the draft. */}
         <input type="hidden" name="requestId" value={requestId} />

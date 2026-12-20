@@ -473,9 +473,16 @@ export async function confirmAndSave(
   // new revision.
   let etag = current.etag;
 
-  if (!sameSchedule(current.schedule, schedule)) {
+  // Revision 1 is the unconfirmed draft: the backend refuses to save it
+  // (`PLACES_NOT_CONFIRMED`) because confirmation 1 *is* a PATCH. A manual
+  // plan has no candidate list to confirm, so an unchanged schedule still
+  // needs that PATCH or it could never be saved at all.
+  const needsConfirmation = current.revision < 2;
+  const scheduleChanged = !sameSchedule(current.schedule, schedule);
+
+  if (scheduleChanged || needsConfirmation) {
     // An edit on top of someone else's revision would silently overwrite it.
-    if (seenEtag !== "" && seenEtag !== current.etag) {
+    if (scheduleChanged && seenEtag !== "" && seenEtag !== current.etag) {
       return fail(
         "Bản nháp đã thay đổi ở nơi khác kể từ khi bạn mở trang này. Hãy tải lại và xem lại bản mới nhất trước khi lưu.",
         { etag: current.etag, reload: true },

@@ -143,7 +143,9 @@ export async function startManualPlan(
     const draft = await createDraft(token, {
       schedule,
       groupId: values.groupId.trim(),
-      tripDate: values.date,
+      // No trip context: the API refuses a partial one (tripDate, hoursFrom,
+      // hoursTo and startingPoint go together), and the manual page only
+      // collects a date. The day is already carried by the schedule itself.
       ...(requestId === "" ? {} : { requestId, mode }),
     });
 
