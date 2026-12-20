@@ -391,7 +391,7 @@ stopwatch. Alternating the mode order across the ten requests keeps the sequence
 | S10 Companions | F10 | MISSING | Opt-in, match score, block/report, UI |
 | S6 Manual mode | F7 | MISSING | The whole mode |
 | S1 Places | F1 | PARTIAL | Map on the detail page |
-| S2 Accounts | F2 | PARTIAL | Interests profile and endpoint |
+| S2 Accounts | F2 | DONE | Interests profile: `GET`/`PATCH /me/profile` + `/profile` screen |
 | S5 Weather/holidays | F4 | PARTIAL | Holiday-aware behaviour and test |
 | S7 Editing together | F8 | PARTIAL | Non-owner editing path and a real two-account test |
 | S4 Groups/caps | F3 | WORKING — VERIFIED | Deployment re-check |
@@ -441,7 +441,7 @@ false precision.
 | P1-1 | Manual mode (S6/F7) reusing the validator and cost code | MISSING | Build a schedule manually with the same data and validator | L | Medium | §6 acceptance tests pass; no second validator or cost function |
 | P1-2 | Your places (S3/F2): want-to-go, check-in, visit map, review after check-in only | MISSING | All four, and a review without check-in is refused | L | Medium | Models + API + UI; a test refuses a review without a check-in (P2) |
 | P1-3 | Problem reports linked to the run log (S8/F9) | MISSING | A reported stop appears in the list linked to its run | M | Low | Report → `run_id` → log line, end to end |
-| P1-4 | Interests profile (S2/F2) | PARTIAL | The user sets interests | M | Low | Endpoint + screen; the agent uses it |
+| P1-4 | Interests profile (S2/F2) | DONE | The user sets interests | M | Low | `apps/api/src/profile` + `apps/web/app/profile`; the agent's `get_profile` reads them |
 | P1-5 | Agent-vs-manual on 10 requests, timed from events, `docs/manual-vs-agent.md` | MISSING | The comparison document | M | Medium: depends on P1-1 + P0-1/2 | Ten requests, both modes, alternating order, raw event lines, median ratio |
 | P1-6 | Post-mortem of a real incident | MISSING | `docs/postmortem/<date>-<slug>.md` | M | Medium: needs real evidence | All seven sections with evidence-linked timeline |
 

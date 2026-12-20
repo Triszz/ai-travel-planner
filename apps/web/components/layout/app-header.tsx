@@ -8,6 +8,7 @@ const NAV = [
   { href: "/places", label: "Khám phá" },
   { href: "/groups", label: "Nhóm" },
   { href: "/plan", label: "Lập lịch trình" },
+  { href: "/profile", label: "Sở thích" },
 ] as const;
 
 /**

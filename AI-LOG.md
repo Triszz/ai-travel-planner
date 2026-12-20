@@ -1288,3 +1288,35 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Checked by running:** API e2e 21 files / 549 tests, API unit 93 files / 1313 tests, integration 16 files / 99 tests (disposable PostgreSQL 16 + imported dataset), the new integration test 8/8 repeats, web 41 tests, typecheck and lint exit 0, format:check exit 0 after formatting two new files.
 
 **Not done / limits:** Two-account editing is still not possible (M5-B). Profiles/interests, your places, problem reports, posts and companions are not implemented. No production verification was possible from here: `gh` is not installed and no deployment access exists in this environment. Criterion 4 was not run.
+
+## 2026-12-20 - Member profile and interests
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement the Profile & Interests vertical slice (view and update the signed-in member's interests, persisted, read by the agent), with tests and docs, and keep the M5-B authorization question in a separate decision memo.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the five untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/profile`: `GET`/`PATCH /me/profile`, guarded by the existing `AuthenticationGuard`. The member comes from the verified JWT (`callerId(request)`); the routes take no user id, and an extra `userId` in the body is refused (`400`) rather than ignored, so a client cannot believe it wrote elsewhere.
+- `MemberProfile` model (`userId`, `interests String[]`, `updatedAt`, cascade on delete) and the additive migration `20261220150000_member_profile`. It holds no name, email or credential.
+- The vocabulary is the dataset's own 17 interests, capped at 8, with duplicates and unknown values refused - checked in the API, again in the web action, and mirrored by checkboxes in the UI.
+- `agent.composition.ts` now feeds `get_profile` from the stored interests instead of a hard-coded empty list.
+
+**Rejected:**
+
+- Taking a user id from the request to decide whose profile to read. It would make the endpoint an IDOR by design.
+- Returning `404` for a member with no saved profile. The empty state is a real state, and a `404` would force the UI to treat "nothing chosen yet" as an error.
+- Re-sending the whole profile from the client as the source of truth. The action re-reads the token and returns what the API stored, so the boxes show the saved value.
+
+**By hand / found by running:**
+
+- The web app talks to the API on port 4100; the first API instance came up elsewhere, so every page failed with `connect ECONNREFUSED 127.0.0.1:4100` until it was restarted on that port.
+- A stale browser session pointed at a user that no longer existed in the database, so the save failed on `MemberProfile_userId_fkey`. Signing in again fixed it - a stale cookie, not a profile defect.
+- The form's checkboxes did not follow the action's result, because `revalidatePath` remounted the form and discarded the returned state. Removing the revalidate and syncing the boxes with the action result fixed it; the confirmation ("Da luu so thich cua ban.") and the 8-interest cap were then confirmed in the browser.
+- ESLint refused `setState` inside an effect; the boxes are now adjusted during render instead.
+
+**Checked by running:** API unit 94 files / 1324 tests, API e2e 22 files / 556 tests (3 failures in `observability.e2e-spec.ts`, reproduced identically on a clean `HEAD` worktree, so pre-existing and unrelated), web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. Browser: interests saved and still present after a reload, read back from PostgreSQL.
+
+**Not done / limits:** Two-account collaborative editing is unchanged and still blocked by M5-B (see `docs/decisions/M5-B_COLLABORATIVE_EDITING_OPTIONS.md`). Your places, problem reports, posts and companions are not implemented.

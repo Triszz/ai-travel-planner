@@ -1220,3 +1220,48 @@ export async function getObservabilityAlerts(
 
   return (await response.json()) as AlertHistoryResponse;
 }
+
+/** The member's own interest profile (`GET /me/profile`). */
+export interface ProfileView {
+  readonly interests: readonly string[];
+}
+
+/**
+ * `GET /me/profile`: the signed-in member's own profile.
+ *
+ * There is no user id parameter anywhere: the API takes the caller from the
+ * verified token, so the UI cannot ask for someone else's profile.
+ */
+export async function getProfile(token: string): Promise<ProfileView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/profile`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProfileView;
+}
+
+/** `PATCH /me/profile`: replaces the whole interest list. */
+export async function updateProfile(
+  token: string,
+  interests: readonly string[],
+): Promise<ProfileView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/profile`,
+    authorized(token, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ interests }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProfileView;
+}

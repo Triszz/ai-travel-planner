@@ -6,12 +6,14 @@ import { GroupsModule } from './groups/groups.module.js';
 import { ObservabilityModule } from './observability/observability.module.js';
 import { PlacesModule } from './places/places.module.js';
 import { PlansModule } from './plans/plans.module.js';
+import { ProfileModule } from './profile/profile.module.js';
 
 @Module({
   imports: [
     PlansModule,
     PlacesModule,
     GroupsModule,
+    ProfileModule,
     AgentModule,
     ObservabilityModule,
   ],

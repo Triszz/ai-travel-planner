@@ -96,6 +96,22 @@ model User {
   plans       Plan[]
   publications Publication[]
   planningRequests PlanningRequest[]
+  /// The member's interest profile, one row per member. Empty means none set.
+  profile     MemberProfile?
+}
+
+/// A member's declared interests (PA#5 "accounts and interests profile").
+///
+/// Only interests are stored: they are what the agent may see. A name or an
+/// email stays on `User` and is never copied here, so a prompt built from this
+/// row cannot leak one.
+model MemberProfile {
+  userId    String   @id
+  /// The interest vocabulary of the place dataset (`cafe`, `museum`, ...).
+  interests String[]
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 /// A group of travellers with one shared budget.

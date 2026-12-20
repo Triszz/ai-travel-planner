@@ -398,4 +398,44 @@ describe('get_profile member alias (R-3)', () => {
 
     expect(result.ok && result.data).toMatchObject({ amountVnd: null });
   });
+
+  it('GP-23: reports the interests persisted for the authenticated member', async () => {
+    // The HTTP composition wires findInterests to the member profile store, so
+    // this asserts the tool passes through what that store returned for `me`.
+    const result = await tool({ interests: ['cafe', 'history'] }).run(
+      { member: 'me' },
+      context,
+    );
+
+    expect(result.ok && result.data).toMatchObject({
+      memberId: 'u1',
+      interests: ['cafe', 'history'],
+    });
+  });
+
+  it('GP-24: the profile payload carries no name, email or hash', async () => {
+    const result = await tool({ interests: ['food'] }).run(
+      { member: 'me' },
+      context,
+    );
+    const data = (result.ok ? result.data : {}) as Record<string, unknown>;
+
+    // A group request: exactly these keys, nothing else. The absence of a
+    // name or an email is a property of the shape, not of this sample.
+    expect(Object.keys(data).sort()).toEqual([
+      'budgetKind',
+      'effectiveCapVnd',
+      'groupTotalVnd',
+      'interests',
+      'memberId',
+      'requestId',
+      'spendingCapVnd',
+      'visitedPlaceIds',
+    ]);
+
+    const serialized = JSON.stringify(data);
+
+    expect(serialized).not.toMatch(/@example\.com/);
+    expect(serialized).not.toMatch(/passwordHash|displayName|authorization/i);
+  });
 });

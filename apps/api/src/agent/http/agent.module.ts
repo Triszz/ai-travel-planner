@@ -6,6 +6,11 @@ import { DatabaseModule } from '../../database/database.module.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
 import { PlansModule } from '../../plans/plans.module.js';
+import { ProfileModule } from '../../profile/profile.module.js';
+import {
+  MEMBER_PROFILE_REPOSITORY,
+  type MemberProfileRepository,
+} from '../../profile/member-profile.repository.js';
 import { PLACE_REPOSITORY } from '../../places/repositories/repository.tokens.js';
 import { PlacesModule } from '../../places/places.module.js';
 import { DefaultPlanValidator } from '../../plans/domain/plan-validator.impl.js';
@@ -50,6 +55,7 @@ function defaultDataDir(): string {
     GroupsModule,
     PlansModule,
     PlacesModule,
+    ProfileModule,
     TelemetryModule,
   ],
   controllers: [PlanningRunsController],
@@ -102,6 +108,7 @@ function defaultDataDir(): string {
         validator: PlanValidator,
         model: ModelProvider,
         telemetrySink: TelemetrySink,
+        profiles: MemberProfileRepository,
       ) => {
         const referenceData = createReferenceDataLoader(defaultDataDir());
         const runLogPath =
@@ -130,6 +137,7 @@ function defaultDataDir(): string {
               model,
               referenceData,
               now: () => Date.now(),
+              profiles,
             },
             groupId,
             {
@@ -145,6 +153,7 @@ function defaultDataDir(): string {
         DefaultPlanValidator,
         AGENT_MODEL,
         TELEMETRY_SINK,
+        MEMBER_PROFILE_REPOSITORY,
       ],
     },
     {

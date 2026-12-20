@@ -17,6 +17,8 @@ import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-
 import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
 import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
+import { InMemoryMemberProfileRepository } from '../../src/profile/in-memory-member-profile.repository.js';
+import { MEMBER_PROFILE_REPOSITORY } from '../../src/profile/member-profile.repository.js';
 import {
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
@@ -94,7 +96,11 @@ export async function createAuthTestApp(
     .overrideProvider(PUBLICATION_REPOSITORY)
     .useValue(new InMemoryPublicationRepository(store))
     .overrideProvider(PRICED_ITEM_PROVIDER)
-    .useValue(new InMemoryPricedItemProvider(store));
+    .useValue(new InMemoryPricedItemProvider(store))
+    // Profiles are persisted in PostgreSQL in production; this harness has no
+    // database, so the same interface is served from memory.
+    .overrideProvider(MEMBER_PROFILE_REPOSITORY)
+    .useValue(new InMemoryMemberProfileRepository());
 
   for (const override of options.overrides ?? []) {
     moduleFixture.overrideProvider(override.token).useValue(override.value);
