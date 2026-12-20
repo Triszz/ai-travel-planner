@@ -1136,3 +1136,42 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Not verified:** nothing was run against the deployed environment. The ten-request experiment has not been run, so criterion 4 is measurable but not measured, and it is not claimed.
 
 **Open risk carried forward:** `ODS-07` (the intermittent race in the observability storage integration suite) is unchanged and **not** fixed. Nothing in this phase reproduced or addressed it.
+
+## 2026-12-20 - PA#5 Phase 3.2: verifying the lifecycle telemetry end to end
+
+**Tool:** Cursor agent.
+
+**Asked for:** verify the Phase 3.1 implementation before it is used for the ten-request experiment: is one logical `request.opened` created per real page open, can prefetch/SSR/Strict Mode/refresh create false or duplicate ones, is the mode trustworthy, does the id survive the lifecycle, is `plan.saved` emitted after a durable commit, does the migration work on a real PostgreSQL, and does the measurement refuse bad pairs. No new features.
+
+**Changed:**
+
+- `apps/api/src/observability/request-lifecycle.spec.ts`: added RL-16 (a duplicated open is excluded, not resolved by picking one), RL-17 (an event with no request id is reported as `<missing-request-id>`, not an `undefined` bucket) and RL-18 (a Save with a different mode from its open is counted in neither mode). RL-01..18 now pass.
+- `apps/api/test/plans/plan-persistence.integration-spec.ts` (pre-existing untracked file): added PPI-14 (request metadata round-trips and is *not* rewritten by an edit), PPI-15 (a legacy plan without metadata reads back as unmeasured) and PPI-16 (agent and manual plans keep distinct ids). 17 tests pass.
+- `docs/telemetry.md`: new section 13 with the observed results (13.1 page-open semantics, 13.2 mode trust, 13.3 Save boundary, 13.4 migration, 13.5 measurement).
+- `docs/manual-vs-agent.md`: section 7, the preconditions verified before the experiment, and what was not verified.
+- `PA5_SCOPE_MATRIX.md`: unchanged. No evidence changed a status: criterion 4 is still not run, and manual mode is still not browser-verified end to end.
+
+**Wrong proposal caught by evidence:**
+
+- I first assumed the open would fire on the hand-crafted prefetch/RSC requests, and my early stub tests read "0 opens" as proof that prefetch was safe. Re-running against the real server showed the requests were being answered `307`/`500` (a malformed router state tree, and a cookie not applied), so they never rendered the page and the "0" proved nothing. The page-open behaviour was then re-established in a real browser, and prefetch remains **not fully verified** rather than "safe".
+- My own integration test called `plan.update` with a `currentRevisionId` that did not exist and failed on a foreign key. The test was wrong, not the code: it now creates the second revision first.
+- 3 observability E2E failures were caused by my shell still exporting `DATABASE_URL` (the backend then resolves to `postgresql`, not `file`), not by this change. With it unset, all 542 E2E tests pass.
+
+**Checked by running, not by reading:**
+
+- `npm test` (API): 93 files, 1312 tests pass. `test:e2e`: 21 files, 542 tests pass. Integration (`vitest.config.integration.ts`, `REQUIRE_INTEGRATION=1`) against a disposable `postgres:16-alpine`: 14 files, 90 tests pass. Web: 41 tests pass, typecheck and lint clean.
+- API `typecheck`, `lint` and `format:check` clean (two pre-existing lint warnings in files this phase did not touch).
+- Migration: applied to a fresh database (exit 0) and to a database built from every earlier migration (0 lifecycle columns before, both nullable columns after). A legacy Plan with `NULL` metadata was inserted and read back.
+- Browser (real Next 16 dev server + recording API stub): one open per direct navigation to `/plan` (agent) and `/plan/manual` (manual), one per client-side navigation, and a new one on refresh. No duplicate from SSR or Strict Mode.
+
+**Real defect found, not fixed:**
+
+- The mode is not bound server-side to the request id. `POST /plans` stores the `mode` the caller sends, and nothing checks it against the open that minted the id. A live API accepted a request opened as `manual` as a draft labelled `agent`, and stored `mode=agent` for it. The normal caller is the server-rendered page, so the data is accurate in practice, but the API cannot prove it. Closing it needs a persisted registry of minted request ids checked at creation: a new table and a schema migration. That is an architectural change, so it is reported here and in `docs/telemetry.md` 13.2 instead of being implemented inside a verification phase.
+
+**Not verified / limits:**
+
+- Prefetch specifically was not isolated in a browser; no prefetch created an open in any test, but that is not proof. A refresh still starts a new request (documented, unchanged: resuming it reliably would need a persisted per-session id, and merging two attempts by user identity would be wrong).
+- The full Agent and Manual flows were not driven to a Save in a browser: the session ran against a stub with no place data, so no stops could be added. The per-page open behaviour was observed in a browser; the Save path is covered by E2E tests against the real API, and `docs/manual-vs-agent.md` 7 says to do one full Save per mode before the experiment.
+- Criterion 4 is **not** complete: the ten-request experiment has not been run.
+
+**Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. It was not reproduced in this phase's integration run (all 90 passed), and one clean run is not evidence that it is fixed.

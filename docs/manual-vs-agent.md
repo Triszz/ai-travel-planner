@@ -90,3 +90,24 @@ For each request and mode:
 
 A request that was never saved has no `plan.saved` and is excluded from the
 completion times, never counted as a fast run.
+
+## 7. Preconditions verified before the experiment (Phase 3.2)
+
+Checked by running the application; see `docs/telemetry.md` section 13.
+
+- One open per page navigation, in both modes, direct and client-side. A
+  refresh starts a new request, so **record every reload** and avoid them.
+- The mode is set by the page that opened the request, and an edit cannot
+  change it. At creation the API stores what the caller sends, so the
+  experiment must use the real pages, not hand-made API calls.
+- `plan.saved` is written only for a successful, first-time Save: a retry or a
+  rejected Save cannot shorten a request.
+- The lifecycle migration was applied and read back on a disposable
+  PostgreSQL, and the metadata survives an edit and a new process.
+
+**Not verified:** the full Manual and Agent flows were not driven to a Save in
+a browser during this phase (the browser session ran against a stub API with no
+place data, so no stops could be added). The per-page open behaviour *was*
+observed in a real browser. Before the ten requests are run, do one full Save
+in each mode on the deployment and check that exactly one `plan.saved` appears.
+

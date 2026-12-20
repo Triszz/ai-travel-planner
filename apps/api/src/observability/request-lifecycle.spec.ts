@@ -256,4 +256,49 @@ describe('request lifecycle measurement', () => {
 
     expect(JSON.stringify(events)).toBe(snapshot);
   });
+
+  it('RL-16: a duplicated open excludes the request instead of picking one', () => {
+    const report = measureRequestLifecycle([
+      opened('req-1', 'agent', 0),
+      // A second open for the same id: a double render or a retried call.
+      opened('req-1', 'agent', 500),
+      saved('req-1', 'agent', 10_000),
+    ]);
+
+    // No measurement: the true start is ambiguous, and choosing the earlier
+    // one would silently inflate the duration.
+    expect(report.measurements).toEqual([]);
+    expect(report.excluded).toEqual([
+      { requestId: 'req-1', issues: ['DUPLICATE_EVENT'] },
+    ]);
+    expect(report.byMode.map((entry) => entry.measured)).toEqual([0, 0]);
+  });
+
+  it('RL-17: an event without a request id is reported, not bucketed as undefined', () => {
+    // A hand-written or corrupted line, as a legacy file could contain: the
+    // builder refuses to write one, so it is surfaced under a visible id.
+    const legacy: TelemetryEvent = {
+      ...opened('req-legacy', 'manual', 0),
+      requestId: undefined,
+    };
+
+    const report = measureRequestLifecycle([legacy]);
+
+    expect(report.measurements).toEqual([]);
+    expect(report.excluded).toEqual([
+      { requestId: '<missing-request-id>', issues: ['MISSING_SAVE'] },
+    ]);
+  });
+
+  it('RL-18: a request and a Save of the same id but different modes is never counted', () => {
+    const report = measureRequestLifecycle([
+      opened('req-1', 'manual', 0),
+      saved('req-1', 'agent', 1_000),
+    ]);
+
+    expect(report.measurements).toEqual([]);
+    expect(report.excluded).toEqual([
+      { requestId: 'req-1', issues: ['MODE_MISMATCH'] },
+    ]);
+  });
 });

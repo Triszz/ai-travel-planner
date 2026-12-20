@@ -589,3 +589,72 @@ successful publication.
   id: `runId` is the agent's own id, `requestId` is the lifecycle id. Joining
   them is a later improvement (the draft's request id would have to reach the
   run).
+
+## 13. Lifecycle verification (Phase 3.2)
+
+This section records what was actually observed, not what was expected. Every
+row below was produced by running the application, not by reading it.
+
+### 13.1 Page-open semantics
+
+Measured with the real Next.js 16 dev server (`partialPrefetching`,
+`cacheComponents`) rendering the real pages against a recording API stub that
+logged every call.
+
+| Behaviour | Observed | Verdict |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Direct navigation to `/plan` | Exactly one `POST /request-lifecycle/opened`, with `mode: agent`. | Correct |
+| Direct navigation to `/plan/manual` | Exactly one open, `mode: manual`. | Correct |
+| Client-side navigation (in-page link from `/plan` to `/plan/manual`) | Exactly one open for the target page. | Correct |
+| Refresh / reload | A **new** open and a **new** request id, as documented in 12.8. | Known limitation, unchanged |
+| Duplicate SSR render | Not observed: one open per navigation. The open happens once in the page's server render, and no client effect repeats it. | No duplicate |
+| Route prefetch | Not established. Prefetching is a client behaviour, and hand-written RSC requests without a valid router state tree are answered `307` by Next, so they do not render the page. Prefetch did not create an open in any test, but a browser-driven prefetch was not isolated from a navigation. | **Not fully verified** |
+
+React Strict Mode double-renders client components; it does not double-invoke a
+server component's render, which matches the single open observed. The open is
+not in a `useEffect`, so a client rerender cannot repeat it.
+
+### 13.2 Mode trust boundary
+
+| Risk | Actual behaviour | Evidence |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Client chooses the mode | `POST /plans` accepts `requestId` + `mode` from the body and stores them verbatim (`plan-draft.service.ts:158`). Nothing checks that the id was minted by the open endpoint, or that the mode matches the open's mode. | Live API: a request opened as `manual` was accepted as a draft labelled `agent`, and the row stored `mode=agent` for that `manual` request id. |
+| Mode changed after creation | `PATCH` omits both columns, so the stored identity cannot be rewritten by an edit. | PPI-14 (integration, PostgreSQL): an update carrying a different id and mode leaves the stored ones unchanged. |
+| Save trusts the client | Save reads `latestPlan.requestId`/`mode` from the database, never from the request body. | `plans.controller.ts` Save path; LC tests. |
+
+The caller here is the server-rendered page, so in normal use the mode is
+accurate. The remaining gap is that the API cannot *prove* it: a caller with a
+valid session could mislabel its own request. Closing it needs a persisted
+record of minted request ids (a new table) checked at draft creation, which is
+an architectural change and was not made in this phase.
+
+### 13.3 Save boundary
+
+`plan.saved` is emitted after `publicationRepository.create` and only on `201`.
+Replays (`200`), already-published revisions (`200`), `412`, `409`, `422` and
+network failures emit nothing; the LC E2E tests cover each. The event reads the
+stored plan, so a client cannot supply its own completion time.
+
+### 13.4 Migration and persistence (disposable PostgreSQL)
+
+Run against a throw-away `postgres:16-alpine` container, never the shared
+`awad-postgres` (which was not running and was not touched).
+
+| Check | Result |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Migration applies to a fresh database (`prisma migrate deploy`) | Passed, all 7 migrations, exit 0 |
+| Migration applies to a database at the previous schema state (all earlier migrations, then only `20261220060000_plan_request_lifecycle`) | Passed: 0 lifecycle columns before, both nullable columns after |
+| Legacy Plan without metadata | Passed: a row with `NULL` `requestId`/`mode` is accepted and reads back as unmeasured |
+| Agent and Manual plans keep distinct request ids | Passed (PPI-16) |
+| Metadata survives an edit | Passed (PPI-14) |
+| Metadata readable by a new client (restarted process) | Passed (PPI-14 reads with a fresh repository instance; all integration cases read with a different instance than the writer) |
+| Full integration suite on that database | 14 files, 90 tests passed (after the dataset import the suite requires; without it, 12 place/menu-dependent tests fail, which is the documented prerequisite, not this change) |
+
+### 13.5 Measurement integrity
+
+`request-lifecycle.spec.ts` now has RL-01..18. Added in this phase: RL-16 (a
+duplicated open is excluded, not resolved by picking one), RL-17 (an event with
+no request id appears as `<missing-request-id>`, not an `undefined` bucket) and
+RL-18 (a Save whose mode disagrees is counted in neither mode). Both modes are
+summarised separately, and no invalid pair is converted to zero.
+
