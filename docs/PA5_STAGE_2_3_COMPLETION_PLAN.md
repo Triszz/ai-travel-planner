@@ -1,0 +1,232 @@
+# PA#5 Stage 2 and Stage 3 completion plan
+
+Audit date: 2026-12-20. Branch `pa5-final-build`, HEAD `75d9786`.
+This document is an audit and a backlog. No application code was changed to
+produce it.
+
+## 1. Executive summary
+
+Stage 2 (product features and manual mode) is roughly half built. Groups with
+caps works and is tested, both planning modes now work end to end in a real
+browser, and the place detail page is real. Four of the ten product scope parts
+have no implementation at all (your places, problem reports, posts, travel
+companions), and two more are partially implemented (profile/interests,
+collaborative editing).
+
+Stage 3 (observability) is in much better shape. Logs, redaction, run
+correlation, the metric aggregator, the dashboard, the SLO, the evaluator, the
+lease, the PostgreSQL store, the alert rule and the operator access control all
+exist and are tested locally and against disposable PostgreSQL. What is missing
+is not code but _production proof_: nothing in this repository shows a scheduled
+evaluation running against the deployment, or an alert firing and being
+delivered there. Model cost is deliberately not computed, because no reviewed
+price table exists.
+
+The single most important distinction in this audit:
+
+| Thing                                   | Exists?                 | Evidence                                                            |
+| --------------------------------------- | ----------------------- | ------------------------------------------------------------------- |
+| An alert _rule_                         | Yes                     | `apps/api/src/observability/alerting.ts`, unit tests                |
+| An _evaluator_ that can run             | Yes                     | `alert.cli.ts`, `evaluator.ts`, workflow file                       |
+| An evaluator running _in production_    | Not verified            | No production run or `source: "production"` alert entry in the repo |
+| An alert _condition_ firing             | Only in rehearsal/tests | `source: "rehearsal"` entries, integration tests                    |
+| A notification _delivered and recorded_ | Not verified            | No delivery record exists in the repository                         |
+
+## 2. Stage 2 feature status matrix
+
+Status vocabulary: DONE (works end to end and is tested), PARTIAL (something
+real exists but a rubric walkthrough step would fail), MISSING (no
+implementation found), NOT VERIFIED (cannot be checked safely from here).
+"Browser E2E" means driven in a real browser, not a unit test.
+
+| #   | Feature                                                                   | Status  | Key files / routes                                                                                                    | Tests                                                       | Browser E2E         | Missing behaviour and acceptance criteria                                                                                                                                                                                                                                       | Priority    |
+| --- | ------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| A1  | Places and place details                                                  | PARTIAL | `apps/web/app/places/[placeId]/page.tsx`, `apps/api/src/places`                                                       | API place tests green                                       | No                  | Description, image, opening hours and menu render; **no map on the detail page**. Done when the detail page shows a map of the place and a test asserts it.                                                                                                                     | P1          |
+| A2  | Accounts, profile and interests                                           | PARTIAL | `apps/api/src/auth/auth.controller.ts` (`POST register`, `POST login`), `apps/web/app/login`, `apps/web/app/register` | Auth tests green                                            | No                  | Sign-in exists, but there is **no user profile and no way to set interests**. `interests` appears only inside an agent CLI request file. Done when a `/me` endpoint and a profile screen let a user store interests that the agent request reads.                               | P0          |
+| A3  | Your places (want-to-go, check-in, visit map, review only after check-in) | MISSING | None                                                                                                                  | None                                                        | No                  | No models, endpoints or UI. Done when the four behaviours exist and a review without check-in is refused by the API.                                                                                                                                                            | P1          |
+| A4  | Groups, invitations, member caps                                          | DONE    | `apps/api/src/groups/*`, `apps/web/app/groups/join/page.tsx`, `CapForm`                                               | `caps.e2e-spec.ts` (16 tests) green                         | No                  | Invite by link, group total and per-member caps work and are tested. Remaining gap is a browser walkthrough and a deployment re-check, not code.                                                                                                                                | P0 (verify) |
+| A5  | Weather and holidays                                                      | PARTIAL | `apps/api/src/agent/domain/weather.ts`, `get-weather.tool.ts`                                                         | V5 rain rule cases green                                    | No                  | Weather is used by the agent. A holiday is only a field carried on the weather value, with no evidence of holiday-aware planning. Done when a holiday request changes the schedule and a test proves it.                                                                        | P1          |
+| A6  | Agent mode                                                                | DONE    | `apps/web/app/plan/*`, `apps/api/src/agent/*`                                                                         | API + web suites green                                      | **Yes** (Phase 3.4) | Full flow: prompt, model loop, candidates, review, Save, publication `f5962361…`.                                                                                                                                                                                               | P0          |
+| A7  | Manual mode                                                               | DONE    | `apps/web/app/plan/manual/*`, `components/travel/manual-planner.tsx`, `lib/manual-mode.ts`                            | `manual-mode.e2e-spec.ts` MM-E2E-01..08                     | **Yes** (Phase 3.4) | Full flow: group, date, hand-added stops, review, Save, publication `2185a051…`. Three web defects were fixed to get there.                                                                                                                                                     | P0          |
+| A8  | Collaborative editing, concurrent updates                                 | PARTIAL | `apps/web/app/plan/actions.ts`, `apps/api/src/plans/plans.controller.ts`                                              | `draft-lifecycle.e2e-spec.ts` D-11/D-12/D-14, M6-SAVE-STALE | No                  | Optimistic locking is sound (`If-Match`, strong ETag, 412 names the current ETag). But **only the plan owner may edit**, so the rubric's "two accounts edit one schedule" cannot be performed. Done when a second group member can edit and a two-account conflict test passes. | P0          |
+| A9  | Problem reports                                                           | MISSING | None                                                                                                                  | None                                                        | No                  | No model, endpoint or UI, and no link to a run log. Done when a stop can be reported as closed or wrongly priced, stored against the run id, and listed.                                                                                                                        | P1          |
+| A10 | Posts (moments, promotional with admin approval, likes, comments)         | MISSING | None                                                                                                                  | None                                                        | No                  | Nothing exists. Needs models, admin approval, and the rule that promotional posts never reach the agent.                                                                                                                                                                        | P2          |
+| A11 | Travel companions (opt-in, match score, block, report)                    | MISSING | None                                                                                                                  | None                                                        | No                  | Nothing exists. Needs opt-in model, scoring service, block/report and UI.                                                                                                                                                                                                       | P2          |
+
+Spot checks run for this audit (not just the older matrix): searches for
+`want-to-go`, `check-in`, `companion`, `matchScore`, `problemReport` and
+`promotional` across `apps/api/src` and `apps/web` returned no implementation
+hits; `interests` occurs only in `apps/api/src/cli/agent-run.cli.ts`; the place
+detail page has no map component.
+
+No scope part is officially cut. There is no product-owner cut decision
+anywhere in the repository, so a MISSING part counts as missing rather than cut.
+
+## 3. Stage 3 observability status matrix
+
+The four evidence columns are deliberately separate: local, integration,
+deployed production, and missing.
+
+| #   | Item                                       | Local                 | Integration                                | Production                             | Evidence                                                                                                                                                                                                                             |
+| --- | ------------------------------------------ | --------------------- | ------------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| B1  | Structured logs and redaction              | Verified              | Verified                                   | Not verified                           | `observability/event.ts`, `redaction.ts`, `redaction.spec.ts`                                                                                                                                                                        |
+| B2  | `runId` / `requestId` correlation          | Verified              | Verified                                   | Not verified                           | `run-index.ts`, `run-trace.ts`, Phase 3.4 browser run showed matching ids in the database                                                                                                                                            |
+| B3  | Tool, model, repair, validator events      | Verified              | Verified                                   | Not verified                           | Event catalogue in `event.ts` (`model.call.*`, `tool.call.*`, `repair.*`)                                                                                                                                                            |
+| B4  | Token usage tracking                       | Verified              | Verified                                   | Not verified                           | `gemini-model-provider.ts` maps provider usage metadata to prompt/completion/total counts                                                                                                                                            |
+| B5  | Actual model cost and pricing source       | **Missing by design** | N/A                                        | N/A                                    | `metrics.ts` reports that no reviewed price table and no spend cap exist; it returns a reason instead of a number. Nothing is estimated.                                                                                             |
+| B6  | Request-open to Save lifecycle, both modes | Verified              | Verified                                   | Not verified                           | Phase 3.4: 131 s manual, 199 s agent, from server timestamps only; a Save replay produced no second `plan.saved`                                                                                                                     |
+| B7  | Durable PostgreSQL telemetry storage       | Verified              | Verified                                   | Configuration documented, not verified | `telemetry-store.ts`, `prisma-stores.ts`, `config.ts` (fails closed in production); migration applied on a disposable database                                                                                                       |
+| B8  | Metrics aggregation and dashboard          | Verified              | Verified                                   | Not verified                           | `metrics.ts`, `metrics-reader.ts`, `apps/web/app/observability/{page,run,alerts}`                                                                                                                                                    |
+| B9  | SLO definition and evaluator               | Verified              | Verified                                   | Not verified                           | `slo.ts`, `evaluator.ts`, `slo.spec.ts`                                                                                                                                                                                              |
+| B10 | Scheduled evaluator execution              | Verified via CLI      | Verified                                   | **Not verified**                       | `.github/workflows/observability-evaluate.yml` exists (cron every 15 min). No run of it against the deployment is recorded here.                                                                                                     |
+| B11 | Alert delivery, history, timestamps        | Verified (rehearsal)  | Verified                                   | **Not verified**                       | `alerting.ts`, `AlertHistory`; entries are labelled `source: "rehearsal"` or `"production"`. No production entry exists.                                                                                                             |
+| B12 | Operator access control                    | Verified              | Verified                                   | Not verified                           | `operator-access.ts`, `operator-access.spec.ts`; 401 vs 403 distinction; read-only routes                                                                                                                                            |
+| B13 | Production environment configuration       | N/A                   | N/A                                        | **Not verified**                       | Render, Vercel and GitHub Environment settings are dashboard-side. `docs/observability-runbook.md` §2a documents them; nothing in the repository proves them.                                                                        |
+| B14 | ODS-07 integration-test stability          | Fixed                 | 6/6 parallel runs passed, full suite 98/98 | N/A                                    | Root cause was shared alert ids from a hardcoded evaluation instant across parallel files sharing one database. Caveat: the failure is intermittent and did not reproduce on demand when the old value was restored (4 runs passed). |
+
+### 3.1 The alert chain, kept separate
+
+- **Rule exists**: yes, in `alerting.ts`, with unit tests.
+- **Evaluator runs**: locally and in the workflow definition. No production run is evidenced.
+- **Condition fires**: demonstrated in rehearsal and in integration tests. Not in production.
+- **Notification delivered and recorded**: **no evidence anywhere**. The alert history row is the only record, and only a `source: "production"` row would be production proof.
+
+## 4. Evidence and verification gaps
+
+1. No production observability evidence of any kind is stored in the repository: no scheduled run output, no `source: "production"` alert row, no delivery record.
+2. There is no browser automation infrastructure (no Playwright or similar) in the repository. Phase 3.4's browser runs were performed through an IDE browser, so they are real but not reproducible by a single command.
+3. Deployment URLs and dashboard settings are not in the repository, so every "on the deployment" rubric step is NOT VERIFIED from here.
+4. The ten-request Agent-vs-Manual experiment (criterion 4) has not been run. Only one request per mode was measured.
+5. Model cost cannot be reported: there is no reviewed price table and no configured cap, so any number would be invented.
+6. `docs/telemetry.md` section 9 still says "No dashboard, SLO or alert exists today", which is true only as of Phase 2.2 and is contradicted by section 10. It is a stale statement, not a deleted record.
+
+## 5. Prioritized implementation backlog
+
+Priority order follows: correctness and authorization, then missing P0/P1 features, then telemetry correctness, then production verification, then documentation.
+
+### C1 - Two-account collaborative editing (P0, first)
+
+- **Problem**: only the plan owner can edit, so the rubric's two-account scenario cannot be performed.
+- **Required behaviour**: a group member with edit rights can open and edit another member's draft; a conflicting edit returns 412 with the current ETag and the UI reloads rather than overwriting.
+- **Files**: `apps/api/src/plans/plans.controller.ts`, the repository layer, `apps/web/app/plan/actions.ts`.
+- **Dependencies**: A4 groups/roles.
+- **Acceptance criteria**: two accounts edit one schedule; neither loses a change silently; a stale `If-Match` is refused.
+- **Tests**: an E2E spec with two authenticated users, one stale write, one successful write.
+- **Evidence**: test names and counts, plus a browser walkthrough with two sessions.
+- **Risk**: Medium (authorization change touches the Save path).
+
+### C2 - User profile and interests (P0)
+
+- **Problem**: interests exist only inside a CLI request; a user cannot set them.
+- **Required behaviour**: a stored interests profile, read by the agent request, editable in the web app.
+- **Files**: new `apps/api/src/users` module, Prisma model and migration, `apps/web/app/profile`.
+- **Dependencies**: none.
+- **Acceptance criteria**: set interests in the UI, see them in the next agent request; names and emails never sent to the model.
+- **Tests**: API E2E for read/write and ownership, web test for the form.
+- **Evidence**: migration applied on a fresh database, browser walkthrough.
+- **Risk**: Medium (schema change).
+
+### C3 - Deployment verification sweep (P0, verification only)
+
+- **Problem**: every "on the deployment" step is unverified, including groups/caps, both planning modes and operator access.
+- **Required behaviour**: run each rubric walkthrough once on the deployment and record what was observed.
+- **Files**: documentation only (`docs/observability-runbook.md` §13a, `PA5_SCOPE_MATRIX.md`).
+- **Dependencies**: deployment access and credentials.
+- **Acceptance criteria**: each rubric step marked with an observed result, never assumed.
+- **Tests**: none (manual), but each observation quotes an id or a screen.
+- **Evidence**: recorded ids and screenshots.
+- **Risk**: Low technically, but requires access (a human dependency).
+
+### C4 - Your places (P1)
+
+- **Problem**: want-to-go, check-in, visit map and review-after-check-in do not exist.
+- **Required behaviour**: the four behaviours, and the API refuses a review without check-in.
+- **Files**: Prisma models, `apps/api/src/places` or a new `visits` module, web pages.
+- **Dependencies**: C2 (a profile to attach them to).
+- **Acceptance criteria**: add to want-to-go, check in, see the visit map, review allowed only after check-in.
+- **Tests**: E2E for the refusal rule especially.
+- **Evidence**: the refusal test failing before the rule and passing after.
+- **Risk**: High (largest single gap: models, API, UI).
+
+### C5 - Problem reports tied to a run log (P1)
+
+- **Problem**: a stop cannot be reported.
+- **Required behaviour**: report closed or wrongly priced, stored with the run id, listed.
+- **Files**: a `ProblemReport` model, endpoint, `apps/web` UI.
+- **Dependencies**: the existing run log.
+- **Acceptance criteria**: a report appears in the list linked to its run.
+- **Tests**: E2E create/read and authorization.
+- **Evidence**: one real report from the browser.
+- **Risk**: Medium.
+
+### C6 - Holiday-aware planning (P1)
+
+- **Problem**: holidays are carried but never act.
+- **Required behaviour**: a public holiday changes the schedule (for example, closed places are excluded).
+- **Files**: `apps/api/src/agent/domain/weather.ts`, plan rules, validator.
+- **Acceptance criteria**: a holiday request produces a different schedule than the same request on a normal day, asserted by a test.
+- **Tests**: one deterministic fixture test.
+- **Evidence**: the two schedules side by side.
+- **Risk**: Medium.
+
+### C7 - Place detail map (P1)
+
+- **Problem**: the detail page has no map.
+- **Acceptance criteria**: a map component on the detail page, asserted by a web test.
+- **Risk**: Low.
+
+### C8 - Production evaluator and alert proof (P1, Stage 3)
+
+- **Problem**: the evaluator has never been shown to run in production, and no production alert exists.
+- **Required behaviour**: the scheduled workflow runs against the deployment, records `source: "production"`, and an alert opening and its resolution are observed.
+- **Files**: workflow settings (dashboard), `docs/observability-runbook.md`.
+- **Dependencies**: GitHub Environment secrets, Render settings (human).
+- **Acceptance criteria**: a workflow run id, a `source: "production"` alert row with its timestamps, and a resolution row.
+- **Tests**: none; this is operational evidence.
+- **Evidence**: the run link and the alert rows, quoted.
+- **Risk**: Medium (delivery depends on external configuration).
+
+### C9 - Ten-request Agent vs Manual experiment (P1)
+
+- **Problem**: criterion 4 is not measured.
+- **Required behaviour**: ten identical requests in each mode, timed from `request.opened` to `plan.saved`.
+- **Dependencies**: a stable deployment, a place dataset.
+- **Acceptance criteria**: ten paired rows, each traceable to two event lines.
+- **Risk**: Medium (time, quota).
+
+### C10 - Model price table (P2)
+
+- **Problem**: no cost can be reported.
+- **Required behaviour**: a reviewed price table plus a cap, or an explicit statement that cost is out of scope.
+- **Risk**: Low technically, needs a decision.
+
+### C11 - Posts and travel companions (P2)
+
+Both are missing entirely and are the lowest priority because nothing in the core planning flow depends on them.
+
+## 6. Acceptance criteria for remaining P0/P1 tasks
+
+Each item above already states its own. The shared bar for all of them:
+
+- A task is DONE only when a test proves the behaviour _and_ the user-facing path was exercised (browser for UI, curl for API).
+- A refusal rule (review without check-in, stale ETag, non-owner edit) must have a test that failed before the rule existed.
+- No task is closed on the strength of a green suite alone.
+
+## 7. Risks and dependencies
+
+- Authorization changes (C1) touch the Save path that both planning modes depend on; run the full E2E suite after any change there.
+- C3, C8 and C9 need deployment access, credentials and quota that this repository cannot provide. They are blocked on a human.
+- The Gemini Free Tier quota (10 requests/min, 500/day) constrains C9; a ten-request run in each mode is feasible but slow.
+- C4 introduces the largest schema change; it should not be started before C2 settles the profile model.
+
+## 8. Recommended implementation sequence
+
+1. C3 (verify what already exists on the deployment) - cheap, and it stops us from building things that already work.
+2. C1 (collaborative editing) - a P0 rubric gap in existing code.
+3. C2 (profile and interests) - unblocks C4.
+4. C8 (production evaluator and alert proof) - Stage 3 closes on evidence, not code.
+5. C9 (ten-request experiment) - needs C3 done first.
+6. C4, C5, C6, C7 - remaining Stage 2 features.
+7. C10, C11 - lower priority.
+
+This document does not claim any of these tasks is done.
