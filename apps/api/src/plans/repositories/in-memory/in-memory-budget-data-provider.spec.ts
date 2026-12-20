@@ -130,6 +130,7 @@ describe('InMemoryBudgetDataProvider', () => {
       findByRequestId: vi.fn(),
       createWithFirstRevision: vi.fn(),
       update: vi.fn(),
+      appendRevisionIfCurrent: vi.fn(),
     };
 
     const groupRepository: GroupRepository = {

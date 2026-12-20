@@ -50,4 +50,50 @@ describe('InMemoryPlanRepository', () => {
     await expect(firstRepository.findById(plan.id)).resolves.toEqual(plan);
     await expect(secondRepository.findById(plan.id)).resolves.toEqual(plan);
   });
+
+  it('appends a revision only while the plan still points at the expected one', async () => {
+    const store = new InMemoryStore();
+    const repository = new InMemoryPlanRepository(store);
+
+    const plan: Plan = {
+      id: 'plan-003',
+      ownerId: 'user-003',
+      groupId: 'group-003',
+      currentRevisionId: 'revision-003',
+      currentRevisionNumber: 1,
+      status: 'draft',
+    };
+
+    store.plans.set(plan.id, plan);
+
+    const next = {
+      id: 'revision-004',
+      planId: plan.id,
+      revisionNumber: 2,
+      content: { days: [] },
+      etag: '"revision-4"',
+      createdAt: new Date(),
+    };
+
+    const won = await repository.appendRevisionIfCurrent(
+      plan.id,
+      'revision-003',
+      next,
+    );
+
+    expect(won?.currentRevisionId).toBe('revision-004');
+    expect(won?.currentRevisionNumber).toBe(2);
+
+    // A second caller that read the same revision is now stale: it must not
+    // overwrite the first edit, and must not leave a revision behind.
+    const lost = await repository.appendRevisionIfCurrent(
+      plan.id,
+      'revision-003',
+      { ...next, id: 'revision-005', etag: '"revision-5"' },
+    );
+
+    expect(lost).toBeNull();
+    expect(store.revisions.has('revision-005')).toBe(false);
+    expect(store.plans.get(plan.id)?.currentRevisionId).toBe('revision-004');
+  });
 });

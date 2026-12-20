@@ -23,4 +23,21 @@ export interface PlanRepository {
 
   /** Replaces the stored plan with the same id. The plan must exist. */
   update(plan: Plan): Promise<Plan>;
+
+  /**
+   * Appends `revision` and points the plan at it, but only if the plan still
+   * points at `expectedRevisionId`.
+   *
+   * A read-then-write ("is the ETag still current? then replace it") is not
+   * atomic: two edits that both read revision 3 can both decide they are
+   * current, and the second silently overwrites the first. The conditional
+   * update moves that decision into one statement, so exactly one of them
+   * wins. Returns the updated plan, or null when another edit won the race
+   * (in which case nothing was written).
+   */
+  appendRevisionIfCurrent(
+    planId: string,
+    expectedRevisionId: string,
+    revision: PlanRevision,
+  ): Promise<Plan | null>;
 }

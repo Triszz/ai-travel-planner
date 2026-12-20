@@ -230,3 +230,26 @@ Each item above already states its own. The shared bar for all of them:
 7. C10, C11 - lower priority.
 
 This document does not claim any of these tasks is done.
+
+## 9. Execution progress
+
+### 9.1 Concurrent draft edits (C1, partial) - 2026-12-20
+
+A real defect was found and fixed on the edit path: the ETag check and the
+write were separate statements, so two edits from the same revision could both
+pass and the second silently overwrote the first. `PlanRepository`
+`appendRevisionIfCurrent` now does the check and the write in one transaction
+that locks the plan row; the loser receives `412 PLAN_REVISION_CONFLICT`.
+
+| Evidence | Result |
+| -------- | ------ |
+| PostgreSQL integration test (`test/plans/concurrent-edit.integration-spec.ts`) | 1 test, passed, repeated 8/8 |
+| In-memory unit test of the conditional append | Passed |
+| Contract test D-16 (two concurrent PATCHes from one ETag) | 200 + 412, exactly one winner |
+| API e2e | 21 files, 549 tests passed |
+| API unit | 93 files, 1313 tests passed |
+| Integration (disposable PostgreSQL, dataset imported) | 16 files, 99 tests passed |
+
+Still open for C1: a second account cannot edit another member's draft,
+because `docs/DECISIONS.md` M5-B makes the pre-Save draft owner-private. That is
+an authorization decision for the team, not an implementation gap.

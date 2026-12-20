@@ -309,15 +309,30 @@ export class PlanDraftService {
 
     nextRevision.etag = etagOf(nextRevision);
 
-    await this.dependencies.revisions.create(nextRevision);
+    // One conditional write: the revision is appended only while the plan
+    // still points at the revision this caller read. A concurrent edit that
+    // already moved it leaves nothing written, and this caller gets the same
+    // 412 a stale ETag gets, rather than silently overwriting the other edit.
+    const updatedPlan = await this.dependencies.plans.appendRevisionIfCurrent(
+      planId,
+      revision.id,
+      nextRevision,
+    );
 
-    const updatedPlan: Plan = {
-      ...plan,
-      currentRevisionId: nextRevision.id,
-      currentRevisionNumber: nextRevision.revisionNumber,
-    };
+    if (updatedPlan === null) {
+      const current = await this.dependencies.revisions.findById(
+        plan.currentRevisionId ?? '',
+      );
 
-    await this.dependencies.plans.update(updatedPlan);
+      throw new ProblemDetailsException({
+        status: 412,
+        type: 'plan-revision-conflict',
+        code: 'PLAN_REVISION_CONFLICT',
+        title: 'Precondition Failed',
+        detail: 'The plan has changed since the supplied revision.',
+        ...(current === null ? {} : { headers: { ETag: current.etag } }),
+      });
+    }
 
     return this.toView(updatedPlan, nextRevision);
   }

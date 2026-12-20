@@ -1258,3 +1258,33 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - `typecheck`, `lint`, `format:check`: exit 0 (2 pre-existing lint warnings in files this phase did not touch; `next typegen` had rewritten `apps/web/tsconfig.json`, which was reverted as unrelated).
 
 **Not verified / limits:** the ten-request experiment was not run, so Criterion 4 is **not** complete. No deployment, no production alert verification. ODS-07's reproduction is intermittent by nature, so the evidence is the identified failure mode plus the absence of failures after the fix, not a forced red-then-green.
+
+## 2026-12-20 - Stage 2/3 execution: atomic draft edits
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Execute the remaining Stage 2/3 work, starting with the production-readiness sweep and the highest-priority independent slice (two-account collaborative editing).
+
+**Kept:** The branch `pa5-final-build` at `228ae2b`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the five untracked API specs), and the three pre-existing tracked deletions. The HTTP contract of PATCH (`428` without `If-Match`, `412` with a stale ETag, `200` with a new revision and ETag) is unchanged.
+
+**Changed:**
+
+- Found a real concurrency defect on the edit path: `PlanDraftService.update` read the plan, compared the ETag, then wrote the revision and moved the pointer as two separate statements. Two edits that read the same revision could both pass the check, and the second silently overwrote the first - no error, no conflict, lost work. That is exactly the failure the two-account scenario is about, and it was reachable today.
+- Added `PlanRepository.appendRevisionIfCurrent(planId, expectedRevisionId, revision)`, implemented in both repositories. PostgreSQL: one transaction that locks the plan row (`SELECT ... FOR UPDATE`), re-checks the pointer, inserts the revision and moves the pointer with a conditional update. In-memory: the same check-and-write, which is safe because it runs synchronously.
+- The service now uses it and maps the lost race to the existing `412 PLAN_REVISION_CONFLICT` with the current ETag.
+
+**Rejected:**
+
+- Allowing a second account to edit another member's *draft*. `docs/DECISIONS.md` M5-B deliberately makes the pre-Save draft private to its owner, and Save publishes to the group. Changing that is an authorization change, which the task says to stop and ask about, so it is reported as a blocker instead of being done quietly.
+- Swallowing the unique-constraint error as "lost the race". It hid the fact that both transactions had already written; the row lock removes the race instead.
+- Keeping D-16 as the only regression test. With the racy code restored it still passed, because the in-memory repository is synchronous and the two requests serialize. It is kept as a contract test, but the real witness is the PostgreSQL integration test.
+
+**By hand / found by running:**
+
+- The first PostgreSQL version inserted the plan pointer before the revision and failed on `Plan_currentRevisionId_fkey`; the revision must be inserted first.
+- Returning `null` from the transaction callback would have committed an orphan revision, so the loser throws and the caller maps it to `null`.
+- The full integration suite failed 12 tests at first, all `expected 0 to be 150`-style, because a fresh database has no imported dataset. After `npm run import:dataset`: 16 files, 99 tests pass. That was an environment gap, not a regression.
+
+**Checked by running:** API e2e 21 files / 549 tests, API unit 93 files / 1313 tests, integration 16 files / 99 tests (disposable PostgreSQL 16 + imported dataset), the new integration test 8/8 repeats, web 41 tests, typecheck and lint exit 0, format:check exit 0 after formatting two new files.
+
+**Not done / limits:** Two-account editing is still not possible (M5-B). Profiles/interests, your places, problem reports, posts and companions are not implemented. No production verification was possible from here: `gh` is not installed and no deployment access exists in this environment. Criterion 4 was not run.
