@@ -1057,3 +1057,38 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - `npm test`: 1292 API tests and 519 web tests passing, in 92 and 19 files.
 - `npm run typecheck` (it caught `StorageBackend` imported from `observability.module.js`, which does not export it; the import was moved to `config.js`), `npm run lint` (two pre-existing warnings in files this phase did not touch), `npm run format:check` (clean).
 - `npm run test:integration` against the disposable container: the observability storage suite passes. The places and plans suites fail there because the throwaway database has no seeded dataset, which is an environment gap, not a code change. `ODS-07` failed once in a parallel run and passed alone and on rerun: it is an intermittent race, recorded as such and not claimed as fixed.
+
+## 2026-12-20 - PA#5 Phase 3.0: Manual Mode, and the PA#5 branch checkpoint
+
+**Tool:** Cursor agent.
+
+**Asked for:** first checkpoint the verified PA#5 work through Phase 2.4.1 on a dedicated branch `pa5-final-build`, then implement Manual Mode as a working end-to-end flow, in a separate commit, with the shared validator, budget logic and Save boundary, and update the documentation and this log.
+
+**Changed (Part A, the baseline commit `40b0878`, `chore(pa5): checkpoint implementation through phase 2.4.1`):**
+
+- 60 files staged by exact path: the PA#5 plan and scope documents, the observability implementation and its 11 specs, the durable-storage migration, the CLI, the agent instrumentation, the web dashboard, the GitHub Actions workflow, the runbook and `docs/telemetry.md`, and this log through Phase 2.4.1.
+- Left untouched and uncommitted: the PA#4 report deletions, `docs/red-team/README.md`'s deletion, the uploaded course PDFs and HTML, `atp-data-export/`, the new red-team document, and the five integration/e2e specs that are not observability work.
+
+**Changed (Part B):**
+
+- `apps/web/lib/manual-mode.ts` (new): the pure helpers that build a schedule from manual choices, read one back for editing, and report the structural problems. It mirrors only the structural rules of `parseSchedule`, and it contains no business rule and no pricing of its own.
+- `apps/web/lib/manual-mode.test.mjs` (new): MM-01..14.
+- `apps/web/lib/manual-form.ts` (new): the shared form state type.
+- `apps/web/app/plan/manual/page.tsx` and `actions.ts` (new): the planner page and `startManualPlan`, which stores the hand-built schedule as a private draft through the existing `POST /plans` and redirects to the existing review page. `apps/web/app/plan/page.tsx` links to it.
+- `apps/web/components/travel/manual-planner.tsx` (new): the client editor (add places per day, edit times, choose menu items and their payer, reorder, remove, live structural feedback, price preview).
+- `apps/api/test/plans/manual-mode.e2e-spec.ts` (new): MM-E2E-01..08 against the real API.
+- `PA5_SCOPE_MATRIX.md` (S6 and X3), `PA5_IMPLEMENTATION_PLAN.md` §6 (what was built and what remains), `docs/telemetry.md` §11 (why criterion 4 cannot be measured yet).
+
+**Rejected:**
+
+- Adding a `mode: 'manual' | 'agent'` column and a manual candidate-selection endpoint, as the Phase 1 design proposed. Inspection showed `POST /plans` already accepts a hand-built schedule and `PATCH` already replaces it, so a discriminator would have meant a migration and a second code path without changing any decision the backend makes.
+- A second validator or a second price function for the manual form. The form previews prices from data the backend already returned and leaves every judgement to Save.
+- Treating the plan's `manual mode` as done on the deployment. It is verified locally only.
+
+**Checked by running, not by reading:**
+
+- Branch created before staging (`pa5-final-build`, from `30b5627`); `git diff --cached --check` clean; the staged diff checked for secret patterns (the only match was the `postgresql://user:pass@localhost` fixture in `config.spec.ts`, and `ACCESS` matched only inside `operator-access`).
+- `npm test --workspace=web` (MM-01..14 pass), `npm run test:e2e --workspace=api` (20 files, 527 tests pass; MM-E2E-01..08 confirmed as 8 passing when run alone), `npm run typecheck --workspace=web` (clean), `npm run lint --workspace=web` (clean), `npm run format:check` (later re-run for the whole repo).
+- The API lint still reports the same two pre-existing warnings in files this phase did not touch.
+
+**Open risk carried forward:** `ODS-07` failed once in a parallel integration run and passed alone and on rerun. It is an intermittent race in a test that shares database state, and it is **not** fixed.

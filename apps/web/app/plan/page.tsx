@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
 
@@ -81,6 +82,11 @@ export default async function PlanPage() {
         <p className="mt-2 max-w-prose text-sm leading-relaxed text-muted-foreground">
           Mô tả chuyến đi, agent sẽ gợi ý các điểm dừng. Bạn xem lại ở hai bước
           tiếp theo trước khi lưu.
+        </p>
+        <p className="mt-2 text-sm">
+          <Link href="/plan/manual" className="underline">
+            Hoặc tự chọn điểm dừng (không dùng agent)
+          </Link>
         </p>
       </header>
 

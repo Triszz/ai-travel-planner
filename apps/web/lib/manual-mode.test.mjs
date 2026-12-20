@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  addMinutes,
+  clockOfIso,
+  isClock,
+  manualDaysFromSchedule,
+  manualProblems,
+  scheduleFromManualDays,
+  scheduleTotal,
+  stopProblem,
+  stopTotal,
+} from "./manual-mode.ts";
+
+/**
+ * Manual Mode's pure helpers.
+ *
+ * The point of these tests is the boundary: the client checks structure only,
+ * and the schedule it builds is exactly what the backend's `parseSchedule`
+ * accepts. No business rule (opening hours, travel time, rain, budget) is
+ * decided here, and the tests assert that too.
+ */
+
+const stop = (overrides = {}) => ({
+  key: "k1",
+  placeId: "p001",
+  placeName: "Bảo tàng",
+  start: "09:00",
+  end: "10:30",
+  items: [{ itemId: "i1", quantity: 1, memberIds: ["m1"] }],
+  ...overrides,
+});
+
+describe("manual mode: clock helpers", () => {
+  it("MM-01: isClock accepts only a real HH:MM", () => {
+    assert.equal(isClock("09:30"), true);
+    assert.equal(isClock("00:00"), true);
+    assert.equal(isClock("23:59"), true);
+    assert.equal(isClock("24:00"), false);
+    assert.equal(isClock("9:30"), false);
+    assert.equal(isClock(""), false);
+  });
+
+  it("MM-02: addMinutes stays inside the same day", () => {
+    assert.equal(addMinutes("09:00", 90), "10:30");
+    assert.equal(addMinutes("23:30", 120), "23:59");
+  });
+});
+
+describe("manual mode: one stop", () => {
+  it("MM-03: a well-formed stop has no problem", () => {
+    assert.equal(stopProblem(stop()), null);
+  });
+
+  it("MM-04: a bad or inverted time is reported", () => {
+    assert.match(String(stopProblem(stop({ start: "" }))), /giờ/);
+    assert.match(
+      String(stopProblem(stop({ start: "10:00", end: "10:00" }))),
+      /sau giờ bắt đầu/,
+    );
+  });
+
+  it("MM-05: an item with no assigned member is reported", () => {
+    assert.match(
+      String(
+        stopProblem(
+          stop({ items: [{ itemId: "i1", quantity: 1, memberIds: [] }] }),
+        ),
+      ),
+      /thành viên/,
+    );
+  });
+});
+
+describe("manual mode: the whole schedule", () => {
+  it("MM-06: no day at all is a problem, and an empty day too", () => {
+    assert.equal(manualProblems([]).length, 1);
+    assert.equal(manualProblems([{ date: "2026-12-21", stops: [] }]).length, 1);
+  });
+
+  it("MM-07: a valid schedule has no problems", () => {
+    assert.deepEqual(
+      manualProblems([{ date: "2026-12-21", stops: [stop()] }]),
+      [],
+    );
+  });
+
+  it("MM-08: the schedule uses Vietnam time and keeps the user's order", () => {
+    const schedule = scheduleFromManualDays([
+      {
+        date: "2026-12-22",
+        stops: [stop({ key: "b", placeId: "p002" }), stop({ key: "a" })],
+      },
+      { date: "2026-12-21", stops: [stop()] },
+    ]);
+
+    // Days sorted by date, stops in the arranged order.
+    assert.deepEqual(
+      schedule.days.map((day) => day.date),
+      ["2026-12-21", "2026-12-22"],
+    );
+    assert.deepEqual(
+      schedule.days[1].stops.map((entry) => entry.placeId),
+      ["p002", "p001"],
+    );
+    assert.equal(
+      schedule.days[0].stops[0].startAt,
+      "2026-12-21T09:00:00+07:00",
+    );
+  });
+
+  it("MM-09: an empty day is dropped, since the backend rejects it", () => {
+    const schedule = scheduleFromManualDays([
+      { date: "2026-12-21", stops: [] },
+      { date: "2026-12-22", stops: [stop()] },
+    ]);
+
+    assert.equal(schedule.days.length, 1);
+  });
+
+  it("MM-10: a stored schedule round-trips into editable days", () => {
+    const schedule = scheduleFromManualDays([
+      { date: "2026-12-21", stops: [stop()] },
+    ]);
+    const days = manualDaysFromSchedule(schedule);
+
+    assert.equal(days[0].stops[0].start, "09:00");
+    assert.equal(days[0].stops[0].end, "10:30");
+    assert.deepEqual(days[0].stops[0].items, [
+      { itemId: "i1", quantity: 1, memberIds: ["m1"] },
+    ]);
+  });
+
+  it("MM-11: an unreadable stored time becomes an empty field, not a guess", () => {
+    assert.equal(clockOfIso("not-a-date"), null);
+    const days = manualDaysFromSchedule({
+      days: [
+        {
+          date: "2026-12-21",
+          stops: [
+            {
+              placeId: "p001",
+              startAt: "broken",
+              endAt: "broken",
+              selectedItems: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(days[0].stops[0].start, "");
+  });
+});
+
+describe("manual mode: the price preview", () => {
+  const prices = new Map([["p001|i1", 100_000]]);
+
+  it("MM-12: each assigned member is charged the whole item, like the backend", () => {
+    const one = stop();
+    const two = stop({
+      items: [{ itemId: "i1", quantity: 1, memberIds: ["m1", "m2"] }],
+    });
+
+    assert.equal(stopTotal(one, prices), 100_000);
+    assert.equal(stopTotal(two, prices), 200_000);
+  });
+
+  it("MM-13: quantity multiplies, and an unknown price counts as zero", () => {
+    assert.equal(
+      stopTotal(
+        stop({ items: [{ itemId: "i1", quantity: 3, memberIds: ["m1"] }] }),
+        prices,
+      ),
+      300_000,
+    );
+    assert.equal(stopTotal(stop({ placeId: "p999" }), prices), 0);
+  });
+
+  it("MM-14: the schedule total sums its stops", () => {
+    assert.equal(
+      scheduleTotal(
+        [
+          { date: "2026-12-21", stops: [stop()] },
+          { date: "2026-12-22", stops: [stop({ key: "k2" })] },
+        ],
+        prices,
+      ),
+      200_000,
+    );
+  });
+});

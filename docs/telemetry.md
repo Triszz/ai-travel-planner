@@ -434,8 +434,17 @@ scheduled evaluator to run against real traffic.
 - **Model cost**: needs a reviewed price table and a configured cap.
 - **Deep output-schema validation**: `outputStructure` checks the `ToolResult`
   envelope only, because no tool declares a data schema yet.
-- **Request-open and Save events**, for the Agent vs Manual comparison.
-- **Manual mode instrumentation**: the `mode` field exists but has one value.
+- **Request-open and Save events**, for the Agent vs Manual comparison. Manual
+  Mode is implemented (`/plan/manual`), but nothing records when a request was
+  opened or when Save was pressed, so request-open-to-Save time cannot be
+  measured from system events yet. What *can* be measured today, for both
+  modes, is the terminal `run.*` event's own `durationMs` (agent runs) and the
+  plan revision number from the draft lifecycle (one edit per `PATCH`). Those
+  are not the same measurement as criterion 4 asks for, and are not reported as
+  if they were.
+- **Manual mode instrumentation**: the `mode` field exists but has one value
+  (`agent`): a manual plan produces no run, and no event is emitted on the
+  draft or Save path, so a manual request is not represented in the stream.
 - **Span pairing**: events carry no span id, so a started span cannot be
   matched to its completion; `startedWithoutCompletion` is a run-level
   difference, not a per-call pairing.

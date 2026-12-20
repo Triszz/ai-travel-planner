@@ -274,6 +274,32 @@ validator, Save) is identical.
 
 Schema migration on a shared database; UI drag-and-drop complexity; keeping the manual path from drifting into a second validator.
 
+### Phase 3.0: what was actually built (the smallest correct path)
+
+The design above proposed a `mode` discriminator and a manual candidate-selection endpoint. Inspection
+showed neither is needed for the core flow: `POST /plans` already accepts any hand-built schedule, and
+`PATCH` already replaces it. A discriminator would have added a migration and a second code path
+without changing any decision the backend makes. It was therefore **not** added.
+
+- **Web**: `apps/web/app/plan/manual/page.tsx` (the planner, linked from `/plan`),
+  `components/travel/manual-planner.tsx` (client: pick places, arrange stops per day, edit times,
+  choose menu items and their payer, reorder, remove, live structural feedback, price preview) and
+  `app/plan/manual/actions.ts` (`startManualPlan`, which stores the schedule as a private draft and
+  redirects to the existing review page).
+- **Shared logic**: `apps/web/lib/manual-mode.ts` (pure helpers, tested by MM-01..14) builds the
+  canonical schedule and mirrors only the *structural* rules of `parseSchedule`. It contains no
+  business rule and no pricing.
+- **Backend**: no new endpoint. `apps/api/test/plans/manual-mode.e2e-spec.ts` (MM-E2E-01..08) proves
+  that a hand-built schedule saves when valid, is refused at Save when the shared validator rejects
+  it, cannot skip confirmation or the ETag, is idempotent, enforces auth and ownership, and
+  invokes no model.
+- **Save boundary**: unchanged. `/plan/[planId]/review` performs Save with its confirmation,
+  revalidation, idempotency key and conflict handling.
+
+**Remaining for Manual Mode**: no read-only validate endpoint, so the pre-Save feedback is structural
+(the validator's verdict arrives at Save); no drag-and-drop (explicit move buttons instead); the
+manual flow has not been exercised on the deployment; and `mode` is still `agent` in telemetry.
+
 ---
 
 ## 7. Observability and event-tracking architecture (design only, no implementation)
