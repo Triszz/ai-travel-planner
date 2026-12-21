@@ -40,7 +40,7 @@ repository**. See "Official cut decisions" below.
 | S5 | Weather and public holidays (F4) | A rainy afternoon or a public holiday request is taken into account | Make such a request on the deployment | None found | Weather: `apps/api/src/agent/domain/weather.ts`, `get-weather.tool.ts`, V5 rain rule. Holidays: `holiday: string \| null` is part of the weather value | `weather.ts` L8, L19, L30, L79; `save-m6-rules.e2e-spec.ts` V5 cases executed green | `PARTIAL` | Holidays are carried as a weather field but there is no evidence of holiday-aware planning behaviour or a test for it. Needs a holiday-specific test and possibly agent policy. |
 | S6 | Schedule and spending in both Agent and Manual modes (F7) | Build a schedule in manual mode with the same data and the same validator | Use the deployment in manual mode | None found | Agent mode: complete (run → draft → confirmations → Save). Manual mode: **implemented in Phase 3.0** — `/plan/manual` (`apps/web/app/plan/manual/`, `components/travel/manual-planner.tsx`, `lib/manual-mode.ts`) builds a schedule by hand and stores it through the same `POST /plans` → `PATCH` → Save path, so the same `DefaultPlanValidator` and `calculateBudget` judge it (`test/plans/manual-mode.e2e-spec.ts`, MM-E2E-01..08). Phase 3.4 drove both modes to a successful Save in a real browser (publication `2185a051…` manual, `f5962361…` agent), verified locally, not yet on the deployment | Keyword searches; web routes; the manual-mode code and its tests; Phase 3.4 browser run | `PARTIAL` | The flow exists, is tested and has now been exercised end-to-end in a browser locally, but not on the deployment, and there is no read-only validate endpoint, so pre-Save feedback is structural only; the validator's own answer arrives at Save. See `PA5_IMPLEMENTATION_PLAN.md` §6. |
 | S7 | Collaborative editing without silently overwriting another member's change (F8) | Two accounts edit the same schedule at once; neither loses the other's change without warning | Two accounts edit one schedule | None found | Optimistic locking is real: mandatory `If-Match`, strong ETag, 412 naming the current ETag, frontend re-reads and reports conflicts rather than overwriting (`apps/web/app/plan/actions.ts` L363–L472) | `plans.controller.ts` L116–L176, L242; `draft-lifecycle.e2e-spec.ts` D-11, D-12, D-14; `save-m6-rules.e2e-spec.ts` M6-SAVE-STALE; frontend action comments 1–4 | `PARTIAL` | **Only the plan owner can edit the draft** (D-13: a non-owner cannot edit). So "two accounts edit the same schedule" is not achievable as the rubric describes, even though the anti-overwrite mechanism is sound. Needs a shared-edit or group-edit path plus a real two-account test. |
-| S8 | Report a problem on a stop, connected to the run log (F9) | Report a stop as closed or wrongly priced; see it in the report list linked to that run's log | Do it on the deployment | None found | **Implemented in Stage 2.6** (`feat(pa5): implement problem reports`): `ProblemReport` model (`20261221020000_problem_report`), `apps/api/src/problem-reports` (`POST /problem-reports`, `GET /me/problem-reports`, `GET /problem-reports/:reportId`), web form on the place detail page and on the agent candidate page, and `/problem-reports` list. `runId` is nullable and is stored only when a real run is in context - no id is ever invented | Executed: `problem-reports.e2e-spec.ts` 14/14 (PR-01..PR-14, two real accounts), `problem-reports.service.spec.ts` 9/9 (PS-01..PS-09), `problem-report-persistence.integration-spec.ts` 6/6 on PostgreSQL (PRI-01..PRI-06), web `problem-report-form.test.mjs` 8/8. Browser: reported `p001` as wrong-price (no run), `p003` as too-far from a real agent run (run id kept), saw both on `/problem-reports` with the run log link only on the second | `PARTIAL` | All four brief categories, listing, place link and run correlation exist and are verified locally. Still missing for `WORKING — VERIFIED`: a deployment walkthrough, and the run-log link opens the operator-only observability page, so a non-operator member is refused (`403`) - the report keeps the id, but the member cannot read the log itself. |
+| S8 | Report a problem on a stop, connected to the run log (F9) | Report a stop as closed or wrongly priced; see it in the report list linked to that run's log | Do it on the deployment | None found | **Implemented in Stage 2.6** (`feat(pa5): implement problem reports`): `ProblemReport` model (`20261221020000_problem_report`), `apps/api/src/problem-reports` (`POST /problem-reports`, `GET /me/problem-reports`, `GET /problem-reports/:reportId`), web form on the place detail page and on the agent candidate page, and `/problem-reports` list. `runId` is nullable and is stored only when a real run is in context - no id is ever invented | Executed: `problem-reports.e2e-spec.ts` 14/14 (PR-01..PR-14, two real accounts), `problem-reports.service.spec.ts` 9/9 (PS-01..PS-09), `problem-report-persistence.integration-spec.ts` 6/6 on PostgreSQL (PRI-01..PRI-06), web `problem-report-form.test.mjs` 8/8. Browser: reported `p001` as wrong-price (no run), `p003` as too-far from a real agent run (run id kept), saw both on `/problem-reports` with the run log link only on the second | `PARTIAL` | All four brief categories, listing, place link and run correlation exist, and the reporter can now open the associated safe run log (`GET /problem-reports/:reportId/run-log`, web `/problem-reports/[reportId]/run-log`) - verified locally only. Still missing for `WORKING — VERIFIED`: a deployment walkthrough. See "S8 run log" below. |
 | S9 | Posts: moment posts, business promotional posts with admin approval, likes, comments (F10) | All five behaviours | On the deployment | None found | None. `promotional` → 0 files; `business`/`admin` hits are unrelated code (e.g. Prisma internals) | Keyword searches; no Post/Like/Comment model | `MISSING` | Needs models, admin approval flow (P3), and UI. Note P3 requires promotional posts never reach the agent. |
 | S10 | Travel companions: opt-in, AI match score, block and report (F10) | All four | On the deployment | None found | None. `companions` → 0 files; `matchScore` → 0 files | Keyword searches; no model | `MISSING` | Needs opt-in model, scoring service, block/report, UI. |
 
@@ -69,8 +69,36 @@ brief part are still missing. It is not complete.
 
 S8 moved from `MISSING` to `PARTIAL` in Stage 2.6: problem reports are implemented and
 verified locally for all four categories, the listing, the place link and the run
-correlation, but the deployment walkthrough is not done and the run-log link is
-operator-only, so a member cannot open the log it points to.
+correlation. The operator-only run-log link was closed afterwards: the reporter now has a
+dedicated safe log view, so the member can read the log of a run they own.
+
+### S8 run log (reporter-safe access)
+
+- **Root cause of the `403`:** the list linked a report with a `runId` to
+  `/observability/run?runId=…`, and every `/observability/*` route is behind
+  `OperatorGuard`, which refuses a normal member.
+- **Fix:** a dedicated endpoint `GET /api/v1/problem-reports/:reportId/run-log` and the web
+  route `/problem-reports/[reportId]/run-log`. `OperatorGuard` was not touched and the
+  operator observability pages are unchanged.
+- **Ownership:** `runId` used to be only an ephemeral correlation id, so there was no
+  server-side owner to check. A durable `PlanningRun` table (`20261221030000_planning_run`,
+  `id`/`ownerId`/`groupId`/`createdAt`) is now written whenever a run starts, and the
+  endpoint answers only when the report belongs to the caller **and** the run is owned by
+  the caller.
+- **Uniform refusal:** a report that is missing, someone else's, has no run, or points at
+  a run owned by someone else returns `404` in the same shape, so nothing is leaked about
+  other members' runs. Unauthenticated requests get `401`.
+- **Redaction:** the read model (`apps/api/src/problem-reports/reporter-run-log.ts`)
+  exposes only timestamps, event names, statuses, durations, tool names, validator
+  outcomes and the limit flag. Raw attributes, prompts, model output, tool arguments and
+  results, user ids and telemetry error codes are dropped.
+- **Evidence (local):** `problem-reports.service.spec.ts` PS-10..PS-15,
+  `problem-reports.e2e-spec.ts` PR-15..PR-20 (two real accounts),
+  `planning-run-ownership.integration-spec.ts` PRI-R01..PRI-R04 on PostgreSQL,
+  `planning-runs.e2e-spec.ts` EP-10b. Browser: the owner opened the safe view (3 lifecycle
+  events, 5000 ms, no operator rights) and a second account saw "Không có log để xem" on
+  the same URL.
+- **Not done:** the deployment walkthrough.
 
 Per the rubric's criterion 2 bands, two missing parts (S9, S10) and seven partial ones
 with no cut decision sit in the "one or two parts missing or broken → 15–22" band when only

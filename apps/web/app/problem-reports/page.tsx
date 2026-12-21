@@ -149,7 +149,7 @@ export default async function ProblemReportsPage({
                     Lượt chạy:{" "}
                     <code className="break-all font-mono">{entry.runId}</code>{" "}
                     <Link
-                      href={`/observability/run?runId=${encodeURIComponent(entry.runId)}`}
+                      href={`/problem-reports/${entry.id}/run-log`}
                       className="underline underline-offset-2 hover:text-foreground"
                     >
                       xem log của lượt chạy

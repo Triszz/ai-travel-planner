@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common';
 
 import { ProblemDetailsException } from '../../common/http/problem-details.exception.js';
 import type { GroupStore } from '../../groups/group.store.js';
+import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
 import {
   buildParticipantAliases,
   resolveParticipantAlias,
@@ -55,6 +56,14 @@ export interface PlanningRunDependencies {
       readonly groupId: string | null;
     },
   ) => AgentLoop;
+  /**
+   * Records who started the run.
+   *
+   * A run id is returned to the client and kept on a problem report, so the
+   * server must be able to answer "whose run is this?" later without trusting
+   * the caller. This is that record.
+   */
+  readonly runs: PlanningRunRepository;
 }
 
 /**
@@ -151,6 +160,16 @@ export class PlanningRunService {
     const runId = randomUUID();
     const requestId = runId;
     const context = toolContextOf(trusted, requestId);
+
+    // Recorded before the loop runs, so a run that is reported later can be
+    // proved to belong to this member. A failure to record is not ignored:
+    // a run whose owner is unknown could not be read back safely.
+    await this.deps.runs.record({
+      runId,
+      ownerId: trusted.userId,
+      groupId: trusted.groupId,
+      createdAt: new Date(),
+    });
 
     // The tools and the rules speak participant aliases (`me`, `m1`, ...), so
     // the run states the mapping instead of leaving the model to guess it: a

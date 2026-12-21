@@ -104,4 +104,22 @@ export class InMemoryProblemReportRepository implements ProblemReportRepository 
 
     return { entry, created: true };
   }
+
+  async findById(
+    reporterId: string,
+    reportId: string,
+  ): Promise<ProblemReportEntry | null> {
+    const row = this.rows.find(
+      (candidate) =>
+        candidate.id === reportId && candidate.reporterId === reporterId,
+    );
+
+    if (row === undefined) {
+      return null;
+    }
+
+    const { id, placeId, placeName, category, detail, runId, createdAt } = row;
+
+    return { id, placeId, placeName, category, detail, runId, createdAt };
+  }
 }

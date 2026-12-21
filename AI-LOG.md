@@ -1387,3 +1387,33 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Checked by running:** API unit 96 files / 1341 tests, API e2e 24 files / 608 tests, web 55 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 1 on `apps/web/tsconfig.json` only (see above). The PostgreSQL integration spec ran 6/6 against the real database. Migrations were applied from zero to a scratch database (all 11) and as an upgrade to the existing one, and `prisma migrate diff` reports zero drift for both. Browser: reported `p001` as wrong-price with no run, `p003` as too-far from a real agent run (the run id was stored), saw both listed with the log link only on the second, and saw the empty state when filtering by a category with no reports.
 
 **Not done / limits:** The run-log link opens the operator-only observability page, so a member without that role is refused. Nothing was verified on a public deployment. Check-ins, posts, companions and two-account collaborative editing are unchanged; the last is still blocked by M5-B.
+
+## 2026-12-21 - Reporter-safe problem report logs
+
+**Asked for:** Close the S8 gap where a report linked to a run opened the operator-only observability page and the reporter got `403`; make the log readable by the member who owns the report and the run, without widening operator access; also settle the `apps/web/tsconfig.json` `format:check` failure and verify everything.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file and the three pre-existing tracked deletions. `OperatorGuard` and the operator observability routes are untouched.
+
+**Changed:**
+
+- New `PlanningRun` ownership table (`20261221030000_planning_run`: `id`, `ownerId`, `groupId`, `createdAt`, index on `(ownerId, createdAt)`, cascade from `User`), written by `PlanningRunService` whenever a run starts. Before this, `runId` was only an ephemeral correlation id with no server-side owner to check.
+- `apps/api/src/planning-runs`: repository interface plus a Prisma implementation and an in-memory one, so the HTTP test harness still needs no database.
+- `GET /api/v1/problem-reports/:reportId/run-log` returns a redacted read model (`apps/api/src/problem-reports/reporter-run-log.ts`): timestamps, event names, statuses, durations, tool names, validator outcomes and the limit flag only. Raw attributes, prompts, model output, tool arguments and results, user ids and telemetry error codes are dropped.
+- The `/problem-reports` list links to `/problem-reports/[reportId]/run-log` (a new web server component) instead of `/observability/run?runId=...`.
+- `PA5_SCOPE_MATRIX.md`, `PA5_IMPLEMENTATION_PLAN.md` and `docs/PA5_STAGE_2_3_COMPLETION_PLAN.md` record the fix. S8 stays PARTIAL: locally verified, not deployment-verified.
+
+**Rejected:**
+
+- Granting ordinary members access to the full operator log endpoint. The safe view is a separate, narrow read model.
+- Returning `403` for someone else's report or run. Every refusal is the same `404` shape, so a member cannot learn whether another member's run exists by probing ids.
+- Trusting a `runId` sent by the client, or a `userId` stored in telemetry. Ownership is a row in the database, keyed by the run and written by the server.
+- Weakening the formatter or excluding `apps/web/tsconfig.json` from `format:check`.
+
+**By hand / found by running:**
+
+- `apps/web/tsconfig.json` was rewritten again by the running Next dev server (reformatted arrays plus `.next/dev/dev/types/**/*.ts` in `include`). The diff is purely generated, so it was reverted with `git checkout` and the formatter then passed. The cause is the dev server, not the repository.
+- The new page lives four directories deep, so the first imports were one level short and `typecheck` caught it.
+
+**Checked by running:** API unit 96 files / 1347 tests, API e2e 24 files / 629 tests, PostgreSQL integration 19 files / 116 tests, web 55 tests, `typecheck` exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 0. New authorization coverage: PS-10..PS-15, PR-15..PR-20 with two real accounts, PRI-R01..PRI-R04 on PostgreSQL, EP-10b. Migrations were applied from zero to a scratch database with zero drift. Browser: the owner opened the safe view (3 lifecycle events, 5000 ms, no operator rights); a second account on the same URL got "Không có log d? xem"; an unauthenticated API call returned `401`.
+
+**Not done / limits:** Nothing was verified on a public deployment, so S8 is locally verified only. Stage 2 is not declared complete, and the M5-B collaborative-editing question is unchanged and still blocked pending product-owner approval.

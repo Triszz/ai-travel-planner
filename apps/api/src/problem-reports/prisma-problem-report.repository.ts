@@ -123,4 +123,18 @@ export class PrismaProblemReportRepository implements ProblemReportRepository {
       return { entry: toEntry(existing), created: false };
     }
   }
+
+  async findById(
+    reporterId: string,
+    reportId: string,
+  ): Promise<ProblemReportEntry | null> {
+    // Both conditions in one query: a report of another member is not found,
+    // exactly like an id that does not exist.
+    const row = await this.clientSource().problemReport.findFirst({
+      where: { id: reportId, reporterId },
+      include: { place: { select: { name: true } } },
+    });
+
+    return row === null ? null : toEntry(row);
+  }
 }

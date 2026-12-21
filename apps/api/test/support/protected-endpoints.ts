@@ -98,4 +98,9 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     method: 'get',
     path: '/api/v1/problem-reports',
   },
+  {
+    name: 'GET /problem-reports/:reportId/run-log',
+    method: 'get',
+    path: '/api/v1/problem-reports/550e8400-e29b-41d4-a716-446655440000/run-log',
+  },
 ];

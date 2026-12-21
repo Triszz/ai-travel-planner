@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Inject,
+  Param,
   Post,
   Query,
   Req,
@@ -23,6 +24,7 @@ import {
   ProblemReportRequestError,
 } from './problem-report.request.js';
 import { ProblemReportsService } from './problem-reports.service.js';
+import type { ReporterRunLogView } from './reporter-run-log.js';
 
 /**
  * `POST /problem-reports`, `GET /problem-reports`.
@@ -84,5 +86,22 @@ export class ProblemReportsController {
     }
 
     return this.reports.list(callerId(request), filter);
+  }
+
+  /**
+   * `GET /problem-reports/:reportId/run-log`: the safe log of the run this
+   * report points at.
+   *
+   * The member comes from the token, never from the path: there is no user id
+   * to change. It is a separate route from the operator observability one on
+   * purpose - a reporter gets a narrow, redacted view of their own run, not the
+   * raw telemetry stream.
+   */
+  @Get(':reportId/run-log')
+  async runLog(
+    @Req() request: AuthenticatedRequest,
+    @Param('reportId') reportId: string,
+  ): Promise<ReporterRunLogView> {
+    return this.reports.runLog(callerId(request), reportId);
   }
 }

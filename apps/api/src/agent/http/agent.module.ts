@@ -6,6 +6,9 @@ import { DatabaseModule } from '../../database/database.module.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
 import { PlansModule } from '../../plans/plans.module.js';
+import { PlanningRunsModule } from '../../planning-runs/planning-runs.module.js';
+import { PLANNING_RUN_REPOSITORY } from '../../planning-runs/planning-run.repository.js';
+import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
 import { ProfileModule } from '../../profile/profile.module.js';
 import {
   MEMBER_PROFILE_REPOSITORY,
@@ -56,6 +59,7 @@ function defaultDataDir(): string {
     PlansModule,
     PlacesModule,
     ProfileModule,
+    PlanningRunsModule,
     TelemetryModule,
   ],
   controllers: [PlanningRunsController],
@@ -169,8 +173,9 @@ function defaultDataDir(): string {
             readonly groupId: string | null;
           },
         ) => ReturnType<typeof buildAgentLoop>,
-      ) => new PlanningRunService({ groups, loopFor }),
-      inject: [GROUP_STORE, AGENT_LOOP_FOR],
+        runs: PlanningRunRepository,
+      ) => new PlanningRunService({ groups, loopFor, runs }),
+      inject: [GROUP_STORE, AGENT_LOOP_FOR, PLANNING_RUN_REPOSITORY],
     },
   ],
 })

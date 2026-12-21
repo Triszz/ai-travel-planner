@@ -7,6 +7,14 @@ import { PROBLEM_REPORT_REPOSITORY } from '../../src/problem-reports/problem-rep
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import type { PlaceWithMenu } from '../../src/places/repositories/place.repository.js';
+import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
+import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
+import { TELEMETRY_STORE } from '../../src/observability/observability.service.js';
+import type {
+  TelemetryRead,
+  TelemetryStore,
+} from '../../src/observability/telemetry-store.js';
+import type { MetricEvent } from '../../src/observability/metrics.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 
 /**
@@ -16,12 +24,15 @@ import { createAuthTestApp } from '../support/create-auth-test-app.js';
  * verifier, with two distinct accounts, so "another member's reports" is a
  * real second identity and not a second request under one account.
  *
- * The run id is covered as a correlation label only: it is stored as given and
- * filters the list, and it is never a way to reach another member's data.
+ * The run id is a correlation label, and the reporter-safe log is the only
+ * place it leads: it is served from the same telemetry stream the operator
+ * view reads, but narrowed to the run's derived trace, and only for a run the
+ * server recorded as the caller's own.
  */
 
 interface Account {
   readonly token: string;
+  readonly userId: string;
   readonly email: string;
 }
 
@@ -61,6 +72,51 @@ describe('problem reports', () => {
     buildPlace('p002', 'Quán Hai'),
   ]);
 
+  const runs = new InMemoryPlanningRunRepository();
+
+  /**
+   * A telemetry stream shaped like a real run of `p001`'s owner, plus one
+   * event of an unrelated run. The safe view must show the first and not the
+   * second.
+   */
+  const telemetryEvents: MetricEvent[] = [
+    {
+      timestamp: '2026-12-21T00:00:00.000Z',
+      eventName: 'run.started',
+      runId: 'run-owned-1',
+      attributes: {},
+    },
+    {
+      timestamp: '2026-12-21T00:00:01.000Z',
+      eventName: 'tool.call',
+      runId: 'run-owned-1',
+      attributes: { tool: 'search_places' },
+    },
+    {
+      timestamp: '2026-12-21T00:00:02.000Z',
+      eventName: 'run.completed',
+      runId: 'run-owned-1',
+      durationMs: 2_000,
+      attributes: {},
+    },
+    {
+      timestamp: '2026-12-21T00:00:03.000Z',
+      eventName: 'run.started',
+      runId: 'run-other-member',
+      attributes: {},
+    },
+  ];
+
+  const telemetry: TelemetryStore = {
+    read: async (): Promise<TelemetryRead> => ({
+      events: telemetryEvents,
+      parseErrors: [],
+      linesKept: telemetryEvents.length,
+      modifiedAt: '2026-12-21T00:00:03.000Z',
+      error: null,
+    }),
+  };
+
   async function register(email: string, displayName: string) {
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/register')
@@ -68,7 +124,11 @@ describe('problem reports', () => {
 
     expect(response.status).toBe(201);
 
-    return { token: response.body.accessToken as string, email };
+    return {
+      token: response.body.accessToken as string,
+      userId: response.body.user.id as string,
+      email,
+    };
   }
 
   const list = (token: string, query = '') =>
@@ -95,6 +155,8 @@ describe('problem reports', () => {
             ]),
           ),
         },
+        { token: PLANNING_RUN_REPOSITORY, value: runs },
+        { token: TELEMETRY_STORE, value: telemetry },
       ],
     });
 
@@ -306,5 +368,123 @@ describe('problem reports', () => {
 
     expect(read.body.total).toBe(1);
     expect(read.body.items[0].id).toBe(created.body.id);
+  });
+
+  const runLog = (token: string, reportId: string) =>
+    request(app.getHttpServer())
+      .get(`/api/v1/problem-reports/${reportId}/run-log`)
+      .set('Authorization', `Bearer ${token}`);
+
+  it('PR-15: a report without a run id has no log to open', async () => {
+    const created = await report(mai.token, {
+      placeId: 'p002',
+      category: 'closed',
+      detail: 'Không có run để mở.',
+    });
+
+    const response = await runLog(mai.token, created.body.id as string);
+
+    expect(response.status).toBe(404);
+    expect(response.body.code).toBe('RUN_LOG_NOT_FOUND');
+  });
+
+  it('PR-16: the reporter opens the safe log of their own run', async () => {
+    const created = await report(mai.token, {
+      placeId: 'p001',
+      category: 'too-far',
+      detail: 'Từ run của tôi.',
+      runId: 'run-owned-1',
+    });
+    await runs.record({
+      runId: 'run-owned-1',
+      ownerId: mai.userId,
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const response = await runLog(mai.token, created.body.id as string);
+
+    expect(response.status).toBe(200);
+    expect(response.body.runId).toBe('run-owned-1');
+    expect(response.body.terminalOutcome).toBe('run.completed');
+    expect(response.body.durationMs).toBe(2_000);
+    // Only this run's three events, never the unrelated run's.
+    expect(response.body.total).toBe(3);
+    expect(response.body.steps).toHaveLength(3);
+  });
+
+  it('PR-17: another member cannot open the report or its log', async () => {
+    const created = await report(mai.token, {
+      placeId: 'p002',
+      category: 'closed',
+      detail: 'Của Mai.',
+    });
+
+    const response = await runLog(minh.token, created.body.id as string);
+
+    // The same answer as an unknown id: nothing is learned about Mai's report.
+    expect(response.status).toBe(404);
+    expect(response.body.code).toBe('REPORT_NOT_FOUND');
+
+    const unknown = await runLog(minh.token, 'no-such-report-id');
+
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('REPORT_NOT_FOUND');
+  });
+
+  it('PR-18: a run id the member does not own is refused even from their own report', async () => {
+    const created = await report(mai.token, {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Trỏ tới run của Minh.',
+      runId: 'run-other-member',
+    });
+    await runs.record({
+      runId: 'run-other-member',
+      ownerId: minh.userId,
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const response = await runLog(mai.token, created.body.id as string);
+
+    // Guessing the id from a report does not reach another member's run.
+    expect(response.status).toBe(404);
+    expect(response.body.code).toBe('RUN_LOG_NOT_FOUND');
+  });
+
+  it('PR-19: an unauthenticated request for the run log is refused', async () => {
+    const response = await request(app.getHttpServer()).get(
+      '/api/v1/problem-reports/any-id/run-log',
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  it('PR-20: the safe log carries no token, email, member id, prompt or raw attributes', async () => {
+    const created = await report(mai.token, {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Kiểm tra an toàn.',
+      runId: 'run-owned-1',
+    });
+    const me = mai;
+
+    await runs.record({
+      runId: 'run-owned-1',
+      ownerId: me.userId,
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const response = await runLog(mai.token, created.body.id as string);
+    const serialized = JSON.stringify(response.body);
+
+    expect(serialized).not.toContain(me.email);
+    expect(serialized).not.toContain(me.userId);
+    expect(serialized).not.toContain(mai.token);
+    expect(serialized).not.toContain('Kiểm tra an toàn.');
+    expect(serialized).not.toContain('attributes');
+    expect(serialized).not.toContain('run-other-member');
   });
 });

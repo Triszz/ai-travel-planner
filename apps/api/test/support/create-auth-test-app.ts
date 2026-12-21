@@ -19,6 +19,8 @@ import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memo
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
 import { InMemoryMemberProfileRepository } from '../../src/profile/in-memory-member-profile.repository.js';
 import { MEMBER_PROFILE_REPOSITORY } from '../../src/profile/member-profile.repository.js';
+import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
+import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import {
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
@@ -100,7 +102,11 @@ export async function createAuthTestApp(
     // Profiles are persisted in PostgreSQL in production; this harness has no
     // database, so the same interface is served from memory.
     .overrideProvider(MEMBER_PROFILE_REPOSITORY)
-    .useValue(new InMemoryMemberProfileRepository());
+    .useValue(new InMemoryMemberProfileRepository())
+    // Run ownership is a PostgreSQL row in production; in memory here, so the
+    // HTTP tests still need no database.
+    .overrideProvider(PLANNING_RUN_REPOSITORY)
+    .useValue(new InMemoryPlanningRunRepository());
 
   for (const override of options.overrides ?? []) {
     moduleFixture.overrideProvider(override.token).useValue(override.value);

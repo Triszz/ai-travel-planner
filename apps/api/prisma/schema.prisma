@@ -171,6 +171,31 @@ model User {
   savedPlaces SavedPlace[]
   /// Problems the member reported. See `ProblemReport`.
   problemReports ProblemReport[]
+  /// The agent runs this member started. See `PlanningRun`.
+  planningRuns PlanningRun[]
+}
+
+/// One agent run, as the server recorded it.
+///
+/// A run id used to exist only inside the synchronous response and the run log,
+/// so nothing could answer "whose run is this?". A problem report keeps a run id
+/// to point at its log, and the reporter must be able to read that log without
+/// being an operator: ownership has to be a stored fact, not a guess from the
+/// request. This row is that fact.
+///
+/// It holds no prompt, no draft and no model output: only who started the run,
+/// when, and in which group. The log itself stays in the telemetry stream.
+model PlanningRun {
+  /// The run id the API returned and the telemetry events carry.
+  id        String   @id
+  /// Who started it. Always the verified token's user, never a body value.
+  ownerId   String
+  groupId   String?
+  createdAt DateTime @default(now())
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, createdAt])
 }
 
 /// A member's declared interests (PA#5 "accounts and interests profile").

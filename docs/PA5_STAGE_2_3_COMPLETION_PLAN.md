@@ -334,9 +334,15 @@ Decisions recorded:
 
 Limitations:
 
-- The run-log link goes to `/observability/run?runId=...`, which is operator-only.
-  A member without that role gets `403`, so the correlation is stored and shown
-  but the linked log is not readable by the reporter.
+- ~~The run-log link goes to `/observability/run?runId=...`, which is operator-only.~~
+  **Closed 2026-12-21** (`fix(pa5): provide reporter-safe problem report logs`): the list
+  now links to `/problem-reports/[reportId]/run-log`, backed by
+  `GET /api/v1/problem-reports/:reportId/run-log`. The endpoint serves a redacted read
+  model and answers only when the report is the caller's and the run is owned by the
+  caller, using the new `PlanningRun` ownership table. `OperatorGuard` is unchanged.
+  Evidence: PS-10..PS-15, PR-15..PR-20 (two accounts), PRI-R01..PRI-R04 on PostgreSQL,
+  EP-10b; in a browser the owner read the safe view and a second account got the uniform
+  "no log" state.
 - Reports from a run context are made from the candidate review page; the stored
   run id is what keeps them traceable afterwards.
 

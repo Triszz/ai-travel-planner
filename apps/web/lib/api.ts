@@ -1448,3 +1448,59 @@ export async function submitProblemReport(
     created: response.status === 201,
   };
 }
+
+/** One step of the reporter-safe run log. */
+export interface ReporterRunLogStep {
+  readonly index: number;
+  readonly kind: string;
+  readonly timestamp: string | null;
+  readonly eventName: string;
+  readonly status: string | null;
+  readonly durationMs: number | null;
+  readonly name: string | null;
+  readonly ruleCodes: string | null;
+  readonly violationCount: number | null;
+  readonly limit: string | null;
+  readonly unmatchedStart: boolean;
+}
+
+/** The narrow log of one run, as its reporter may read it. */
+export interface ReporterRunLogResponse {
+  readonly reportId: string;
+  readonly runId: string;
+  readonly timezone: "UTC";
+  readonly sourceAvailable: boolean;
+  readonly dataUpdatedAt: string | null;
+  readonly startedAt: string | null;
+  readonly terminatedAt: string | null;
+  readonly terminalOutcome: string | null;
+  readonly durationMs: number | null;
+  readonly steps: readonly ReporterRunLogStep[];
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly limitations: readonly string[];
+}
+
+/**
+ * `GET /problem-reports/:reportId/run-log`: the safe log of the run a report
+ * points at.
+ *
+ * It is a separate call from the report list on purpose: the list stays cheap,
+ * and the log is read only when the reporter asks for it. The API decides who
+ * may read it from the token, so there is no member id here.
+ */
+export async function getProblemReportRunLog(
+  token: string,
+  reportId: string,
+): Promise<ReporterRunLogResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/problem-reports/${encodeURIComponent(reportId)}/run-log`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReporterRunLogResponse;
+}

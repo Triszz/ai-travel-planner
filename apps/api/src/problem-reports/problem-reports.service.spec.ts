@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { InMemoryPlaceRepository } from '../places/repositories/in-memory/in-memory-place.repository.js';
 import type { PlaceWithMenu } from '../places/repositories/place.repository.js';
 import { PlacesService } from '../places/places.service.js';
+import { InMemoryPlanningRunRepository } from '../planning-runs/in-memory-planning-run.repository.js';
+import type {
+  TelemetryRead,
+  TelemetryStore,
+} from '../observability/telemetry-store.js';
+import type { MetricEvent } from '../observability/metrics.js';
 import { InMemoryProblemReportRepository } from './in-memory-problem-report.repository.js';
 import { ProblemReportsService } from './problem-reports.service.js';
 
@@ -29,22 +35,61 @@ const place: PlaceWithMenu = {
   menuItems: [],
 };
 
-function build() {
+/** A telemetry store over a fixed event list, as the run-log reader sees it. */
+function telemetryOf(events: readonly MetricEvent[]): TelemetryStore {
+  const read: TelemetryRead = {
+    events,
+    parseErrors: [],
+    linesKept: events.length,
+    modifiedAt: '2026-12-21T00:00:00.000Z',
+    error: null,
+  };
+
+  return { read: async () => read };
+}
+
+function event(
+  name: string,
+  runId: string,
+  overrides: Partial<MetricEvent> = {},
+): MetricEvent {
+  return {
+    timestamp: '2026-12-21T00:00:01.000Z',
+    eventName: name,
+    runId,
+    attributes: {},
+    ...overrides,
+  };
+}
+
+function build(options: { readonly events?: readonly MetricEvent[] } = {}) {
   const places = new PlacesService(new InMemoryPlaceRepository([place]));
   const reports = new InMemoryProblemReportRepository(
     new Map([['p001', { name: 'Quán Một' }]]),
   );
+  const runs = new InMemoryPlanningRunRepository();
 
-  return new ProblemReportsService({ reports, places });
+  return {
+    service: new ProblemReportsService({
+      reports,
+      places,
+      runs,
+      telemetry: telemetryOf(options.events ?? []),
+    }),
+    runs,
+  };
 }
 
 describe('ProblemReportsService', () => {
   it('PS-01: an empty list is the empty state, not an error', async () => {
-    expect(await build().list('member-1')).toEqual({ items: [], total: 0 });
+    expect(await build().service.list('member-1')).toEqual({
+      items: [],
+      total: 0,
+    });
   });
 
   it('PS-02: a report is stored with its place and read back for its reporter', async () => {
-    const service = build();
+    const service = build().service;
 
     const result = await service.submit('member-1', {
       placeId: 'p001',
@@ -68,7 +113,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-03: an unknown place is a 404, not an unlinked report', async () => {
-    const service = build();
+    const service = build().service;
 
     await expect(
       service.submit('member-1', {
@@ -83,7 +128,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-04: one member never sees another member report', async () => {
-    const service = build();
+    const service = build().service;
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -96,7 +141,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-05: the same report twice is one row, and says it was not created again', async () => {
-    const service = build();
+    const service = build().service;
     const input = {
       placeId: 'p001',
       category: 'closed' as const,
@@ -114,7 +159,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-06: the same category on the same place in a different run is a separate report', async () => {
-    const service = build();
+    const service = build().service;
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -133,7 +178,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-07: a report without a run is distinct from one with it', async () => {
-    const service = build();
+    const service = build().service;
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -152,7 +197,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-08: the run id is kept as given, and the list filters by it', async () => {
-    const service = build();
+    const service = build().service;
 
     const stored = await service.submit('member-1', {
       placeId: 'p001',
@@ -172,7 +217,7 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-09: the list filters by category', async () => {
-    const service = build();
+    const service = build().service;
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -191,5 +236,168 @@ describe('ProblemReportsService', () => {
 
     expect(closed.total).toBe(1);
     expect(closed.items[0]?.category).toBe('closed');
+  });
+
+  it('PS-10: the run log of a report without a run id is not found', async () => {
+    const { service } = build();
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Từ trang địa điểm.',
+      runId: null,
+    });
+
+    await expect(
+      service.runLog('member-1', report.report.id),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_LOG_NOT_FOUND' });
+  });
+
+  it('PS-11: the owner reads the safe log of their own run', async () => {
+    const { service, runs } = build({
+      events: [
+        event('run.started', 'run-1'),
+        event('tool.call', 'run-1', { attributes: { tool: 'search_places' } }),
+        event('run.completed', 'run-1', { durationMs: 1_000 }),
+        event('tool.call', 'run-other', {
+          attributes: { tool: 'get_weather' },
+        }),
+      ],
+    });
+
+    await runs.record({
+      runId: 'run-1',
+      ownerId: 'member-1',
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'too-far',
+      detail: 'Từ một lượt chạy.',
+      runId: 'run-1',
+    });
+
+    const view = await service.runLog('member-1', report.report.id);
+
+    expect(view.runId).toBe('run-1');
+    expect(view.terminalOutcome).toBe('run.completed');
+    expect(view.durationMs).toBe(1_000);
+    // Only this run's events: the other run's tool call is not here.
+    expect(view.steps).toHaveLength(3);
+    expect(view.steps.map((step) => step.eventName)).toEqual([
+      'run.started',
+      'tool.call',
+      'run.completed',
+    ]);
+  });
+
+  it('PS-12: another member cannot read the report, and cannot tell it exists', async () => {
+    const { service, runs } = build({
+      events: [event('run.started', 'run-1')],
+    });
+
+    await runs.record({
+      runId: 'run-1',
+      ownerId: 'member-1',
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Riêng tư.',
+      runId: 'run-1',
+    });
+
+    const stranger = service.runLog('member-2', report.report.id);
+    const unknown = service.runLog('member-2', 'no-such-report');
+
+    // The same answer for both: nothing is learned about another's report.
+    await expect(stranger).rejects.toMatchObject({
+      status: 404,
+      code: 'REPORT_NOT_FOUND',
+    });
+    await expect(unknown).rejects.toMatchObject({
+      status: 404,
+      code: 'REPORT_NOT_FOUND',
+    });
+  });
+
+  it('PS-13: a run the member does not own is refused, even from their own report', async () => {
+    const { service, runs } = build({
+      events: [event('run.started', 'run-2')],
+    });
+
+    await runs.record({
+      runId: 'run-2',
+      ownerId: 'member-2',
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Trỏ tới run của người khác.',
+      runId: 'run-2',
+    });
+
+    await expect(
+      service.runLog('member-1', report.report.id),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_LOG_NOT_FOUND' });
+  });
+
+  it('PS-14: an unrecorded run id is refused like one owned by someone else', async () => {
+    const { service } = build();
+
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Run không tồn tại.',
+      runId: 'run-never-recorded',
+    });
+
+    await expect(
+      service.runLog('member-1', report.report.id),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_LOG_NOT_FOUND' });
+  });
+
+  it('PS-15: the safe view carries no prompt, model output or member identity', async () => {
+    const { service, runs } = build({
+      events: [
+        event('run.started', 'run-1'),
+        event('model.call.succeeded', 'run-1', {
+          attributes: { model: 'fake-model', promptTokens: 12 },
+        }),
+        event('run.completed', 'run-1', { durationMs: 5 }),
+      ],
+    });
+
+    await runs.record({
+      runId: 'run-1',
+      ownerId: 'member-1',
+      groupId: null,
+      createdAt: new Date(),
+    });
+
+    const report = await service.submit('member-1', {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Kiểm tra dữ liệu an toàn.',
+      runId: 'run-1',
+    });
+
+    const serialized = JSON.stringify(
+      await service.runLog('member-1', report.report.id),
+    );
+
+    // No identity, no prompt text, no raw attribute bag.
+    expect(serialized).not.toContain('member-1');
+    expect(serialized).not.toContain('@example.com');
+    expect(serialized).not.toContain('promptTokens');
+    expect(serialized).not.toContain('attributes');
+    expect(serialized).not.toContain('Kiểm tra dữ liệu an toàn.');
   });
 });

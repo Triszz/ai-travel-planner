@@ -39,4 +39,15 @@ export interface ProblemReportRepository {
 
   /** Stores the report, or returns the identical one already stored. */
   create(report: NewProblemReport): Promise<StoredProblemReport>;
+
+  /**
+   * One of the member's own reports, or null.
+   *
+   * The reporter is a required argument: a report id alone is not a capability,
+   * so another member's report is as invisible here as an unknown id.
+   */
+  findById(
+    reporterId: string,
+    reportId: string,
+  ): Promise<ProblemReportEntry | null>;
 }
