@@ -43,7 +43,7 @@ implementation found), NOT VERIFIED (cannot be checked safely from here).
 | --- | ------------------------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
 | A1  | Places and place details                                                  | PARTIAL | `apps/web/app/places/[placeId]/page.tsx`, `apps/api/src/places`                                                       | API place tests green                                       | No                  | Description, image, opening hours and menu render; **no map on the detail page**. Done when the detail page shows a map of the place and a test asserts it.                                                                                                                     | P1          |
 | A2  | Accounts, profile and interests                                           | DONE    | `apps/api/src/auth/auth.controller.ts` (`POST register`, `POST login`), `apps/api/src/profile` (`GET`/`PATCH /me/profile`), `apps/web/app/login`, `apps/web/app/register`, `apps/web/app/profile` | Executed: auth tests green; `profile.e2e-spec.ts` 7/7; `profile.validation.spec.ts` 9/9; web `profile-form.test.mjs` 6/6 | No                  | Interests are stored in `MemberProfile` and read by the agent's `get_profile` tool. The member is taken from the verified token, so there is no user id to tamper with, and the table holds no name, email or credential.                                     | P0          |
-| A3  | Your places (want-to-go, check-in, visit map, review only after check-in) | MISSING | None                                                                                                                  | None                                                        | No                  | No models, endpoints or UI. Done when the four behaviours exist and a review without check-in is refused by the API.                                                                                                                                                            | P1          |
+| A3  | Your places (want-to-go, check-in, visit map, review only after check-in) | DONE locally | `apps/api/src/saved-places`, `apps/api/src/check-ins`, `apps/web/app/places/{mine,visits}` | Executed: 19 service tests, 21 E2E cases (two accounts), 9 PostgreSQL integration tests, 20 web tests | **Yes** (local) | All four behaviours work and the API refuses a review without a check-in. Deployment walkthrough pending. | P1 (verify) |
 | A4  | Groups, invitations, member caps                                          | DONE    | `apps/api/src/groups/*`, `apps/web/app/groups/join/page.tsx`, `CapForm`                                               | `caps.e2e-spec.ts` (16 tests) green                         | No                  | Invite by link, group total and per-member caps work and are tested. Remaining gap is a browser walkthrough and a deployment re-check, not code.                                                                                                                                | P0 (verify) |
 | A5  | Weather and holidays                                                      | PARTIAL | `apps/api/src/agent/domain/weather.ts`, `get-weather.tool.ts`                                                         | V5 rain rule cases green                                    | No                  | Weather is used by the agent. A holiday is only a field carried on the weather value, with no evidence of holiday-aware planning. Done when a holiday request changes the schedule and a test proves it.                                                                        | P1          |
 | A6  | Agent mode                                                                | DONE    | `apps/web/app/plan/*`, `apps/api/src/agent/*`                                                                         | API + web suites green                                      | **Yes** (Phase 3.4) | Full flow: prompt, model loop, candidates, review, Save, publication `f5962361…`.                                                                                                                                                                                               | P0          |
@@ -148,8 +148,16 @@ Priority order follows: correctness and authorization, then missing P0/P1 featur
 - **Tests**: E2E for the refusal rule especially.
 - **Evidence**: the refusal test failing before the rule and passing after.
 - **Risk**: High (largest single gap: models, API, UI).
-- **Progress (Stage 2.5)**: the want-to-go list is done and verified. Check-in, the visit map
-  and reviews (with the refusal rule) remain open. See §9.2.
+- **Progress (Stage 2.5)**: the want-to-go list was done and verified.
+- **Progress (Stage 2.6/5)**: **all four behaviours are done and verified locally**. `CheckIn` and
+  `PlaceReview` are additive tables with composite primary keys, cascade foreign keys and
+  indexes. The server derives the member from the JWT, keeps a repeated check-in as one visit,
+  and refuses a review without a stored check-in even when the body claims otherwise. The visit
+  map is a dependency-free SVG using the dataset's real coordinates, with links to place detail
+  and an explicit skipped list for unusable coordinates. Evidence: 19 service tests, 21 E2E cases
+  with two accounts, 9 PostgreSQL integration tests, 20 web tests, and a browser walkthrough
+  covering both accounts, persistence after reload and the mobile viewport. Deployment
+  verification is still pending. See §9.2.
 
 ### C5 - Problem reports tied to a run log (P1)
 
@@ -291,11 +299,11 @@ Decisions recorded:
 
 Limitations:
 
-- Check-in, the map of visits and reviews are not implemented, so the rubric's
-  S3 walkthrough (which asks for a check-in and a refused review) would still
-  fail.
+- Check-in, the map of visits and reviews are no longer limitations: they were
+  completed later the same day in §9.4. This section still describes the
+  want-to-go slice only.
 - `/places/mine` is not in the main navigation yet; it is reached from the place
-  detail page.
+  detail page. `/places/visits` is reached the same way.
 
 Not verified:
 
@@ -349,3 +357,57 @@ Limitations:
 Not verified:
 
 - The deployment walkthrough: verified locally, not on a public deployment.
+
+### 9.4 Your places: check-in, visit map and reviews (C4 / S3 / F2) - 2026-12-21
+
+This closes the three sub-capabilities left open in §9.2. The sources (brief scope
+part 3 / F2, the PA5 rubric's S3 row, `PA5_SCOPE_MATRIX.md` and
+`PA5_IMPLEMENTATION_PLAN.md`) require strictly four behaviours: want-to-go,
+check-in, a map of visited places, and 1-5 star reviews allowed only after a
+check-in. They do not define repeated check-ins, review privacy, review text or
+a map provider, so those choices are recorded here as the smallest consistent
+implementation rather than presented as source requirements.
+
+| Sub-capability | Implementation | Local evidence |
+| -------------- | -------------- | -------------- |
+| Want-to-go | Unchanged `SavedPlace`, `/me/places`, `/places/mine` | 10 E2E, 8 unit, 7 integration cases from Stage 2.5; CK-11 re-checks that a saved-only place is never a visit |
+| Check-in | `CheckIn` table, `PUT/DELETE /me/check-ins/:placeId`, `GET /me/check-ins`, detail-page button with timestamp | CS-01..CS-10, CK-01..CK-11, VPI-01..VPI-04, VPI-08 |
+| Visit map | `GET /me/check-ins/map`, `/places/visits`, SVG projection from real `lat`/`lon`, clickable pins, skipped list | CS-08..CS-10, CK-09..CK-11, VM-01..VM-12, two-account browser walkthrough |
+| Reviews | `PlaceReview` table, `PUT/DELETE /me/reviews/:placeId`, `GET /me/reviews`, `GET /places/:placeId/review-eligibility`; 1-5 integers, private, check-in-gated | CS-11..CS-19, RV-01..RV-10, VPI-05..VPI-09, reload in browser |
+
+Decisions where the sources are silent:
+
+- **Repeated check-in** is idempotent: the pair (member, place) is the primary key and
+  the first timestamp is kept. A second check-in is not a second visit; this is what
+  "have I been here?" and the map both need.
+- **Reviews are private to the author** and one member has at most one review per
+  place; writing again edits it. Nothing in the brief asks for public reviews, so no
+  visibility setting or public read endpoint was invented, and no member name or
+  email is stored with a review.
+- **Only a star rating is required.** No mandatory review text was added.
+- **The map has no tile provider in this repository** (`apps/web/package.json` has no
+  map dependency and no map component existed). Rather than add a dependency without
+  approval, the map is a dependency-free SVG projected from the dataset's real
+  coordinates. It is not a decorative image. Places with missing or out-of-range
+  coordinates are listed as skipped instead of pinned at a guessed position.
+- **A check-in is self-declared.** No GPS or location tracking is read and no claim
+  of physical verification is made.
+
+Security properties: the member always comes from the verified token; no endpoint
+takes a member id, and review writes send only a rating. Eligibility is read from
+`CheckIn` on the server on every write, so a crafted `checkedIn` flag, user id or
+direct API call cannot bypass it. Every repository query filters by the member,
+and the review table has no eligibility column that could assert it by itself.
+All nine new protected endpoints are registered in `test/support/protected-endpoints.ts`
+so a missing guard fails the auth matrix.
+
+Verification executed (all exit 0): full API suite 1366 unit + 762 E2E tests;
+PostgreSQL integration suite 125 tests; web suite 75 tests; typecheck, lint and
+format:check clean. Migration applied as an upgrade on the existing database and
+from zero on a freshly created one, with `prisma migrate diff --exit-code` returning
+0 (no drift) both times.
+
+Not verified:
+
+- The deployment walkthrough: local browser and local services only. Deployment
+  verification is pending until the pushed commit is confirmed live.

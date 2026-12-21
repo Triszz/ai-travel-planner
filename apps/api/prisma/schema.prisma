@@ -44,6 +44,8 @@ model Place {
   menuItems      MenuItem[]
   savedBy        SavedPlace[]
   problemReports ProblemReport[]
+  checkIns       CheckIn[]
+  reviews        PlaceReview[]
 
   @@index([category])
   @@index([district])
@@ -117,6 +119,66 @@ model ProblemReport {
   @@index([runId])
 }
 
+/// One member's visit to one place (PA#5 "your places": check-in, F2).
+///
+/// A check-in is a different fact from a want-to-go entry (`SavedPlace`): that
+/// one is an intention, this one says the member was there. They are separate
+/// tables on purpose, so a saved place can never be read as a visit by mistake,
+/// and the map of visits can be built from this table alone.
+///
+/// It is a self-declared visit: nothing here proves the member stood at the
+/// coordinates. No location is captured, because the brief asks for a check-in,
+/// not for tracking, and there is no GPS claim to make.
+///
+/// The pair (userId, placeId) is the primary key, so checking in twice at the
+/// same place is one visit rather than two: the first check-in time is kept.
+/// A member who wants to check in again later still has one row, which is what
+/// "have I been here?" and the visit map both need.
+model CheckIn {
+  userId    String
+  placeId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's visits newest first without scanning the table.
+  @@index([userId, createdAt])
+  /// Every visit of one place, for the per-place count.
+  @@index([placeId])
+}
+
+/// One member's 1-5 star review of one place (PA#5 "your places", F2).
+///
+/// The brief allows a review only after a check-in. That rule is enforced by
+/// the service, which reads `CheckIn` before writing here; this table stores
+/// the result, and no column of it can assert eligibility by itself. A
+/// `checkedIn` flag supplied by a client is never stored, because it would be
+/// an unverified claim sitting next to verified data.
+///
+/// Reviews are private to their author: the (userId, placeId) pair is the
+/// primary key, so one member has at most one review per place, and every
+/// query is filtered by the member. Nothing in the brief asks for public
+/// reviews, so none are exposed.
+model PlaceReview {
+  userId    String
+  placeId   String
+  /// Integer 1..5. The service rejects anything else; no half stars.
+  rating    Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's reviews newest first.
+  @@index([userId, updatedAt])
+  /// Every review of one place, for the per-place average.
+  @@index([placeId])
+}
+
 /// One opening period of a place.
 ///
 /// `weekday` uses 0 = Monday .. 6 = Sunday (ISO ordering).
@@ -169,6 +231,10 @@ model User {
   profile     MemberProfile?
   /// Places the member wants to go to. See `SavedPlace`.
   savedPlaces SavedPlace[]
+  /// Places the member has actually been to. See `CheckIn`.
+  checkIns CheckIn[]
+  /// The member's own reviews. See `PlaceReview`.
+  reviews PlaceReview[]
   /// Problems the member reported. See `ProblemReport`.
   problemReports ProblemReport[]
   /// The agent runs this member started. See `PlanningRun`.

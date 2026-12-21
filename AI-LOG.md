@@ -1417,3 +1417,91 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 **Checked by running:** API unit 96 files / 1347 tests, API e2e 24 files / 629 tests, PostgreSQL integration 19 files / 116 tests, web 55 tests, `typecheck` exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 0. New authorization coverage: PS-10..PS-15, PR-15..PR-20 with two real accounts, PRI-R01..PRI-R04 on PostgreSQL, EP-10b. Migrations were applied from zero to a scratch database with zero drift. Browser: the owner opened the safe view (3 lifecycle events, 5000 ms, no operator rights); a second account on the same URL got "Kh�ng c� log d? xem"; an unauthenticated API call returned `401`.
 
 **Not done / limits:** Nothing was verified on a public deployment, so S8 is locally verified only. Stage 2 is not declared complete, and the M5-B collaborative-editing question is unchanged and still blocked pending product-owner approval.
+## 2026-12-21 - Your places: check-in, visit map and check-in-gated reviews
+
+**Asked for:** Complete S3/F2: keep want-to-go working, add persistent check-in, a
+map of the member's visited places, and 1-5 star reviews that the server refuses
+without a check-in. Do not touch other roadmap features.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file and the
+three pre-existing tracked deletions. `SavedPlace` and its endpoints are unchanged.
+No dependency was added, `docs/DECISIONS.md` and M5-B are untouched, and Stage 2 is
+not declared complete.
+
+**Changed:**
+
+- Additive migration `20261221070000_check_in_and_review`: `CheckIn` and
+  `PlaceReview` tables, composite primary keys `(userId, placeId)`, indexes and
+  cascade foreign keys from `User` and `Place`. No saved-place row or column changed.
+- `apps/api/src/check-ins`: domain read models, repository interfaces, Prisma and
+  in-memory implementations, service and controller. Check-in is idempotent and
+  keeps the first timestamp; reviews are private, one per member per place, and
+  rewriting edits that row.
+- Endpoints: `GET /me/check-ins`, `PUT/DELETE /me/check-ins/:placeId`,
+  `GET /me/check-ins/:placeId`, `GET /me/check-ins/map`, `GET /me/reviews`,
+  `PUT/DELETE /me/reviews/:placeId`, `GET /places/:placeId/review-eligibility`.
+  All take the member from the verified token; review writes carry only a rating.
+- Web: a check-in button and timestamp on the place detail page, a gated star
+  review form, `/places/visits` with a dependency-free SVG map projected from the
+  dataset's real coordinates, and links between the two your-places pages.
+  `proxy.ts` now treats `visits` as a reserved segment instead of a place id.
+- `PA5_SCOPE_MATRIX.md`, `PA5_IMPLEMENTATION_PLAN.md` and
+  `docs/PA5_STAGE_2_3_COMPLETION_PLAN.md` record all four sub-capabilities and
+  the decisions made where the sources are silent.
+
+**Rejected / decided:**
+
+- A want-to-go place is not a visit. No code derives visits or eligibility from
+  `SavedPlace`, and the agent's `visitedPlaceIds` source was not changed.
+- A client-supplied `userId`, `checkedIn` flag or any other assertion cannot
+  create eligibility. The service reads the stored check-in on every write.
+- No GPS or location tracking: a check-in is self-declared and the UI says so.
+- No tile library or new dependency: the repository has none, so pins are SVG
+  from real coordinates, with skipped places listed rather than guessed.
+- No mandatory review text, public review feed or visibility setting: the brief
+  only asks for a 1-5 star rating, so none was invented.
+
+**By hand / found by running:**
+
+- `/places/visits` initially returned a real `404`: `proxy.ts` treated `visits`
+  as a place id. Adding it to `RESERVED_SEGMENTS` fixed it.
+- The first in-memory test harness did not override `SAVED_PLACE_REPOSITORY`, so
+  the want-to-go regression case silently hit real Prisma and failed with a
+  foreign-key error while the assertion still passed. The override was added
+  and the case now proves the save really happened.
+- The first SVG pin edit left unclosed JSX tags and one stray `!` assertion in a
+  `.mjs` test; `tsc` and Node caught both.
+- A stale Next dev server on port 3100 served old code and blocked a fresh one;
+  after approval it was stopped and restarted. It rewrote `apps/web/tsconfig.json`
+  exactly as in S8 (array expansion plus `.next/dev/dev/types/**/*.ts`), and that
+  generated-only change was restored to HEAD before staging.
+- The dev overlay intercepted pointer clicks on form buttons, so the browser
+  walkthrough submitted the real forms through the DevTools protocol.
+- A hydration warning on the place and login pages points at the shared
+  `app-header.tsx`, and the same 91 px mobile overflow is present on the
+  untouched `/places/mine` page. Both are pre-existing, not introduced here.
+
+**Checked by running:** API unit 97 files / 1366 tests, API e2e 25 files / 762
+tests, PostgreSQL integration 20 files / 125 tests, web 75 tests, `typecheck`
+exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines),
+`format:check` exit 0. New coverage: CS-01..CS-19 (19), CK-01..CK-11 and
+RV-01..RV-10 (21 E2E with two real accounts), VPI-01..VPI-09 (9 on PostgreSQL),
+VM-01..VM-12 and RF-01..RF-08 (20 web tests). Nine new protected endpoints were
+added to the auth matrix. Migrations were applied as an upgrade on the existing
+database and from zero on a freshly created empty database; `prisma migrate diff
+--exit-code` returned 0 and reported no difference both times.
+
+**Browser evidence (local only):** with the stranger account, saved `p060` to
+want-to-go, checked in at `p060`, `p073` and `p072`, saw all three pins and the
+3-place list, submitted a 4-star review, and reloaded to see "4/5 sao" and the
+check-in persisted. The reporter account logged in properly afterwards and saw
+an empty visit map and "Bạn cần check-in ở đây trước khi đánh giá" at `p060`,
+even though that place had three visits from the other account. It saved `p060`
+to want-to-go and the visits page still showed the empty state. Mobile at
+390x844 rendered the map and list without page-specific overflow (the shared
+header's 91 px overflow is pre-existing on `/places/mine` too).
+
+**Not done / limits:** Deployment verification is pending until the commit is
+pushed and confirmed live. Stage 2 remains incomplete: manual mode, holiday
+behaviour, public deployment evidence and the M5-B collaborative-editing
+decision are unchanged.

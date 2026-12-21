@@ -63,6 +63,14 @@ export default async function MyPlacesPage() {
           Những nơi bạn muốn ghé. Đây là danh sách mong muốn, không phải những
           nơi bạn đã đến và cũng không phải các điểm trong một lịch trình.
         </p>
+        <p className="mt-2 text-sm">
+          <Link
+            href="/places/visits"
+            className="underline underline-offset-4 hover:text-foreground"
+          >
+            Nơi đã đến và đánh giá
+          </Link>
+        </p>
       </header>
 
       {list.items.length === 0 ? (

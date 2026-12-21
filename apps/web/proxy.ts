@@ -9,7 +9,7 @@ const DEFAULT_API_URL = "http://127.0.0.1:3001";
  * The matcher is `/places/:placeId`, which matches these too, so they are
  * listed here instead of being sent to the API as if they were places.
  */
-const RESERVED_SEGMENTS = new Set(["mine"]);
+const RESERVED_SEGMENTS = new Set(["mine", "visits"]);
 
 function apiUrl(): string {
   const value = process.env.NEXT_PUBLIC_API_URL;

@@ -385,7 +385,7 @@ stopwatch. Alternating the mode order across the ten requests keeps the sequence
 
 | Scope part | Feature | Status | Gap |
 |---|---|---|---|
-| S3 Your places | F2 | PARTIAL | Want-to-go list done (Stage 2.5); check-in, visit map and reviews after check-in still missing |
+| S3 Your places | F2 | WORKING — VERIFIED locally | All four done: want-to-go, check-in, visit map, check-in-gated reviews; deployment walkthrough pending |
 | S8 Report a problem | F9 | PARTIAL | Report model, endpoint, four categories, list, place link, run correlation and a reporter-safe run log done (Stage 2.6 + run-log fix); no deployment walkthrough |
 | S9 Posts | F10 | MISSING | Post/Like/Comment models, admin approval, business role, UI |
 | S10 Companions | F10 | MISSING | Opt-in, match score, block/report, UI |
@@ -439,7 +439,7 @@ false precision.
 | # | Item | Status | Outcome | Effort | Risk | DoD |
 |---|---|---|---|---|---|---|
 | P1-1 | Manual mode (S6/F7) reusing the validator and cost code | MISSING | Build a schedule manually with the same data and validator | L | Medium | §6 acceptance tests pass; no second validator or cost function |
-| P1-2 | Your places (S3/F2): want-to-go, check-in, visit map, review after check-in only | MISSING | All four, and a review without check-in is refused | L | Medium | Models + API + UI; a test refuses a review without a check-in (P2) |
+| P1-2 | Your places (S3/F2): want-to-go, check-in, visit map, review after check-in only | DONE locally | All four, and a review without check-in is refused | L | Medium | `SavedPlace`, `CheckIn` and `PlaceReview` tables, API + UI; unit, E2E, PostgreSQL and browser evidence including a refused review without a check-in (P2). Deployment check pending |
 | P1-3 | Problem reports linked to the run log (S8/F9) | PARTIAL | A reported stop appears in the list linked to its run | M | Low | Report → `run_id` → safe log view, end to end. Done locally; the reporter opens `GET /problem-reports/:reportId/run-log` (ownership checked against the `PlanningRun` table, redacted read model) instead of the operator page |
 | P1-4 | Interests profile (S2/F2) | DONE | The user sets interests | M | Low | `apps/api/src/profile` + `apps/web/app/profile`; the agent's `get_profile` reads them |
 | P1-5 | Agent-vs-manual on 10 requests, timed from events, `docs/manual-vs-agent.md` | MISSING | The comparison document | M | Medium: depends on P1-1 + P0-1/2 | Ten requests, both modes, alternating order, raw event lines, median ratio |

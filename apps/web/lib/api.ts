@@ -1504,3 +1504,212 @@ export async function getProblemReportRunLog(
 
   return (await response.json()) as ReporterRunLogResponse;
 }
+
+/** One visit of the member (`GET /me/check-ins`). */
+export interface CheckInView {
+  readonly placeId: string;
+  readonly checkedInAt: string;
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+  readonly lat: number | null;
+  readonly lon: number | null;
+}
+
+/** The member's visits (`GET /me/check-ins`). */
+export interface CheckInListResponse {
+  readonly items: readonly CheckInView[];
+  readonly total: number;
+}
+
+/** One pin of the visit map (`GET /me/check-ins/map`). */
+export interface VisitMapPointView {
+  readonly placeId: string;
+  readonly name: string;
+  readonly district: string;
+  readonly lat: number;
+  readonly lon: number;
+}
+
+/** The visit map: drawable points and the visits that could not be placed. */
+export interface VisitMapResponse {
+  readonly points: readonly VisitMapPointView[];
+  readonly withoutCoordinates: readonly {
+    readonly placeId: string;
+    readonly name: string;
+  }[];
+  readonly total: number;
+}
+
+/** A member's own review of a place. */
+export interface PlaceReviewView {
+  readonly placeId: string;
+  readonly rating: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** A review with the place fields a list needs. */
+export interface PlaceReviewSummaryView extends PlaceReviewView {
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+}
+
+/** The member's own reviews (`GET /me/reviews`). */
+export interface PlaceReviewListResponse {
+  readonly items: readonly PlaceReviewSummaryView[];
+  readonly total: number;
+}
+
+/** What the place page needs: may I review, and the review I wrote. */
+export interface ReviewEligibilityResponse {
+  readonly checkedIn: boolean;
+  readonly checkedInAt: string | null;
+  readonly canReview: boolean;
+  readonly review: PlaceReviewView | null;
+}
+
+/**
+ * `GET /me/check-ins`: the signed-in member's own visits.
+ *
+ * No user id parameter: the API takes the caller from the verified token, so
+ * the UI cannot ask for another member's visits.
+ */
+export async function getCheckIns(token: string): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `GET /me/check-ins/map`: the visits the map can draw. */
+export async function getVisitMap(token: string): Promise<VisitMapResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/map`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as VisitMapResponse;
+}
+
+/** `PUT /me/check-ins/:placeId`: records a visit, idempotently. */
+export async function checkIn(
+  token: string,
+  placeId: string,
+): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "PUT" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `DELETE /me/check-ins/:placeId`: removes a visit. */
+export async function removeCheckIn(
+  token: string,
+  placeId: string,
+): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `GET /places/:placeId/review-eligibility`: may I review, and my review. */
+export async function getReviewEligibility(
+  token: string,
+  placeId: string,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/places/${encodeURIComponent(placeId)}/review-eligibility`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/**
+ * `PUT /me/reviews/:placeId`: writes the member's review.
+ *
+ * Only the rating is sent. The server reads the member from the token and the
+ * check-in from the database, so nothing here can assert eligibility.
+ */
+export async function submitReview(
+  token: string,
+  placeId: string,
+  rating: number,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews/${encodeURIComponent(placeId)}`,
+    authorized(token, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/** `DELETE /me/reviews/:placeId`: removes the member's own review. */
+export async function removeReview(
+  token: string,
+  placeId: string,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/** `GET /me/reviews`: the member's own reviews. */
+export async function getReviews(
+  token: string,
+): Promise<PlaceReviewListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as PlaceReviewListResponse;
+}

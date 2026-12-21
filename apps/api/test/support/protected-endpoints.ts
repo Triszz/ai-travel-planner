@@ -103,4 +103,44 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     method: 'get',
     path: '/api/v1/problem-reports/550e8400-e29b-41d4-a716-446655440000/run-log',
   },
+  {
+    name: 'GET /me/check-ins',
+    method: 'get',
+    path: '/api/v1/me/check-ins',
+  },
+  {
+    name: 'GET /me/check-ins/map',
+    method: 'get',
+    path: '/api/v1/me/check-ins/map',
+  },
+  {
+    name: 'PUT /me/check-ins/:placeId',
+    method: 'put',
+    path: '/api/v1/me/check-ins/p001',
+  },
+  {
+    name: 'DELETE /me/check-ins/:placeId',
+    method: 'delete',
+    path: '/api/v1/me/check-ins/p001',
+  },
+  {
+    name: 'GET /me/reviews',
+    method: 'get',
+    path: '/api/v1/me/reviews',
+  },
+  {
+    name: 'PUT /me/reviews/:placeId',
+    method: 'put',
+    path: '/api/v1/me/reviews/p001',
+  },
+  {
+    name: 'DELETE /me/reviews/:placeId',
+    method: 'delete',
+    path: '/api/v1/me/reviews/p001',
+  },
+  {
+    name: 'GET /places/:placeId/review-eligibility',
+    method: 'get',
+    path: '/api/v1/places/p001/review-eligibility',
+  },
 ];

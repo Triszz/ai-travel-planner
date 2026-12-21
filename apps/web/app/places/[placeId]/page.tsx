@@ -2,7 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { ApiError, getPlace, getSavedPlaces } from "../../../lib/api";
+import {
+  ApiError,
+  getPlace,
+  getReviewEligibility,
+  getSavedPlaces,
+} from "../../../lib/api";
 import { formatVnd } from "../../../lib/format";
 import { messageForProblem } from "../../../lib/problems";
 import { WEEKDAYS } from "../../../lib/constants";
@@ -15,6 +20,11 @@ import { getAccessToken } from "../../../lib/session";
 import { ProblemReportForm } from "../../../components/problem-reports/problem-report-form";
 import { submitProblemReportAction } from "../../problem-reports/actions";
 import { toggleSavedPlaceAction } from "../actions";
+import { toggleCheckInAction, submitReviewAction } from "../visits/actions";
+import {
+  ReviewForm,
+  RemoveReviewForm,
+} from "../../../components/places/review-form";
 
 export const metadata: Metadata = {
   title: "Chi tiết địa điểm",
@@ -95,6 +105,16 @@ export default async function PlaceDetailPage({
             list.items.some((entry) => entry.placeId === place.id),
           )
           .catch(() => false);
+
+  // The visit and review state are per member too. A failure degrades to
+  // "not checked in", so it can never hide the place or claim a review right
+  // the member does not have: the API decides again on any write.
+  const eligibility =
+    token === null
+      ? null
+      : await getReviewEligibility(token, place.id).catch(() => null);
+  const checkedIn = eligibility?.checkedIn ?? false;
+  const myReview = eligibility?.review ?? null;
 
   const weekdayLabels = new Map<string, string>(
     WEEKDAYS.map((weekday) => [weekday.value, weekday.label]),
@@ -177,6 +197,39 @@ export default async function PlaceDetailPage({
           >
             Địa điểm của tôi
           </Link>
+        </form>
+
+        {/*
+          Check-in: the other fact about a place, deliberately a separate
+          control from "Muốn ghé". One is an intention, this one is a visit,
+          and a member can have either, both, or neither.
+        */}
+        <form action={toggleCheckInAction} className="mt-3">
+          <input type="hidden" name="placeId" value={place.id} />
+          <input
+            type="hidden"
+            name="intent"
+            value={checkedIn ? "remove" : "check-in"}
+          />
+          <SubmitButton
+            variant={checkedIn ? "secondary" : "primary"}
+            pendingLabel={checkedIn ? "Đang bỏ..." : "Đang check-in..."}
+          >
+            {checkedIn ? "Đã đến · Bỏ check-in" : "Check-in"}
+          </SubmitButton>
+          <Link
+            href="/places/visits"
+            className="ml-3 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Nơi đã đến
+          </Link>
+          {checkedIn && eligibility?.checkedInAt != null && (
+            <span className="ml-3 text-xs text-muted-foreground tabular-nums">
+              {new Date(eligibility.checkedInAt).toLocaleString("vi-VN", {
+                timeZone: "Asia/Ho_Chi_Minh",
+              })}
+            </span>
+          )}
         </form>
       </header>
 
@@ -337,6 +390,65 @@ export default async function PlaceDetailPage({
                 </Link>
               </p>
             )}
+          </section>
+
+          {/* 9. Review: only after a check-in, and only the member's own. */}
+          <section aria-labelledby="danh-gia" className="mt-10">
+            <h2 id="danh-gia" className="font-display text-xl font-semibold">
+              Đánh giá
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Đánh giá 1–5 sao, chỉ mở sau khi bạn check-in ở đây. Đánh giá của
+              bạn là riêng tư: chỉ bạn đọc được.
+            </p>
+
+            <div className="mt-3">
+              {token === null ? (
+                <p className="text-sm text-muted-foreground">
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/places/${place.id}`)}`}
+                    className="underline underline-offset-4 hover:text-foreground"
+                  >
+                    Đăng nhập
+                  </Link>{" "}
+                  để check-in và đánh giá.
+                </p>
+              ) : !checkedIn ? (
+                <p className="rounded-md border border-border bg-surface px-4 py-3 text-sm text-muted-foreground">
+                  Bạn cần check-in ở đây trước khi đánh giá.
+                </p>
+              ) : myReview === null ? (
+                <ReviewForm
+                  action={submitReviewAction}
+                  placeId={place.id}
+                  isEdit={false}
+                />
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm">
+                    Đánh giá của bạn:{" "}
+                    <span className="font-medium">{myReview.rating}/5 sao</span>{" "}
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      (cập nhật{" "}
+                      {new Date(myReview.updatedAt).toLocaleString("vi-VN", {
+                        timeZone: "Asia/Ho_Chi_Minh",
+                      })}
+                      )
+                    </span>
+                  </p>
+                  <ReviewForm
+                    action={submitReviewAction}
+                    placeId={place.id}
+                    rating={myReview.rating}
+                    isEdit
+                  />
+                  <RemoveReviewForm
+                    action={submitReviewAction}
+                    placeId={place.id}
+                  />
+                </div>
+              )}
+            </div>
           </section>
         </div>
 

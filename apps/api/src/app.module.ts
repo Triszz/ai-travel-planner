@@ -9,6 +9,7 @@ import { PlansModule } from './plans/plans.module.js';
 import { ProblemReportsModule } from './problem-reports/problem-reports.module.js';
 import { ProfileModule } from './profile/profile.module.js';
 import { SavedPlacesModule } from './saved-places/saved-places.module.js';
+import { CheckInsModule } from './check-ins/check-ins.module.js';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { SavedPlacesModule } from './saved-places/saved-places.module.js';
     GroupsModule,
     ProfileModule,
     SavedPlacesModule,
+    CheckInsModule,
     ProblemReportsModule,
     AgentModule,
     ObservabilityModule,
