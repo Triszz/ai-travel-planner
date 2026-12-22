@@ -4,6 +4,8 @@ import type { INestApplication } from '@nestjs/common';
 import { AppModule } from '../../src/app.module.js';
 import { ACCESS_TOKEN_VERIFIER } from '../../src/auth/access-token-verifier.js';
 import { InvalidAccessTokenError } from '../../src/auth/invalid-access-token.error.js';
+import { InMemoryUserRepository } from '../../src/auth/users/in-memory-user.repository.js';
+import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { PLAN_RULE_SOURCES } from '../../src/plans/repositories/repository.tokens.js';
@@ -13,9 +15,11 @@ import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.
 import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
 import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
 import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
+import { InMemoryPlanEditorRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-editor.repository.js';
 import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
 import { InMemoryPlanningRequestRepository } from '../../src/plans/repositories/in-memory/in-memory-planning-request.repository.js';
 import {
+  PLAN_EDITOR_REPOSITORY,
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
   PLANNING_REQUEST_REPOSITORY,
@@ -75,6 +79,7 @@ export async function createTestApp(
           'owner-token': 'owner-user',
           'member-token': 'member-user',
           'stranger-token': 'stranger-user',
+          'shared-editor-token': '770e8400-e29b-41d4-a716-446655440003',
         };
 
         const userId = users[token];
@@ -88,6 +93,13 @@ export async function createTestApp(
     })
     .overrideProvider(GROUP_STORE)
     .useValue(groupStore)
+    // Users are PostgreSQL rows in production; this harness has no database,
+    // so the same repository interface is served from memory. Without this
+    // override the real `PrismaUserRepository` is resolved and a route that
+    // reads user names (draft sharing's editor list) fails on a missing
+    // DATABASE_URL.
+    .overrideProvider(USER_REPOSITORY)
+    .useValue(new InMemoryUserRepository())
     // The store the suites seed through `app.get(InMemoryStore)` must be the
     // exact instance the in-memory adapters below read.
     .overrideProvider(InMemoryStore)
@@ -99,6 +111,8 @@ export async function createTestApp(
     .useValue(new InMemoryPlanRevisionRepository(store))
     .overrideProvider(PUBLICATION_REPOSITORY)
     .useValue(new InMemoryPublicationRepository(store))
+    .overrideProvider(PLAN_EDITOR_REPOSITORY)
+    .useValue(new InMemoryPlanEditorRepository(store))
     // The request registry, in memory for these tests only: the application
     // reads it from PostgreSQL.
     .overrideProvider(PLANNING_REQUEST_REPOSITORY)

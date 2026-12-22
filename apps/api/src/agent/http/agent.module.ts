@@ -31,6 +31,7 @@ import {
 import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
+import type { AgentReferenceData } from './reference-data.js';
 import { createFileRunLogSink } from './run-log.sink.js';
 import type { TelemetrySink } from '../../observability/sink.js';
 import { createTelemetryRecorder } from '../../observability/recorder.js';
@@ -45,6 +46,13 @@ import { PlanningRunsController } from './planning-runs.controller.js';
 export const AGENT_MODEL = Symbol('AGENT_MODEL');
 export const AGENT_LOOP_FOR = Symbol('AGENT_LOOP_FOR');
 export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
+/**
+ * The one reference-data loader of the process.
+ *
+ * The tools and the planning prompt both read weather from it, so a holiday
+ * notice and `get_weather` always agree, and the frozen files are read once.
+ */
+export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
 
 /** The repository root, four levels above `apps/api/src/agent/http`. */
 function defaultDataDir(): string {
@@ -64,6 +72,13 @@ function defaultDataDir(): string {
   ],
   controllers: [PlanningRunsController],
   providers: [
+    {
+      // Read once per process: the frozen reference files never change while
+      // the process runs, and every consumer must see the same data.
+      provide: AGENT_REFERENCE_DATA,
+      useFactory: (): (() => Promise<AgentReferenceData>) =>
+        createReferenceDataLoader(defaultDataDir()),
+    },
     {
       // Built on first use, not at import time: a missing key must not stop
       // unrelated routes from starting.
@@ -113,8 +128,8 @@ function defaultDataDir(): string {
         model: ModelProvider,
         telemetrySink: TelemetrySink,
         profiles: MemberProfileRepository,
+        referenceData: () => Promise<AgentReferenceData>,
       ) => {
-        const referenceData = createReferenceDataLoader(defaultDataDir());
         const runLogPath =
           process.env.AGENT_RUN_LOG_PATH ??
           join(process.cwd(), 'logs', 'agent-runs.jsonl');
@@ -158,6 +173,7 @@ function defaultDataDir(): string {
         AGENT_MODEL,
         TELEMETRY_SINK,
         MEMBER_PROFILE_REPOSITORY,
+        AGENT_REFERENCE_DATA,
       ],
     },
     {
@@ -174,8 +190,14 @@ function defaultDataDir(): string {
           },
         ) => ReturnType<typeof buildAgentLoop>,
         runs: PlanningRunRepository,
-      ) => new PlanningRunService({ groups, loopFor, runs }),
-      inject: [GROUP_STORE, AGENT_LOOP_FOR, PLANNING_RUN_REPOSITORY],
+        referenceData: () => Promise<AgentReferenceData>,
+      ) => new PlanningRunService({ groups, loopFor, runs, referenceData }),
+      inject: [
+        GROUP_STORE,
+        AGENT_LOOP_FOR,
+        PLANNING_RUN_REPOSITORY,
+        AGENT_REFERENCE_DATA,
+      ],
     },
   ],
 })
