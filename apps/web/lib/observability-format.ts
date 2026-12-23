@@ -49,6 +49,28 @@ export function count(value: number | null | undefined): string {
   return value === null || value === undefined ? NO_SAMPLE : String(value);
 }
 
+/**
+ * Integer micro-USD as dollars, at most six decimals and never rounded up.
+ *
+ * The backend keeps money as whole micro-USD (1 USD = 1_000_000), so the
+ * division here is the only place a display turns it into dollars. Trailing
+ * zeros are dropped, so a micro-priced call stays readable.
+ */
+export function usd(micros: number | null | undefined): string {
+  if (micros === null || micros === undefined) {
+    return NO_SAMPLE;
+  }
+
+  const sign = micros < 0 ? "-" : "";
+  const absolute = Math.abs(micros);
+  const dollars = Math.floor(absolute / 1_000_000);
+  const fraction = String(absolute % 1_000_000)
+    .padStart(6, "0")
+    .replace(/0+$/, "");
+
+  return `${sign}$${dollars}${fraction === "" ? "" : `.${fraction}`}`;
+}
+
 /** A decimal average, two places, or the no-sample marker. */
 export function average(value: number | null | undefined): string {
   return value === null || value === undefined ? NO_SAMPLE : value.toFixed(2);

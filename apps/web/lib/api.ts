@@ -1112,6 +1112,20 @@ export interface MetricsSnapshotView {
   readonly modelSpend: {
     readonly available: boolean;
     readonly reason: string;
+    /** Integer micro-USD of priced calls, or null when none could be priced. */
+    readonly costMicros: number | null;
+    readonly currency: "USD";
+    readonly tableVersion: string;
+    readonly pricedCalls: number;
+    readonly unpricedCalls: number;
+    readonly unknownModels: readonly string[];
+    readonly byModel: readonly {
+      readonly model: string;
+      readonly calls: number;
+      readonly promptTokens: number | null;
+      readonly completionTokens: number | null;
+      readonly costMicros: number | null;
+    }[];
   };
   readonly dataQuality: {
     readonly complete: boolean;
@@ -1174,6 +1188,26 @@ export interface AlertRecordView {
   readonly evaluations: number;
 }
 
+/**
+ * The spend cap the backend enforces, and what it has used.
+ *
+ * Every amount is integer micro-USD: `micros / 1_000_000` is the dollar
+ * figure, and the raw number is what the arithmetic uses.
+ */
+export interface SpendView {
+  readonly capMicros: number;
+  readonly currency: "USD";
+  readonly spentMicros: number;
+  readonly reservedMicros: number;
+  readonly remainingMicros: number;
+  readonly utilizationPercent: number;
+  readonly unknownCostCalls: number;
+  readonly capped: boolean;
+  readonly policy: "refuse" | "allow";
+  readonly source: string;
+  readonly tableVersion: string;
+}
+
 export interface ObservabilityMetricsResponse {
   readonly generatedAt: string;
   readonly timezone: "UTC";
@@ -1183,6 +1217,7 @@ export interface ObservabilityMetricsResponse {
   readonly metrics: MetricsSnapshotView;
   readonly slo: SloView;
   readonly alert: AlertStateView;
+  readonly spend: SpendView;
   readonly source: {
     readonly available: boolean;
     readonly error: { readonly code: string; readonly message: string } | null;
@@ -1230,8 +1265,21 @@ export interface RunLookupResponse {
       readonly ruleCodes: string | null;
       readonly violationCount: number | null;
       readonly limit: string | null;
+      readonly promptTokens: number | null;
+      readonly completionTokens: number | null;
+      readonly totalTokens: number | null;
+      /** Integer micro-USD, or null when the call could not be priced. */
+      readonly costMicros: number | null;
       readonly unmatchedStart: boolean;
     }[];
+    readonly usage: {
+      readonly promptTokens: number;
+      readonly completionTokens: number;
+      readonly totalTokens: number;
+      readonly costMicros: number;
+      readonly pricedModelCalls: number;
+      readonly unpricedModelCalls: number;
+    };
     readonly limitations: readonly string[];
   };
   readonly source: {

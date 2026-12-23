@@ -46,6 +46,10 @@ import {
   createPrismaTelemetryStore,
 } from '../observability/prisma-stores.js';
 import { createFileTelemetryStore } from '../observability/telemetry-store.js';
+import {
+  alertNotifierFromEnv,
+  deliveryLogLine,
+} from '../observability/notifier.js';
 
 export async function main(
   argv: readonly string[],
@@ -114,6 +118,13 @@ export async function main(
       source,
       now: () => Date.now(),
       holder: `cli:${process.pid}`,
+      // Delivery is best-effort: without ALERT_WEBHOOK_URL the history is the
+      // whole evidence, and a configured receiver is told once per transition.
+      notifier: alertNotifierFromEnv(env, {
+        log: (entry) => {
+          process.stderr.write(deliveryLogLine(entry));
+        },
+      }),
     });
 
     process.stdout.write(`${describeRecord(record)}\n`);

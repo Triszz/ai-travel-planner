@@ -252,6 +252,25 @@ replay every missed window, and the gap is visible as missing telemetry.
 - No production alert may exist yet: see `docs/telemetry.md` section 11.
 - The file backend's lease is single-host only, and its execution log is
   in-memory. It is for local development, not for the deployment.
+- **Model spend:** the cap ledger is in-process. It is exact for one API
+  instance, which is what the deployment runs; a second instance would have
+  its own budget, and a shared cap would need a database-backed ledger.
+- **Model spend:** a real plan cost **has** been measured on 2026-12-23 against
+  the live provider: request `d01`, run id
+  `56b9d0b9-eb1c-4ca1-8128-85af4c520893`, model `gemini:gemini-3.5-flash-lite`,
+  13 841 input + 444 output tokens over 6 model calls, **5 262 micro-USD
+  ($0.005262)** at pricing version `2026-12-13.1`. The figure agrees across
+  `run-summary.json`, the run trace, the metrics read model and the price
+  arithmetic. Other runs of the same request cost 9 655 and 10 692 micro-USD, so
+  it is one measurement, not a bound.
+- **Model spend:** the cost of a run is priced once from the run's summed
+  tokens, never by adding the per-call costs: each call is rounded to a whole
+  micro-USD, and summing rounded values drifts from the price of the sum
+  (`agent-loop.spec.ts` AL-45 pins this). The CLI now writes the same telemetry
+  spans as the API, so a CLI run can be inspected as a trace.
+- **Alert delivery:** the webhook notifier is best-effort. A failed delivery is
+  logged and counted, never retried across processes, and no deployed
+  destination has been verified.
 
 ## 13a. What has actually been verified
 
@@ -282,4 +301,7 @@ Three different kinds of evidence, kept apart on purpose:
 | `INSUFFICIENT_DATA` | Fewer than 10 eligible runs; the SLO is not evaluated |
 | `outcome=skipped_locked` | Another evaluation held the lease; this one did nothing |
 | `outcome=failed` | The alert could not be recorded; the history is unchanged |
-| Spend "không có sẵn" | No price table and no cap are configured; this is expected |
+| Spend "không có sẵn" | No model call in the window, or a call whose model is not in the price table (`UNKNOWN_MODEL`) or whose usage is missing (`NO_USAGE`, `UNKNOWN_TOKEN_SPLIT`). The figure is unavailable, never zero |
+| Cap badge `không giới hạn` | `MODEL_SPEND_CAP_USD=0`: no cap is configured, so nothing is refused on cost |
+| Run ends with `SPEND_CAP` | The ledger refused the reservation for the next model call: the cap is reached, or the model has no price and the policy is `refuse`. No call was made. Raise the cap or set `MODEL_SPEND_CAP_UNKNOWN_COST=allow` |
+| No notification arrived | Expected unless `ALERT_WEBHOOK_URL` is set. The alert is always recorded in `AlertHistory`; delivery is best-effort and its failures are logged, never silent |

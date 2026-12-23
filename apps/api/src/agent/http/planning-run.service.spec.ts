@@ -32,6 +32,14 @@ const done: AgentRunResult = {
   limitReached: null,
   toolCalls: [],
   repairRounds: 0,
+  usage: {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    costMicros: 0,
+    pricedCalls: 0,
+    unpricedCalls: 0,
+  },
 };
 
 function input(date: string): PlanningRunInput {

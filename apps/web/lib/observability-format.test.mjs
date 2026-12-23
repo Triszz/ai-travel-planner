@@ -13,6 +13,7 @@ import {
   sloTone,
   structureTone,
   unavailable,
+  usd,
 } from "./observability-format.ts";
 
 /**
@@ -53,6 +54,17 @@ describe("unavailable is never zero", () => {
   it("OF-06: an unavailable metric carries its reason", () => {
     assert.match(unavailable("no pricing table"), /^không có sẵn: /);
     assert.match(unavailable("no pricing table"), /no pricing table/);
+  });
+
+  it("OF-07: micro-USD becomes dollars, and null is never $0", () => {
+    assert.equal(usd(null), NO_SAMPLE);
+    assert.notEqual(usd(null), "$0");
+    // Zero spend is a real answer, and it is shown as one.
+    assert.equal(usd(0), "$0");
+    assert.equal(usd(800), "$0.0008");
+    assert.equal(usd(300_000), "$0.3");
+    assert.equal(usd(5_000_000), "$5");
+    assert.equal(usd(1_234_567), "$1.234567");
   });
 });
 

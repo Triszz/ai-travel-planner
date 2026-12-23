@@ -1,5 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 
+// This file's runs must not spend the deployment's budget, and must not depend
+// on what another test already spent: the process ledger is replaced by an
+// uncapped one, while the real ledger stays available for the cap cases.
+vi.mock('../../observability/spend-cap.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../observability/spend-cap.js')>();
+
+  return {
+    ...actual,
+    processSpendLedger: () =>
+      actual.createSpendLedger({
+        capMicros: 0,
+        currency: 'USD',
+        whenCostUnknown: 'allow',
+        source: 'test',
+      }),
+  };
+});
+
 import { ToolRegistry } from '../tools/registry.js';
 import { getWeatherTool } from '../tools/get-weather.tool.js';
 import { buildWeather } from '../domain/weather.js';
@@ -10,6 +29,8 @@ import type {
 } from '../port/model-provider.js';
 import { AgentLoop, AGENT_LIMITS } from './agent-loop.js';
 import type { RunLogEntry } from './run-log.js';
+import { createSpendLedger } from '../../observability/spend-cap.js';
+import type { SpendLedger } from '../../observability/spend-cap.js';
 
 const context = { userId: 'u1', groupId: null };
 
@@ -37,8 +58,9 @@ function fakeModel(script: ModelResponse[]) {
   return { provider, requests, calls: () => index };
 }
 
-/** A clock the test advances explicitly: no real sleeping. */
-function fakeClock(start = 0) {
+/** A clock the test advances explicitly: no real sleeping. */ function fakeClock(
+  start = 0,
+) {
   let now = start;
   const listeners: (() => void)[] = [];
 
@@ -94,7 +116,10 @@ function toolCall(
 
 function loop(
   script: ModelResponse[],
-  extra: { clock?: ReturnType<typeof fakeClock> } = {},
+  extra: {
+    clock?: ReturnType<typeof fakeClock>;
+    spendLedger?: SpendLedger;
+  } = {},
 ) {
   const model = fakeModel(script);
   const tools = registry();
@@ -109,6 +134,16 @@ function loop(
       registry: tools.registry,
       now: clock.now,
       validateDraft: { validate: async () => [] },
+      // A fresh uncapped ledger by default: a unit test must not spend the
+      // deployment's budget or depend on what other tests already spent.
+      spendLedger:
+        extra.spendLedger ??
+        createSpendLedger({
+          capMicros: 0,
+          currency: 'USD',
+          whenCostUnknown: 'allow',
+          source: 'test',
+        }),
     }),
   };
 }
@@ -1426,5 +1461,110 @@ describe('AgentLoop', () => {
     expect(requests).toBe(1);
     expect(result.repairRounds).toBe(0);
     expect(result.warnings.join(' ')).not.toContain('provider failed');
+  });
+
+  it('AL-43: an exhausted spend cap stops the run before any model call', async () => {
+    const model = fakeModel([toolCall()]);
+    // A ledger with one micro-USD left: no real call can be reserved for.
+    const ledger = createSpendLedger({
+      capMicros: 1,
+      currency: 'USD',
+      whenCostUnknown: 'refuse',
+      source: 'test',
+    });
+    const agent = new AgentLoop({
+      model: model.provider,
+      registry: registry().registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      spendLedger: ledger,
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    // The refusal happens before dispatch: the provider is never asked.
+    expect(model.calls()).toBe(0);
+    expect(result.limitReached).toBe('SPEND_CAP');
+    expect(result.status).toBe('failed');
+    expect(result.warnings.join(' ')).toContain('SPEND_CAP');
+    // A refused call reserves nothing.
+    expect(ledger.snapshot().reservedMicros).toBe(0);
+  });
+
+  it('AL-44: a successful call settles its reservation with the real cost', async () => {
+    const ledger = createSpendLedger({
+      capMicros: 1_000_000,
+      currency: 'USD',
+      whenCostUnknown: 'refuse',
+      source: 'test',
+    });
+    const model = fakeModel([
+      {
+        kind: 'final',
+        content: validDraft,
+        usage: { promptTokens: 1000, completionTokens: 200 },
+      },
+    ]);
+    const agent = new AgentLoop({
+      model: { ...model.provider, id: 'gemini:gemini-3.5-flash-lite' },
+      registry: registry().registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      spendLedger: ledger,
+    });
+
+    await agent.run('Plan a day', context);
+
+    // 1000 input at $0.30/1M + 200 output at $2.50/1M = 300 + 500 micros.
+    expect(ledger.snapshot()).toMatchObject({
+      spentMicros: 800,
+      reservedMicros: 0,
+      unknownCostCalls: 0,
+    });
+  });
+
+  it('AL-45: the run cost is the price of the summed tokens, not the sum of the per-call costs', async () => {
+    // Three calls whose per-call costs each round down: summing the rounded
+    // values would give 3 x 0 = 0, while the run's real cost is 1 micro.
+    const ledger = createSpendLedger({
+      capMicros: 1_000_000,
+      currency: 'USD',
+      whenCostUnknown: 'refuse',
+      source: 'test',
+    });
+    const model = fakeModel([
+      {
+        kind: 'tool-calls',
+        calls: [{ id: 'c1', name: 'get_weather', arguments: {} }],
+        usage: { promptTokens: 1, completionTokens: 0 },
+      },
+      {
+        kind: 'tool-calls',
+        calls: [{ id: 'c2', name: 'get_weather', arguments: {} }],
+        usage: { promptTokens: 1, completionTokens: 0 },
+      },
+      {
+        kind: 'final',
+        content: validDraft,
+        usage: { promptTokens: 1, completionTokens: 0 },
+      },
+    ]);
+    const agent = new AgentLoop({
+      model: { ...model.provider, id: 'gemini:gemini-3.5-flash-lite' },
+      registry: registry().registry,
+      now: () => 0,
+      validateDraft: { validate: async () => [] },
+      spendLedger: ledger,
+    });
+
+    const result = await agent.run('Plan a day', context);
+
+    // 3 input tokens at $0.30/1M = 0.9 micro, rounded once: 1.
+    expect(result.usage).toMatchObject({
+      promptTokens: 3,
+      costMicros: 1,
+      pricedCalls: 3,
+      unpricedCalls: 0,
+    });
   });
 });

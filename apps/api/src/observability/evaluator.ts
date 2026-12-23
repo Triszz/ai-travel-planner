@@ -28,6 +28,7 @@ import {
 } from './alerting.js';
 import { evaluateSlo, type SloEvaluation } from './slo.js';
 import type { TelemetryStore } from './telemetry-store.js';
+import type { AlertNotifier } from './notifier.js';
 
 /** Where the evaluator was started from. */
 export type EvaluationSource = 'production' | 'rehearsal';
@@ -80,6 +81,14 @@ export interface EvaluateOnceOptions {
   /** Identifies this process as the lease holder. */
   readonly holder: string;
   readonly leaseTtlMs?: number;
+  /**
+   * Where a recorded alert is delivered, if anywhere.
+   *
+   * Optional on purpose: the history is the evidence, and a delivery is a
+   * side effect that must never change the evaluation's outcome. A failing
+   * notifier is reported in the record's detail and nothing else.
+   */
+  readonly notifier?: AlertNotifier;
 }
 
 /**
@@ -175,7 +184,7 @@ export async function evaluateOnce(
       detail:
         written.duplicate === true
           ? 'The same transition was already recorded; nothing was duplicated.'
-          : null,
+          : await deliver(options, evaluation.record),
     });
   } catch {
     return await finish(options, {
@@ -192,6 +201,36 @@ export async function evaluateOnce(
     } catch {
       // The lease expires on its own; a failed release is not fatal.
     }
+  }
+}
+
+/**
+ * Delivers a recorded alert, containing every failure.
+ *
+ * The result becomes the record's `detail`, so the outcome line says what
+ * happened to the notification without turning a delivery problem into an
+ * evaluation failure: the alert is already durable at this point.
+ */
+async function deliver(
+  options: EvaluateOnceOptions,
+  record: AlertRecord,
+): Promise<string | null> {
+  if (options.notifier === undefined) {
+    return null;
+  }
+
+  try {
+    const result = await options.notifier.deliver(record);
+
+    if (result.delivered) {
+      return result.reason === 'duplicate'
+        ? 'The alert was already delivered.'
+        : 'The alert was delivered.';
+    }
+
+    return `The alert was recorded but not delivered (${result.reason ?? 'unknown'}) after ${result.attempts} attempt(s).`;
+  } catch {
+    return 'The alert was recorded but the notifier failed.';
   }
 }
 

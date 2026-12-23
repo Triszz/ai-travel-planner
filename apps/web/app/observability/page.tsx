@@ -18,6 +18,7 @@ import {
   rate,
   sloTone,
   unavailable,
+  usd,
 } from "../../lib/observability-format";
 import { getAccessToken } from "../../lib/session";
 import { Badge } from "../../components/ui/badge";
@@ -133,7 +134,7 @@ export default async function ObservabilityPage({
     return null;
   }
 
-  const { metrics, slo, source } = view;
+  const { metrics, slo, source, spend } = view;
   const toolCalls = metrics.toolStructure;
   const limitCalls = metrics.limits.byLimit.TOOL_CALLS ?? 0;
   const limitTimeout =
@@ -359,9 +360,61 @@ export default async function ObservabilityPage({
               detail={`${metrics.modelCalls.succeeded} thÃ nh cÃ´ng trÃªn ${metrics.modelCalls.total}`}
             />
             <Metric
-              label="Chi phÃ­ model"
-              value={unavailable(metrics.modelSpend.reason)}
-              muted
+              label="Chi phí model"
+              value={
+                metrics.modelSpend.available
+                  ? usd(metrics.modelSpend.costMicros)
+                  : unavailable(metrics.modelSpend.reason)
+              }
+              detail={`${metrics.modelSpend.pricedCalls} lá»i gá»i Ä‘Ã£ tÃ­nh giÃ¡ / ${metrics.modelSpend.unpricedCalls} chÆ°a tÃ­nh Ä‘Æ°á»£c`}
+              muted={!metrics.modelSpend.available}
+            />
+          </dl>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="NgÃ¢n sÃ¡ch model"
+            description="Má»©c chi Ä‘Ã£ dÃ¹ng so vá»›i háº¡n má»©c cáº¥u hÃ¬nh. Khi háº¡n má»©c háº¿t, lá»i gá»i model bá»‹ tá»« chá»‘i."
+            action={
+              <Badge tone={spend.capped ? "warning" : "neutral"}>
+                {spend.capped
+                  ? `${spend.utilizationPercent}%`
+                  : "khÃ´ng giá»›i háº¡n"}
+              </Badge>
+            }
+          />
+          <dl className="grid gap-3 sm:grid-cols-2">
+            <Metric
+              label="ÄÃ£ dÃ¹ng"
+              value={usd(spend.spentMicros)}
+              detail={
+                spend.reservedMicros > 0
+                  ? `gá»“m ${usd(spend.reservedMicros)} Ä‘ang giá»¯ cho lá»i gá»i chÆ°a xong`
+                  : "khÃ´ng cÃ³ lá»i gá»i nÃ o Ä‘ang cháº¡y"
+              }
+            />
+            <Metric
+              label="Háº¡n má»©c"
+              value={spend.capped ? usd(spend.capMicros) : "khÃ´ng Ä‘áº·t"}
+              detail={`nguá»“n: ${spend.source}`}
+            />
+            <Metric
+              label="CÃ²n láº¡i"
+              value={
+                spend.capped ? usd(spend.remainingMicros) : "không giới hạn"
+              }
+              detail={`báº£ng giÃ¡ ${spend.tableVersion}`}
+            />
+            <Metric
+              label="Lá»i gá»i khÃ´ng rÃµ giÃ¡"
+              value={count(spend.unknownCostCalls)}
+              detail={
+                spend.policy === "refuse"
+                  ? "chÃ­nh sÃ¡ch: tá»« chá»‘i khi khÃ´ng rÃµ giÃ¡"
+                  : "chÃ­nh sÃ¡ch: váº«n gá»i, ghi nháº­n chÆ°a rÃµ giÃ¡"
+              }
+              muted={spend.unknownCostCalls > 0}
             />
           </dl>
         </Card>

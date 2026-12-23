@@ -9,6 +9,12 @@ import { buildRunLogEntry } from './run-log.js';
 import { SEVEN_TOOL_NAMES } from '../tools/registry.js';
 import { PLAN_RULE_NAMES } from '../domain/plan-rules.js';
 import type { TelemetryRecorder } from '../../observability/recorder.js';
+import {
+  processSpendLedger,
+  reserveForModelCall,
+  type SpendLedger,
+} from '../../observability/spend-cap.js';
+import { costOfUsage } from '../../observability/pricing.js';
 import type {
   TelemetryContext,
   TelemetryEventName,
@@ -45,7 +51,8 @@ export const AGENT_LIMITS = {
   timeoutMs: 90_000,
 } as const;
 
-export type AgentLimit = 'REPAIR_ROUNDS' | 'TOOL_CALLS' | 'TIMEOUT' | null;
+export type AgentLimit =
+  'REPAIR_ROUNDS' | 'TOOL_CALLS' | 'TIMEOUT' | 'SPEND_CAP' | null;
 
 /**
  * When the loop tells the model how many calls it still has.
@@ -74,6 +81,21 @@ export interface AgentRunResult {
     readonly ok: boolean;
   }[];
   readonly repairRounds: number;
+  /**
+   * What the run's model calls reported, summed over the run.
+   *
+   * Tokens are added only when the provider reported them, and the cost only
+   * for calls the price table could price, so `unpricedCalls` says what the
+   * cost total leaves out. It is per run and never crosses runs.
+   */
+  readonly usage: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly costMicros: number;
+    readonly pricedCalls: number;
+    readonly unpricedCalls: number;
+  };
 }
 
 export interface DraftValidator {
@@ -148,6 +170,14 @@ export interface AgentLoopOptions {
    * outcome is decided before anything is recorded.
    */
   readonly telemetry?: TelemetryRecorder;
+  /**
+   * The spend ledger the run reserves against.
+   *
+   * It defaults to the process's one ledger, so a normal run shares the
+   * deployment's cap. A test injects its own to prove a refusal without
+   * touching the real budget.
+   */
+  readonly spendLedger?: SpendLedger;
   /** Identity written to the run log. Defaults keep a direct caller quiet. */
   readonly runLogIdentity?: {
     readonly runId: string;
@@ -236,6 +266,7 @@ export class AgentLoop {
   private readonly onRunLogged: ((entry: RunLogEntry) => void) | undefined;
   private readonly onToolCall: ((call: ObservedToolCall) => void) | undefined;
   private readonly telemetry: TelemetryRecorder | undefined;
+  private readonly spendLedger: SpendLedger;
   private readonly runLogIdentity: NonNullable<
     AgentLoopOptions['runLogIdentity']
   >;
@@ -248,6 +279,7 @@ export class AgentLoop {
     this.onRunLogged = options.onRunLogged;
     this.onToolCall = options.onToolCall;
     this.telemetry = options.telemetry;
+    this.spendLedger = options.spendLedger ?? processSpendLedger();
     this.runLogIdentity = options.runLogIdentity ?? {
       runId: '',
       requestId: '',
@@ -414,6 +446,102 @@ export class AgentLoop {
       : 'UNKNOWN_TOOL';
   }
 
+  /**
+   * The prompt size of one call, in tokens, before it is made.
+   *
+   * The provider reports the real count only afterwards, so a reservation has
+   * to guess from what is being sent: roughly four characters per token for
+   * the messages and the tool definitions, which is the usual English ratio.
+   * A guess that is too low is corrected at settle time, because the actual
+   * cost is counted in full.
+   */
+  private estimatePromptTokens(
+    messages: readonly ModelMessage[],
+    tools: readonly ToolDefinitionForModel[],
+  ): number {
+    const text =
+      messages.reduce((total, message) => total + message.content.length, 0) +
+      tools.reduce((total, tool) => total + JSON.stringify(tool).length, 0);
+
+    return Math.ceil(text / 4);
+  }
+
+  /**
+   * The run's cost, priced once from its summed tokens.
+   *
+   * It is never the sum of the per-call costs: each call is rounded to a whole
+   * micro-USD, and adding rounded values drifts from the price of the sum (9
+   * calls of 0.5 micro each: 9 vs 5). The CLI, the trace and the dashboard all
+   * price the same totals, so they must report the same figure.
+   */
+  private runCostMicros(usage: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly pricedCalls: number;
+  }): number {
+    if (usage.pricedCalls === 0) {
+      return 0;
+    }
+
+    const cost = costOfUsage(this.model.id, {
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+    });
+
+    return cost.available ? cost.micros : 0;
+  }
+
+  /**
+   * Ends one reservation with what the call actually cost.
+   *
+   * A call whose usage was not reported is settled as unknown rather than as
+   * zero: the tokens were spent either way, and a silent zero would make the
+   * cap under-count every call the provider does not describe.
+   */
+  private settleModelCall(
+    reservationId: string,
+    usage: ModelUsage | undefined,
+    totals?: {
+      promptTokens: number;
+      completionTokens: number;
+      totalTokens: number;
+      pricedCalls: number;
+      unpricedCalls: number;
+    },
+  ): void {
+    const cost =
+      usage === undefined
+        ? null
+        : costOfUsage(this.model.id, {
+            promptTokens: usage.promptTokens,
+            completionTokens: usage.completionTokens,
+          });
+
+    if (totals !== undefined) {
+      // Only what was reported is added: an omitted count stays unknown, and
+      // is never folded in as a zero.
+      totals.promptTokens += usage?.promptTokens ?? 0;
+      totals.completionTokens += usage?.completionTokens ?? 0;
+      totals.totalTokens +=
+        usage?.totalTokens ??
+        (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0);
+      // The cost is not summed here. Each call's cost is rounded to a whole
+      // micro-USD, and adding rounded values drifts from the price of the
+      // summed tokens (9 calls of 0.5 micro each: 9 vs 5). The run's cost is
+      // therefore computed once, from its totals, by `runUsage`.
+      if (cost !== null && cost.available) {
+        totals.pricedCalls += 1;
+      } else {
+        totals.unpricedCalls += 1;
+      }
+    }
+
+    this.spendLedger.settle(
+      reservationId,
+      cost !== null && cost.available ? cost : null,
+    );
+  }
+
   /** One model call's span, around the existing deadline race. */
   private recordModelCall(
     outcome: 'succeeded' | 'failed' | 'timed_out',
@@ -551,6 +679,19 @@ export class AgentLoop {
     let dispatchedCount = 0;
     const warnings: string[] = [];
     /**
+     * The run's own usage, accumulated call by call.
+     *
+     * It is a local of `run`, so two runs never share a total. A call's tokens
+     * are added only when reported; its cost only when it could be priced.
+     */
+    const usage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      pricedCalls: 0,
+      unpricedCalls: 0,
+    };
+    /**
      * One controller for the whole run.
      *
      * It is aborted when the deadline expires and when the run ends, so the
@@ -564,7 +705,7 @@ export class AgentLoop {
     let draft: Record<string, unknown> | null = null;
     let repairRounds = 0;
 
-    const logged = (result: AgentRunResult): AgentRunResult => {
+    const logged = (result: Omit<AgentRunResult, 'usage'>): AgentRunResult => {
       // The run is over: anything still in flight is asked to stop. A normal
       // completion aborts nothing that matters, and a timeout aborts the very
       // work the run stopped waiting for.
@@ -576,7 +717,13 @@ export class AgentLoop {
       // path of every return in `run`, so emitting here is what makes that
       // true. The event is decided by the run's own outcome, never by whether
       // the log write below succeeded.
-      this.recordTerminal(result, durationMs);
+      this.recordTerminal(
+        {
+          ...result,
+          usage: { ...usage, costMicros: this.runCostMicros(usage) },
+        },
+        durationMs,
+      );
 
       // One entry per run, on every exit path, built by the safe builder.
       try {
@@ -604,7 +751,15 @@ export class AgentLoop {
         // The log is evidence, never a reason for a run to fail.
       }
 
-      return result;
+      // The usage is attached here, at the single exit path, so every result
+      // carries the run's own totals and no return can forget them.
+      return {
+        ...result,
+        usage: {
+          ...usage,
+          costMicros: this.runCostMicros(usage),
+        },
+      };
     };
 
     const finish = (limitReached: AgentLimit): AgentRunResult => {
@@ -634,6 +789,19 @@ export class AgentLoop {
         return finish('TIMEOUT');
       }
 
+      // The cap is checked before anything is dispatched. A reservation that
+      // is refused means the call is never made: enforcement is here, at the
+      // one place calls happen, not in a dashboard.
+      const reservation = reserveForModelCall(
+        this.spendLedger,
+        this.model.id,
+        this.estimatePromptTokens(messages, tools),
+      );
+
+      if (!reservation.granted) {
+        return finish('SPEND_CAP');
+      }
+
       const modelStartedAt = this.telemetry?.mark();
 
       this.emitSpan('model.call.started', {
@@ -659,6 +827,7 @@ export class AgentLoop {
 
       // A late answer cannot turn an expired run into a completed one.
       if (response === TIMED_OUT || this.now() >= deadline) {
+        this.settleModelCall(reservation.reservationId, undefined, usage);
         this.recordModelCall('timed_out', modelDurationMs);
 
         return finish('TIMEOUT');
@@ -667,12 +836,14 @@ export class AgentLoop {
       // A cancellation is not a provider failure: it ends the run as a
       // timeout, never as an error and never as a repair round.
       if (response.kind === 'cancelled') {
+        this.settleModelCall(reservation.reservationId, undefined, usage);
         this.recordModelCall('timed_out', modelDurationMs);
 
         return finish('TIMEOUT');
       }
 
       if (response.kind === 'error') {
+        this.settleModelCall(reservation.reservationId, undefined, usage);
         this.recordModelCall('failed', modelDurationMs);
 
         warnings.push(`The model provider failed: ${response.message}`);
@@ -688,6 +859,13 @@ export class AgentLoop {
       }
 
       // The call answered: one success span, with usage only if reported.
+      // The reservation is settled with the same usage, so the cap counts the
+      // real cost, not the estimate.
+      this.settleModelCall(
+        reservation.reservationId,
+        'usage' in response ? response.usage : undefined,
+        usage,
+      );
       this.recordModelCall(
         'succeeded',
         modelDurationMs,

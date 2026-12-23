@@ -18,6 +18,7 @@
  */
 
 import type { MetricEvent } from './metrics.js';
+import { costOfUsage } from './pricing.js';
 
 export type TraceStepKind =
   'run' | 'model' | 'tool' | 'repair' | 'validator' | 'other';
@@ -46,6 +47,22 @@ export interface TraceStep {
   /** The limit that ended the run, for a limit stop. */
   readonly limit: string | null;
   /**
+   * The model call's usage, on a `model` step that reported it.
+   *
+   * `null` is "not reported", never zero: a provider that omits usage spent
+   * tokens the stream cannot count.
+   */
+  readonly promptTokens: number | null;
+  readonly completionTokens: number | null;
+  readonly totalTokens: number | null;
+  /**
+   * The step's cost in integer micro-USD, priced from the versioned table.
+   *
+   * `null` when the model is not in the table or the usage is missing: an
+   * unpriced call is never shown as free.
+   */
+  readonly costMicros: number | null;
+  /**
    * Set on a `started` span with no matching completion.
    *
    * It is derived from the stream (a start with no later completion of the
@@ -61,6 +78,21 @@ export interface RunTrace {
   readonly terminalOutcome: string | null;
   readonly durationMs: number | null;
   readonly steps: readonly TraceStep[];
+  /**
+   * The run's totals, summed over its model steps.
+   *
+   * Tokens are summed only over calls that reported them, and `costMicros`
+   * only over calls that could be priced, so the two are never mixed with an
+   * unknown. `unpricedModelCalls` counts what the total leaves out.
+   */
+  readonly usage: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly costMicros: number;
+    readonly pricedModelCalls: number;
+    readonly unpricedModelCalls: number;
+  };
   /** What this trace cannot show, in plain words. */
   readonly limitations: readonly string[];
 }
@@ -87,6 +119,14 @@ function numberAttribute(event: MetricEvent, key: string): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value)
     ? value
     : null;
+}
+
+/** Adds the values a step actually reported, skipping the unknowns. */
+function sum(
+  steps: readonly TraceStep[],
+  value: (step: TraceStep) => number | null,
+): number {
+  return steps.reduce((total, step) => total + (value(step) ?? 0), 0);
 }
 
 /**
@@ -147,6 +187,22 @@ export function buildRunTrace(
             !later.eventName.endsWith('.started'),
         );
 
+    const model = stringAttribute(event, 'model');
+    const promptTokens = numberAttribute(event, 'promptTokens');
+    const completionTokens = numberAttribute(event, 'completionTokens');
+    // The provider's own total when it sent one; otherwise the sum of the two
+    // counts it did send, which is arithmetic on what was reported rather
+    // than an invention. Two missing counts stay missing.
+    const totalTokens =
+      numberAttribute(event, 'totalTokens') ??
+      (promptTokens === null && completionTokens === null
+        ? null
+        : (promptTokens ?? 0) + (completionTokens ?? 0));
+    const cost =
+      model === null
+        ? { available: false as const }
+        : costOfUsage(model, { promptTokens, completionTokens });
+
     return {
       index: position + 1,
       kind: KIND_OF(event.eventName),
@@ -155,19 +211,58 @@ export function buildRunTrace(
       status: event.status ?? null,
       level: null,
       durationMs: event.durationMs ?? null,
-      name:
-        stringAttribute(event, 'tool') ??
-        stringAttribute(event, 'model') ??
-        null,
+      name: stringAttribute(event, 'tool') ?? model ?? null,
       argumentStructure: stringAttribute(event, 'argumentStructure'),
       outputStructure: stringAttribute(event, 'outputStructure'),
       repairRound: numberAttribute(event, 'repairRound'),
       ruleCodes: stringAttribute(event, 'ruleCodes'),
       violationCount: numberAttribute(event, 'violationCount'),
       limit: stringAttribute(event, 'limit'),
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      costMicros: cost.available ? cost.micros : null,
       unmatchedStart,
     };
   });
+
+  // One cost per model step, so a call is never counted twice: the totals are
+  // the sum of the steps shown, not a second reading of the same events.
+  const modelSteps = steps.filter(
+    (step) =>
+      step.kind === 'model' && step.eventName === 'model.call.succeeded',
+  );
+  // The cost is priced once from the run's summed tokens, never by adding the
+  // per-call rounded costs: rounding each call to a whole micro-USD and then
+  // summing drifts from the price of the sum, and the CLI and the dashboard
+  // must report the same figure for the same run.
+  const promptTotal = sum(modelSteps, (step) => step.promptTokens);
+  const completionTotal = sum(modelSteps, (step) => step.completionTokens);
+  const models = new Set(
+    modelSteps.map((step) => step.name).filter((name) => name !== null),
+  );
+  const runCost =
+    models.size === 1
+      ? costOfUsage([...models][0]!, {
+          promptTokens: promptTotal,
+          completionTokens: completionTotal,
+        })
+      : null;
+  const usage = {
+    promptTokens: promptTotal,
+    completionTokens: completionTotal,
+    totalTokens: sum(modelSteps, (step) => step.totalTokens),
+    // Several models in one run have no single price, so the per-call costs
+    // are the only honest total then; each step still shows its own.
+    costMicros:
+      runCost !== null && runCost.available
+        ? runCost.micros
+        : sum(modelSteps, (step) => step.costMicros),
+    pricedModelCalls: modelSteps.filter((step) => step.costMicros !== null)
+      .length,
+    unpricedModelCalls: modelSteps.filter((step) => step.costMicros === null)
+      .length,
+  };
 
   const start = ordered.find((event) => event.eventName === 'run.started');
   const terminals = ordered.filter((event) =>
@@ -215,12 +310,19 @@ export function buildRunTrace(
     );
   }
 
+  if (usage.unpricedModelCalls > 0) {
+    limitations.push(
+      `${usage.unpricedModelCalls} model call(s) could not be priced (unknown model or missing usage): their tokens are not in the cost total, and the cost is a lower bound rather than the run's full spend.`,
+    );
+  }
+
   return {
     runId,
     startedAt: start?.timestamp ?? null,
     terminatedAt: terminal?.timestamp ?? null,
     terminalOutcome: distinct.length === 1 ? (distinct[0] ?? null) : null,
     durationMs: duration,
+    usage,
     steps,
     limitations,
   };

@@ -34,6 +34,11 @@ import {
 import type { SchedulerStatus, StorageBackend } from './config.js';
 import { buildRunTrace, type RunTrace } from './run-trace.js';
 import type { TelemetryRead, TelemetryStore } from './telemetry-store.js';
+import {
+  processSpendLedger,
+  type SpendLedger,
+  type SpendSnapshot,
+} from './spend-cap.js';
 
 export const TELEMETRY_STORE = Symbol('TELEMETRY_STORE');
 export const ALERT_HISTORY_STORE = Symbol('ALERT_HISTORY_STORE');
@@ -103,6 +108,14 @@ export interface MetricsView {
   readonly metrics: MetricsSnapshot;
   readonly slo: SloEvaluation;
   readonly alert: AlertState;
+  /**
+   * The spend cap and what the process has used of it.
+   *
+   * The window's own spend is in `metrics.modelSpend`; this is the budget the
+   * running process enforces, which is not windowed: a cap that forgot last
+   * hour's spend would not be a cap.
+   */
+  readonly spend: SpendSnapshot;
   readonly source: {
     readonly available: boolean;
     readonly error: TelemetryRead['error'];
@@ -186,6 +199,11 @@ export class ObservabilityService {
       intervalMinutes: 15,
     },
     private readonly production: boolean = false,
+    /**
+     * The spend ledger to report. It defaults to the process's one ledger, so
+     * the dashboard shows the same budget the agent loop reserves against.
+     */
+    private readonly spend: SpendLedger = processSpendLedger(),
   ) {}
 
   /** Validates a run id: the same shape the events carry. */
@@ -249,6 +267,7 @@ export class ObservabilityService {
       metrics,
       slo,
       alert,
+      spend: this.spend.snapshot(),
       source: {
         available: read.error === null,
         error: read.error,

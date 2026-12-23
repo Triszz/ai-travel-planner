@@ -1,4 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Fake model ids are not in the price table, and these runs must not spend the
+// deployment's budget: the process ledger is replaced by an uncapped one here.
+vi.mock('../../observability/spend-cap.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../observability/spend-cap.js')>();
+
+  return {
+    ...actual,
+    processSpendLedger: () =>
+      actual.createSpendLedger({
+        capMicros: 0,
+        currency: 'USD',
+        whenCostUnknown: 'allow',
+        source: 'test',
+      }),
+  };
+});
 
 import { ToolRegistry } from '../tools/registry.js';
 import type { ArgumentSpec } from '../domain/tool-arguments.js';

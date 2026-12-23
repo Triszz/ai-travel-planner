@@ -8,10 +8,12 @@ import {
   type RunLookupResponse,
 } from "../../../lib/api";
 import {
+  count,
   duration,
   instantUtc,
   NO_SAMPLE,
   structureTone,
+  usd,
 } from "../../../lib/observability-format";
 import { getAccessToken } from "../../../lib/session";
 import { Badge } from "../../../components/ui/badge";
@@ -175,6 +177,26 @@ export default async function RunPage({
               {duration(view.trace.durationMs)}
             </dd>
           </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+              Token vào / ra
+            </dt>
+            <dd className="mt-1 font-mono text-xs">
+              {count(view.trace.usage.promptTokens)} /{" "}
+              {count(view.trace.usage.completionTokens)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+              Chi phí run
+            </dt>
+            <dd className="mt-1 font-mono text-xs">
+              {usd(view.trace.usage.costMicros)}
+              {view.trace.usage.unpricedModelCalls > 0
+                ? ` (+${view.trace.usage.unpricedModelCalls} lời gọi chưa tính giá)`
+                : ""}
+            </dd>
+          </div>
         </dl>
       </Card>
 
@@ -211,6 +233,15 @@ export default async function RunPage({
                 )}
                 {step.limit !== null && (
                   <Badge tone="warning">{step.limit}</Badge>
+                )}
+                {step.totalTokens !== null && (
+                  <span className="tabular-nums text-xs text-muted-foreground">
+                    {step.promptTokens ?? "?"}→{step.completionTokens ?? "?"} ={" "}
+                    {step.totalTokens} token
+                  </span>
+                )}
+                {step.costMicros !== null && (
+                  <Badge tone="accent">{usd(step.costMicros)}</Badge>
                 )}
                 {step.unmatchedStart && (
                   <Badge tone="warning">thiếu kết thúc</Badge>

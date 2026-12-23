@@ -16,6 +16,8 @@
  * rather than resolved by guessing.
  */
 
+import { costOfUsage, PRICING_TABLE_VERSION } from './pricing.js';
+
 /** One parsed event, as this module needs it. */
 export interface MetricEvent {
   readonly timestamp: string;
@@ -132,8 +134,26 @@ export interface UnavailableMetric {
 }
 
 export interface ModelSpendMetrics {
-  readonly available: false;
+  readonly available: boolean;
   readonly reason: string;
+  /** Integer micro-USD of priced calls, or null when none could be priced. */
+  readonly costMicros: number | null;
+  readonly currency: 'USD';
+  readonly tableVersion: string;
+  /** Calls that reported usage and were priced. */
+  readonly pricedCalls: number;
+  /** Calls that reported no usable usage: never counted as zero cost. */
+  readonly unpricedCalls: number;
+  /** Models seen in the stream that the table does not list. */
+  readonly unknownModels: readonly string[];
+  /** Per-model breakdown, so one model's spend cannot be read as another's. */
+  readonly byModel: readonly {
+    readonly model: string;
+    readonly calls: number;
+    readonly promptTokens: number | null;
+    readonly completionTokens: number | null;
+    readonly costMicros: number | null;
+  }[];
 }
 
 export interface RunStatusCounts {
@@ -321,6 +341,11 @@ export function aggregateMetrics(
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
   let totalTokens: number | null = null;
+  // Per model key: the tokens it reported and the calls it made.
+  const modelUsage = new Map<
+    string,
+    { calls: number; prompt: number | null; completion: number | null }
+  >();
 
   const addTokens = (
     current: number | null,
@@ -480,15 +505,28 @@ export function aggregateMetrics(
 
       if (event.eventName === 'model.call.succeeded') {
         modelSucceeded += 1;
-        promptTokens = addTokens(
-          promptTokens,
-          attribute(event, 'promptTokens'),
-        );
-        completionTokens = addTokens(
-          completionTokens,
-          attribute(event, 'completionTokens'),
-        );
+        const prompt = attribute(event, 'promptTokens');
+        const completion = attribute(event, 'completionTokens');
+        promptTokens = addTokens(promptTokens, prompt);
+        completionTokens = addTokens(completionTokens, completion);
         totalTokens = addTokens(totalTokens, attribute(event, 'totalTokens'));
+
+        // The model key is what a price is looked up by. An event without one
+        // is kept under an explicit key so its tokens are still counted, and
+        // it can never be priced as some other model.
+        const model = attribute(event, 'model');
+        const key =
+          typeof model === 'string' && model !== '' ? model : 'unknown';
+        const entry = modelUsage.get(key) ?? {
+          calls: 0,
+          prompt: null,
+          completion: null,
+        };
+        modelUsage.set(key, {
+          calls: entry.calls + 1,
+          prompt: addTokens(entry.prompt, prompt),
+          completion: addTokens(entry.completion, completion),
+        });
       } else if (event.eventName === 'model.call.failed') {
         modelFailed += 1;
       } else {
@@ -697,13 +735,7 @@ export function aggregateMetrics(
       completionTokens,
       totalTokens,
     },
-    modelSpend: {
-      available: false,
-      // Stated as a fact of the repository, not as a guess: no reviewed
-      // price table and no configured cap exist in this backend.
-      reason:
-        'No reviewed provider pricing table and no configured spend cap exist in this repository, so a cost cannot be calculated. Token counts are reported instead.',
-    },
+    modelSpend: spendMetrics(modelUsage),
     dataQuality: {
       complete: sortedIssues.length === 0,
       issues: sortedIssues,
@@ -713,11 +745,89 @@ export function aggregateMetrics(
 
 /** The metrics that cannot be computed from the current event schema. */
 export function unavailableMetrics(): readonly UnavailableMetric[] {
+  // Spend is now computable for a listed model with reported input and output
+  // tokens; what the stream cannot carry is the price of an unlisted model.
   return [
     {
       available: false,
-      reason:
-        'Model spend: no reviewed pricing table and no configured cap exist in this repository.',
+      reason: `Model spend for a model absent from pricing table ${PRICING_TABLE_VERSION}: no price is guessed for it.`,
     },
   ];
+}
+
+/**
+ * Spend from the per-model usage of the stream.
+ *
+ * It uses the same events as the token totals, grouped by model, so the two
+ * can never disagree and no call is counted twice. A call whose tokens cannot
+ * be split into input and output is `unpricedCalls`, not a zero: the table
+ * charges the two differently, so pricing the total as one of them would be
+ * an invented number.
+ */
+function spendMetrics(
+  modelUsage: ReadonlyMap<
+    string,
+    { calls: number; prompt: number | null; completion: number | null }
+  >,
+): ModelSpendMetrics {
+  let costMicros: number | null = null;
+  let pricedCalls = 0;
+  let unpricedCalls = 0;
+  const unknownModels: string[] = [];
+  const byModel: ModelSpendMetrics['byModel'][number][] = [];
+
+  for (const [model, usage] of [...modelUsage.entries()].sort(
+    ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+  )) {
+    const cost = costOfUsage(model, {
+      promptTokens: usage.prompt,
+      completionTokens: usage.completion,
+    });
+
+    if (cost.available) {
+      costMicros = (costMicros ?? 0) + cost.micros;
+      pricedCalls += usage.calls;
+    } else if (cost.reason === 'UNKNOWN_MODEL') {
+      unknownModels.push(model);
+      unpricedCalls += usage.calls;
+    } else {
+      unpricedCalls += usage.calls;
+    }
+
+    byModel.push({
+      model,
+      calls: usage.calls,
+      promptTokens: usage.prompt,
+      completionTokens: usage.completion,
+      costMicros: cost.available ? cost.micros : null,
+    });
+  }
+
+  const reasons = [
+    ...(unknownModels.length === 0
+      ? []
+      : [`No price is listed for ${unknownModels.join(', ')}.`]),
+    ...(unpricedCalls === 0 || unknownModels.length > 0
+      ? []
+      : [
+          `${unpricedCalls} model call(s) reported no usable input/output token counts.`,
+        ]),
+  ];
+
+  return {
+    available: pricedCalls > 0,
+    reason:
+      byModel.length === 0
+        ? 'No model call in the window, so there is no spend to price.'
+        : reasons.length > 0
+          ? reasons.join(' ')
+          : 'Every model call in the window reported usage and is priced.',
+    costMicros,
+    currency: 'USD',
+    tableVersion: PRICING_TABLE_VERSION,
+    pricedCalls,
+    unpricedCalls,
+    unknownModels,
+    byModel,
+  };
 }

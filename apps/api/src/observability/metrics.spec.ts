@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { aggregateMetrics, percentile, type MetricEvent } from './metrics.js';
+import { PRICING_TABLE_VERSION } from './pricing.js';
 
 const T = (hour: number, minute = 0): string =>
   `2026-12-19T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -566,11 +567,105 @@ describe('model calls', () => {
     expect(without.modelCalls.totalTokens).toBeNull();
   });
 
-  it('M-30: spend is unavailable, with a reason, and never zero', () => {
+  it('M-30: with no model call there is no spend, and never a zero cost', () => {
     const snapshot = aggregateMetrics([started('r1')]);
 
     expect(snapshot.modelSpend.available).toBe(false);
-    expect(snapshot.modelSpend.reason).toContain('pricing');
+    expect(snapshot.modelSpend.costMicros).toBeNull();
+    expect(snapshot.modelSpend.reason).toContain('No model call');
+    expect(snapshot.modelSpend.tableVersion).toBe(PRICING_TABLE_VERSION);
+  });
+
+  it('M-31: a priced call reports its cost, per model', () => {
+    const snapshot = aggregateMetrics([
+      started('r1'),
+      event('model.call.succeeded', {
+        runId: 'r1',
+        attributes: {
+          model: 'gemini:gemini-3.5-flash-lite',
+          promptTokens: 1000,
+          completionTokens: 200,
+          totalTokens: 1200,
+        },
+      }),
+    ]);
+
+    // 1000 prompt at $0.30/M = 300 micros; 200 completion at $2.50/M = 500.
+    expect(snapshot.modelSpend).toMatchObject({
+      available: true,
+      costMicros: 800,
+      currency: 'USD',
+      pricedCalls: 1,
+      unpricedCalls: 0,
+      unknownModels: [],
+    });
+    expect(snapshot.modelSpend.byModel[0]).toMatchObject({
+      model: 'gemini:gemini-3.5-flash-lite',
+      calls: 1,
+      costMicros: 800,
+    });
+  });
+
+  it('M-32: an unlisted model is never priced as a listed one', () => {
+    const snapshot = aggregateMetrics([
+      started('r1'),
+      event('model.call.succeeded', {
+        runId: 'r1',
+        attributes: {
+          model: 'gemini:gemini-experimental',
+          promptTokens: 1000,
+          completionTokens: 200,
+        },
+      }),
+    ]);
+
+    expect(snapshot.modelSpend.available).toBe(false);
+    expect(snapshot.modelSpend.costMicros).toBeNull();
+    expect(snapshot.modelSpend.unknownModels).toEqual([
+      'gemini:gemini-experimental',
+    ]);
+    expect(snapshot.modelSpend.reason).toContain('No price is listed');
+  });
+
+  it('M-33: a call without a token split is unpriced, not zero', () => {
+    const snapshot = aggregateMetrics([
+      started('r1'),
+      event('model.call.succeeded', {
+        runId: 'r1',
+        attributes: {
+          model: 'gemini:gemini-3.5-flash-lite',
+          totalTokens: 1200,
+        },
+      }),
+    ]);
+
+    expect(snapshot.modelSpend.pricedCalls).toBe(0);
+    expect(snapshot.modelSpend.unpricedCalls).toBe(1);
+    expect(snapshot.modelSpend.costMicros).toBeNull();
+  });
+
+  it('M-34: several calls sum exactly, with no double count', () => {
+    const call = (prompt: number, completion: number) =>
+      event('model.call.succeeded', {
+        runId: 'r1',
+        attributes: {
+          model: 'gemini:gemini-3.5-flash-lite',
+          promptTokens: prompt,
+          completionTokens: completion,
+        },
+      });
+    const snapshot = aggregateMetrics([
+      started('r1'),
+      call(1000, 200),
+      call(1000, 200),
+    ]);
+
+    expect(snapshot.modelSpend.costMicros).toBe(1600);
+    expect(snapshot.modelSpend.pricedCalls).toBe(2);
+    expect(snapshot.modelSpend.byModel[0]?.calls).toBe(2);
+    // The token totals and the spend come from the same events.
+    expect(snapshot.modelCalls.promptTokens).toBe(2000);
+    expect(snapshot.modelCalls.completionTokens).toBe(400);
   });
 });
 

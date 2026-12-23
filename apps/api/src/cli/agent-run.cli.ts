@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spendingLimitLine } from '../agent/domain/spending-limit.js';
+import type { TelemetryRecorder } from '../observability/recorder.js';
 import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
 import { DefaultPlanValidator } from '../plans/domain/plan-validator.impl.js';
 import {
@@ -53,6 +54,23 @@ export interface RunSummary {
   readonly toolCalls: number;
   readonly seconds: number;
   readonly model: string;
+  /**
+   * Per request, what its model calls reported.
+   *
+   * This is what makes one plan's cost readable: `costMicros` is integer
+   * micro-USD from the versioned table, and `unpricedCalls` says how many calls
+   * it leaves out. It is a measurement of this run, not an estimate.
+   */
+  readonly usage: readonly {
+    readonly requestId: string;
+    readonly status: string;
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly costMicros: number;
+    readonly pricedCalls: number;
+    readonly unpricedCalls: number;
+  }[];
 }
 
 export interface RunResult {
@@ -171,6 +189,15 @@ export interface RunOptions {
   readonly now?: () => number;
   /** Receives human-readable progress lines; silent by default. */
   readonly log?: (line: string) => void;
+  /**
+   * Receives the run's telemetry spans.
+   *
+   * Optional, and silent by default, so a unit test stays quiet. `agent-run.ts`
+   * passes the same recorder and file sink the API uses, which is what makes a
+   * CLI run inspectable in the trace and the dashboard instead of only in the
+   * run summary.
+   */
+  readonly telemetry?: TelemetryRecorder;
 }
 
 export async function runCli(options: RunOptions): Promise<number> {
@@ -224,6 +251,7 @@ export async function runCli(options: RunOptions): Promise<number> {
   const planLines: string[] = [];
   const toolLines: string[] = [];
   const failed: { requestId: string; reason: string }[] = [];
+  const usageLines: RunSummary['usage'][number][] = [];
   let toolCallCount = 0;
   const startedAt = now();
 
@@ -307,11 +335,25 @@ export async function runCli(options: RunOptions): Promise<number> {
           JSON.stringify(toolLogLine({ requestId: request.id, runId, call })),
         );
       },
+      ...(options.telemetry === undefined
+        ? {}
+        : { telemetry: options.telemetry }),
     });
 
     const requestStartedAt = now();
     const result = await loop.run(buildPrompt(request, identity), context);
     const seconds = Math.max(0, (now() - requestStartedAt) / 1000);
+
+    usageLines.push({
+      requestId: request.id,
+      status: result.status,
+      promptTokens: result.usage.promptTokens,
+      completionTokens: result.usage.completionTokens,
+      totalTokens: result.usage.totalTokens,
+      costMicros: result.usage.costMicros,
+      pricedCalls: result.usage.pricedCalls,
+      unpricedCalls: result.usage.unpricedCalls,
+    });
 
     // The log is written even for a failed request: it is the evidence of what
     // the agent actually did, and the evaluator counts it per request.
@@ -384,6 +426,7 @@ export async function runCli(options: RunOptions): Promise<number> {
     toolCalls: toolCallCount,
     seconds: Math.max(0, (now() - startedAt) / 1000),
     model: options.model.id,
+    usage: usageLines,
   };
 
   await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');

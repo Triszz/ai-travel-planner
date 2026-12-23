@@ -131,7 +131,10 @@ describe('metrics read model', () => {
     const view = await service([]).metrics({});
 
     expect(view.metrics.modelSpend.available).toBe(false);
-    expect(view.metrics.modelSpend.reason).toContain('pricing');
+    // No call in the window means no cost can be computed: the reason says
+    // so, and the cost is null rather than a zero that would read as free.
+    expect(view.metrics.modelSpend.reason).not.toBe('');
+    expect(view.metrics.modelSpend.costMicros).toBeNull();
   });
 
   it('OV-09: an unreadable source is reported, not thrown', async () => {
@@ -191,6 +194,72 @@ describe('run lookup', () => {
     expect(view.total).toBe(0);
     expect(view.trace.steps).toEqual([]);
     expect(view.trace.startedAt).toBeNull();
+  });
+
+  it('OV-12b: a model call contributes its tokens and cost to the run total', async () => {
+    const events: MetricEvent[] = [
+      {
+        timestamp: at(-60_000),
+        eventName: 'run.started',
+        runId: 'r1',
+        attributes: {},
+      },
+      {
+        timestamp: at(-59_000),
+        eventName: 'model.call.succeeded',
+        runId: 'r1',
+        durationMs: 500,
+        attributes: {
+          model: 'gemini:gemini-3.5-flash-lite',
+          promptTokens: 1000,
+          completionTokens: 200,
+        },
+      },
+      {
+        timestamp: at(-58_000),
+        eventName: 'run.completed',
+        runId: 'r1',
+        durationMs: 2000,
+        attributes: {},
+      },
+    ];
+    const view = await service(events).run('r1');
+    const modelStep = view.trace.steps.find(
+      (step) => step.eventName === 'model.call.succeeded',
+    );
+
+    expect(modelStep).toMatchObject({
+      promptTokens: 1000,
+      completionTokens: 200,
+      // 1000 input at $0.30/1M + 200 output at $2.50/1M.
+      costMicros: 800,
+    });
+    expect(view.trace.usage).toMatchObject({
+      promptTokens: 1000,
+      completionTokens: 200,
+      totalTokens: 1200,
+      costMicros: 800,
+      pricedModelCalls: 1,
+      unpricedModelCalls: 0,
+    });
+  });
+
+  it('OV-12c: an unpriceable model call is counted as unpriced, never as free', async () => {
+    const events: MetricEvent[] = [
+      {
+        timestamp: at(-59_000),
+        eventName: 'model.call.succeeded',
+        runId: 'r1',
+        durationMs: 500,
+        attributes: { model: 'gemini:not-in-the-table', promptTokens: 10 },
+      },
+    ];
+    const view = await service(events).run('r1');
+
+    expect(view.trace.usage.costMicros).toBe(0);
+    expect(view.trace.usage.unpricedModelCalls).toBe(1);
+    expect(view.trace.usage.pricedModelCalls).toBe(0);
+    expect(view.trace.limitations.join(' ')).toContain('could not be priced');
   });
 
   it('OV-13: a malformed run id is rejected', async () => {
