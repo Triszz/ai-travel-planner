@@ -1414,7 +1414,7 @@ Recorded on 2026-12-20, in the order the phases were done. Each entry cites the 
 - `apps/web/tsconfig.json` was rewritten again by the running Next dev server (reformatted arrays plus `.next/dev/dev/types/**/*.ts` in `include`). The diff is purely generated, so it was reverted with `git checkout` and the formatter then passed. The cause is the dev server, not the repository.
 - The new page lives four directories deep, so the first imports were one level short and `typecheck` caught it.
 
-**Checked by running:** API unit 96 files / 1347 tests, API e2e 24 files / 629 tests, PostgreSQL integration 19 files / 116 tests, web 55 tests, `typecheck` exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 0. New authorization coverage: PS-10..PS-15, PR-15..PR-20 with two real accounts, PRI-R01..PRI-R04 on PostgreSQL, EP-10b. Migrations were applied from zero to a scratch database with zero drift. Browser: the owner opened the safe view (3 lifecycle events, 5000 ms, no operator rights); a second account on the same URL got "Không có log d? xem"; an unauthenticated API call returned `401`.
+**Checked by running:** API unit 96 files / 1347 tests, API e2e 24 files / 629 tests, PostgreSQL integration 19 files / 116 tests, web 55 tests, `typecheck` exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 0. New authorization coverage: PS-10..PS-15, PR-15..PR-20 with two real accounts, PRI-R01..PRI-R04 on PostgreSQL, EP-10b. Migrations were applied from zero to a scratch database with zero drift. Browser: the owner opened the safe view (3 lifecycle events, 5000 ms, no operator rights); a second account on the same URL got "Khï¿½ng cï¿½ log d? xem"; an unauthenticated API call returned `401`.
 
 **Not done / limits:** Nothing was verified on a public deployment, so S8 is locally verified only. Stage 2 is not declared complete, and the M5-B collaborative-editing question is unchanged and still blocked pending product-owner approval.
 ## 2026-12-21 - Your places: check-in, visit map and check-in-gated reviews
@@ -1505,3 +1505,201 @@ header's 91 px overflow is pre-existing on `/places/mine` too).
 pushed and confirmed live. Stage 2 remains incomplete: manual mode, holiday
 behaviour, public deployment evidence and the M5-B collaborative-editing
 decision are unchanged.
+
+### 2026-12-22 - Places detail: verified Commons photos and coordinate map
+
+I completed the missing F1 detail-page work on pa5-final-build without staging or committing. The trusted source was data/places.json: it records 197 Wikimedia Commons file pages with author and licence across 84 places. The deployed atp-data-export dataset has no image fields and the referenced local .jpg files are absent, so I did not invent direct image URLs or use stock photos. The API now exposes only verified Commons file-page metadata; the web client uses Wikimedia's own Special:Redirect/file endpoint and shows an honest no-photo state for 66 places without a trustworthy source. Photos have no database column and required no migration.
+
+The detail page now also renders a dependency-free SVG location panel from the existing persisted Place.lat/lon, with name/district/address context, an OpenStreetMap link and a location-unavailable state for invalid coordinates. I reused the projection and validation conventions of the existing visit map. Local evidence: API photo-index 7/7, photo service 3/3, Places E2E 25/25, web suite 87/87, API/web typecheck exit 0, focused lint exit 0, Prettier exit 0. The running local API on port 3200 returned three real Commons photos for p001 and zero photos with valid coordinates for p005. Local browser verification on http://127.0.0.1:3100 showed three real Commons photos with attribution, a coordinate-driven SVG map pin, description, menu/prices and actions on p001, and the honest no-photo state plus a valid map on p005. At 390px the detail content fits, but the shared header still overflows horizontally (542px vs 390px), a pre-existing issue also recorded for /places/mine; the detail-specific content introduced here does not add overflow. No place in the dataset has invalid coordinates, so the location-unavailable state is unit-tested only. Browser and public-deployment evidence are recorded separately in PA5_SCOPE_MATRIX.md; S1 remains PARTIAL until the deployment walkthrough and the shared header overflow are done.
+
+### 2026-12-22 - Manual Mode drag-and-drop verified end to end (browser and PostgreSQL)
+
+Manual Mode stop reordering was verified in a real Chrome session on local services
+(`localhost:3100`, API `:3200`, container `awad-postgres`). No source code was changed: the
+implementation already existed, and the task was to prove it.
+
+**What was verified:** genuine `DragEvent`s with a real `DataTransfer` on the rendered
+`draggable` stop elements reordered the stops (`p001,p003,p005` â†’ `p005,p001,p003` â†’
+`p003,p001,p005`); the rendered UI matched the hidden form payload; stop count and key set were
+unchanged with `placeId`, times and items intact; an invalid drop was a no-op; `window.fetch`
+was instrumented and recorded zero calls during the drags while the database still held its
+pre-test 2 plans / 3 revisions; the up/down buttons still reordered; Save created revision 4
+and a `Publication` with the dragged order; and a fresh navigation to the review page showed
+the persisted order. At a 390 px viewport there was no horizontal overflow
+(`scrollWidth` 390 = `innerWidth` 390) and both drag and keyboard controls worked.
+
+**Save attempts, recorded honestly:** the first two Saves were rejected by the existing
+validator - overlapping 09:00 starts first, then p005 outside its opening hours (closed
+11:30-13:30). These were correct refusals, not defects. The times were corrected through the
+existing review form and the next Save succeeded. No validator, confirmation or authorization
+rule was bypassed.
+
+**By hand / found by running:** reaching `127.0.0.1:3100` left the page unhydrated because the
+Next dev server blocks cross-origin dev resources; `localhost:3100` is the allowed origin. A
+hung web process on 3100 and a stopped API had to be restarted before any browser work. The
+Next dev-tools overlay intercepted pointer clicks on the Save button, so the form was submitted
+with the overlay hidden.
+
+**Checked by running:** web suite 93 tests, `typecheck` exit 0, `lint` exit 0 (one pre-existing
+warning, zero errors), `format:check` exit 0.
+
+**Not done / limits:** There is no automated component-level test for the drag interaction:
+`apps/web` has no DOM test environment and no testing framework was added for this. The
+evidence is browser-level, supported by the helper unit tests MM-15..MM-20. No staging or
+public-deployment verification was performed.
+
+
+At a 390 px viewport the document was 542-544 px wide. I confined the header row in a 390 px viewport with CDP geometry and found the single non-wrapping flex row in apps/web/components/layout/app-header.tsx: wordmark + 5 nav links + theme/logout controls were 542 px wide, while the page content stayed at 375 px. The nav ended at 424 px and the controls at 542 px.
+
+The smallest fix lets that row wrap (flex-wrap, min-h-16 instead of fixed h-16, py-2) and puts the nav on its own full-width line below the wordmark and controls on mobile (order-last w-full flex-wrap, reset at sm). No destination is hidden and no new dependency or overflow hack on body/html was added.
+
+Measured with CDP after the fix: /places/p001, /places/p005, /places and /places/mine all give documentElement.scrollWidth 375 against innerWidth 390 (no overflow), with all 5 nav destinations visible and the p001 photos, map pin, menu and p005 empty state intact. Re-applying the old nowrap styles in the page reproduced 544 px, confirming the cause. Desktop at 1280 px keeps one 64 px row. The invalid-coordinate state is unchanged and remains unit-tested only.
+
+## 2026-12-22 - Static Stage 2/3 audit, read-only, no browser
+
+Asked to audit Stage 2 and Stage 3 and commit only if both close out. I ran the safe,
+non-interactive checks and read the source, tests, workflow and docs. No browser was used,
+and no commit was made because neither stage meets its closeout criteria.
+
+**Checked by running (exact commands, exit codes):**
+- `npm run test --workspace=api` -> exit 0, 101 files, 1400 tests passed.
+- `npx vitest run --config ./vitest.config.e2e.ts` (api) -> exit 1, 26 of 27 files passed,
+  1022 of 1023 tests passed.
+- `npx vitest run --config ./vitest.config.e2e.ts test/groups/invites.e2e-spec.ts
+  test/groups/caps.e2e-spec.ts` -> exit 0, 53 tests passed.
+- `npm run test --workspace=web` -> exit 0, 27 suites, 93 tests passed.
+- `npm run typecheck` -> exit 0. `npm run lint` -> exit 0 (warnings only, 0 errors).
+  `npm run format:check` -> exit 0.
+
+**Found by running:** `test/plans/draft-sharing.e2e-spec.ts` fails one test with a 500 on
+`GET /plans/:planId/editors`. The cause is `PlanDraftService.listEditors` reaching
+`PrismaUserRepository.findByIds` while the harness has no `DATABASE_URL`; CI supplies a
+database, so this is an environment gap in the harness, not a demonstrated product bug. It is
+still an unverified path, and I did not retry it with a live connection string.
+
+**Read, not executed:** the observability modules (`event.ts`, `redaction.ts`, `metrics.ts`,
+`slo.ts`, `alerting.ts`, `evaluator.ts`, `alert.cli.ts`, `config.ts`, `operator-access.ts`,
+`request-lifecycle.ts`), the observability workflow, the runbook and `docs/telemetry.md`.
+
+**Local runtime artifacts inspected (not staging):** `apps/api/logs/agent-telemetry.jsonl`
+(5419 events, 382 runs, every event with a `requestId`, 5410 with a `runId`), plus
+`agent-runs.jsonl` and `browser-evidence-telemetry.jsonl`. Scanned for secrets and personal
+data: 0 email addresses, 0 Google API keys, 0 bearer tokens, 0 JWTs.
+
+**Not done / why:** no staging or deployment evidence exists in the repository, so every
+Stage 2 and Stage 3 row stays local at best. No alert has fired or been delivered: no
+`AlertHistory` entry, no `agent-alerts.jsonl`, and no notification mechanism exists. The
+`plan.saved` lifecycle event has no observed local occurrence, so the Agent-vs-Manual
+measurement has no completed sample. Travel Companions is deferred by the user's decision,
+not cut, and stays missing against the rubric. No commit was created: the required staging
+evidence and a closed Travel Companions scope do not exist.
+
+## 2026-12-23 - Minimum Stage 2/3 remediation (holiday prompt, test harness)
+
+**Prompt intent:** the user asked for the smallest safe remediation of the concrete Stage 2 and
+Stage 3 gaps from the static audit, with no browser, no deployment and no invented evidence
+(product-owner decisions, prices, alert delivery, staging proof).
+
+**What I changed**
+
+1. `apps/api/src/agent/domain/holiday-context.ts` (new): `holidayContextLine(weather, dates)`
+   turns the published holiday of the requested dates into one prompt line. It is grounded in
+   `data/weather.json` only: it asks for opening hours to be checked and explicitly does not
+   assume a place is closed. A non-holiday, an unknown date or a missing weather file returns
+   `null`, so the prompt is unchanged.
+2. `apps/api/src/agent/http/planning-run.service.ts`: the planning prompt now includes that
+   line. Reference data is optional in the dependencies, and a loader that throws yields no
+   notice rather than failing the run.
+3. `apps/api/src/agent/http/agent.module.ts`: one `AGENT_REFERENCE_DATA` provider, shared by the
+   tools and the prompt, so a holiday notice and `get_weather` cannot disagree.
+4. `apps/api/test/support/create-test-app.ts`: added the missing `USER_REPOSITORY` override
+   (`InMemoryUserRepository`), which is the actual cause of the `draft-sharing.e2e-spec.ts` 500.
+5. New tests: `holiday-context.spec.ts` (HO-1..HO-6) and `planning-run.service.spec.ts`
+   (PR-1..PR-4).
+
+**Found by running:** `draft-sharing.e2e-spec.ts` was 6/7 before and is 7/7 after; the failing
+`GET /plans/:planId/editors` was a harness gap (the real `PrismaUserRepository` was resolved
+with no `DATABASE_URL`), not a product defect. It is an in-memory repository substitution in
+the test harness only; production still composes the Prisma repository.
+
+**Commands run (all in this repository, none in a browser):**
+
+- `npx vitest run --config ./vitest.config.e2e.ts test/plans/draft-sharing.e2e-spec.ts` -> exit 0,
+  7/7.
+- `npm run test --workspace=api` -> exit 0, 103 files / 1410 tests (was 1400; +10 new).
+- `npx vitest run --config ./vitest.config.e2e.ts` (full API e2e) -> exit 0, 27 files / 1023 tests.
+- `npm run typecheck` -> exit 0. `npm run lint` -> exit 0 (warnings only, 0 errors).
+  `npm run format:check` -> exit 0 after running Prettier on the changed files.
+
+**Not done / why**
+
+- Travel Companions: still `DEFERRED - USER-APPROVED FOR LATER IMPLEMENTATION`. Not an official
+  rubric cut; a product-owner decision is still needed to remove it from required scope.
+- Staging: `NOT VERIFIED`. No deployment was attempted and no staging evidence exists.
+- Model spend: unchanged and still `PARTIAL`. The only model is `gemini-3.5-flash-lite` on the
+  free tier; no reviewed price table and no enforced cap exist, so any cost figure would be
+  invented. Token counts are reported instead.
+- Alert history: already persisted (`AlertHistory` table, JSONL file store, `EvaluationRecord`
+  log) and tested by `alerting.spec.ts` AL-01..AL-13 and `alert.cli.spec.ts` AC-01..AC-12. No
+  new persistence was needed.
+- Alert delivery: `MISSING`. No notifier, destination or credentials exist, so I added none and
+  sent nothing. No alert has fired in an operational environment; only unit tests simulate it.
+
+## 2026-12-23 - Travel Companions, alert delivery and model spend
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Finish Stage 2 Travel Companions (opt-in, match score, block, report) and Stage 3 alert delivery and model spend, with tests and documentation, without committing.
+- **Kept:** The existing alert evaluator, alert history and telemetry stream. The companions Jaccard match over profile interests is deterministic and needs no model, so no name or email is ever sent to one.
+- **Changed:** The README said no price table or enforced cap existed. Both now do: `pricing.ts` (versioned, micro-USD) and `spend-cap.ts` (reservation ledger), wired into the agent loop so a refused reservation stops the call before it is made.
+- **Rejected:** A per-run spend ledger (it would reset the cap on every request) and pricing a model the table does not list (a guessed price is worse than an honest "unavailable").
+- **Not done:** A real plan cost measurement. No `GEMINI_API_KEY` is set in this environment, so the measurement path exists (`run-summary.json` now records per-request tokens and cost) but no real plan was run.
+
+## 2026-12-23 - Real plan cost measurement and alert/log correlation
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Close Stage 3 honestly: prove the alert evidence the rubric accepts
+  (history whose timestamp matches the logs), measure the real cost of one plan if a
+  credential is available, verify pricing and cap integrity, run the full checks.
+- **Kept:** The alert evaluator, the append-only history and the evaluation log. The
+  controlled-breach test already drove the real `evaluateOnce`; what was missing was the
+  assertion on the log half of the evidence.
+- **Changed:** `alert-controlled-breach.integration-spec.ts` CB-01 now keeps the
+  evaluation log instead of discarding it and asserts that the logged record carries the
+  same alert id, the same evaluation instant and the same measured value as the history
+  entry; CB-03 asserts the recovery line names the alert it resolves.
+- **Changed:** The run cost is now priced once from the run's summed tokens
+  (`agent-loop.ts` `runCostMicros`, `run-trace.ts`), not by adding the per-call costs.
+  Measured evidence for the change: the first real run reported 9 655 micro-USD in
+  `run-summary.json`, while its own tokens price at 9 653 - a 2 micro drift from rounding
+  each of 9 calls to a whole micro-USD and summing. `agent-loop.spec.ts` AL-45 pins the
+  invariant with three calls that each round down.
+- **Changed:** `agent-run.ts` now gives the CLI a telemetry recorder over the same file
+  sink the API uses, so a CLI run appears in the trace and the metrics read model instead
+  of only in `run-summary.json`. Before this, no trace existed for a CLI run and the
+  dashboard could not be cross-checked against it.
+- **Rejected:** Reporting the estimate as the measured cost. Rejected: treating a missing
+  usage field as zero tokens. Rejected: adding a second notification mechanism, since the
+  rubric accepts alert history with matching logs and the webhook adapter already exists.
+- **Measured (real provider run, 2026-12-23):** request `d01`, run id
+  `56b9d0b9-eb1c-4ca1-8128-85af4c520893`, model `gemini:gemini-3.5-flash-lite`,
+  13 841 prompt + 444 completion = 14 285 tokens, 6 model calls, 0 unpriced, pricing
+  version `2026-12-13.1`: **5 262 micro-USD ($0.005262)**. Cross-checked: `run-summary.json`
+  5 262; run trace 5 262; metrics `modelSpend.costMicros` 5 262; arithmetic
+  13 841 x 0.30 + 444 x 2.50 per 1M = 4 152.3 + 1 110 = 5 262.3 -> 5 262. Cap $5.00
+  (default), utilization 0.105%. Other runs of the same request: 9 655 and 10 692
+  micro-USD, so this is one measurement, not a bound.
+- **Not done / why:** No deployed webhook delivery: `ALERT_WEBHOOK_URL` is not set, and no
+  destination exists to deliver to. The rubric's alternative is satisfied by the history
+  plus the matching log record. Staging verification is still out of scope.
+
+### Verified (executed, not claimed)
+
+- `npm test --workspace=api` -> exit 0, 107 files / 1480 tests.
+- `npm run test:e2e --workspace=api` -> exit 0, 28 files / 1172 tests.
+- `npm run test:integration --workspace=api` -> exit 0, 23 files / 140 tests.
+- `npm test --workspace=web` -> exit 0, 98 tests.
+- `npm run typecheck` -> exit 0. `npm run lint --workspace=api` -> exit 0 (warnings only,
+  0 errors). `npm run lint --workspace=web` -> exit 0 (1 warning). `npm run format:check`
+  -> exit 0. `npm run build --workspace=web` -> exit 0.
+- `npm run agent:run -- --data ../../data --requests ../../travel-eval/dev-set/requests.jsonl --out <tmp> --limit 1`
+  -> exit 0, 1/1 plans, run `56b9d0b9-eb1c-4ca1-8128-85af4c520893`.
