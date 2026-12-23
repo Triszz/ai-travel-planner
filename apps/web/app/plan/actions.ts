@@ -334,12 +334,22 @@ async function createPlanFromRun(
  * The form sends back exactly the stops that survived, so a removed place is
  * absent from the new revision and a pinned one is present.
  *
+ * A stale revision is reported with a reload path; it is never merged and
+ * never silently retried against a newer ETag.
+ *
  * A kept stop that is missing a value or whose end is not after its start is
  * reported, not dropped: `readStop` would otherwise skip it, and the user would
  * see a stop disappear from the itinerary without a word. The backend checks
  * the same rules again on the PATCH.
  */
-export async function confirmCandidates(formData: FormData): Promise<void> {
+
+export async function confirmCandidates(
+  previous: { readonly error: string | null; readonly requiresReload: boolean },
+  formData: FormData,
+): Promise<{
+  readonly error: string | null;
+  readonly requiresReload: boolean;
+}> {
   const token = await requireToken();
   const planId = String(formData.get("planId") ?? "");
   const etag = String(formData.get("etag") ?? "");
@@ -347,22 +357,26 @@ export async function confirmCandidates(formData: FormData): Promise<void> {
   const problem = firstStopProblem(formData);
 
   if (problem !== null) {
-    redirect(`/plan/${planId}/candidates?error=${problem}`);
+    return { error: problem, requiresReload: false };
   }
 
   const schedule = scheduleFromForm(formData);
 
   if (schedule.days.length === 0) {
-    redirect(`/plan/${planId}/candidates?error=empty`);
+    return { error: "empty", requiresReload: false };
   }
 
   try {
     await updateDraft(token, planId, etag, schedule);
   } catch (error) {
     if (error instanceof ApiError) {
-      redirect(
-        `/plan/${planId}/candidates?error=${encodeURIComponent(error.code)}`,
-      );
+      return {
+        error: error.code,
+        requiresReload:
+          error.code === "PLAN_REVISION_CONFLICT" ||
+          error.status === 404 ||
+          error.status === 412,
+      };
     }
 
     throw error;
@@ -712,7 +726,7 @@ function isIdempotencyKey(value: string): boolean {
 }
 
 /** Reads the draft for a page, so the page and the action agree on the ETag. */
-export async function loadDraft(planId: string) {
+export async function loadDraftAction(planId: string) {
   const token = await requireToken();
 
   return getDraft(token, planId);

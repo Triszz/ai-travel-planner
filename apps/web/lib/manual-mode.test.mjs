@@ -7,6 +7,7 @@ import {
   isClock,
   manualDaysFromSchedule,
   manualProblems,
+  moveStopTo,
   scheduleFromManualDays,
   scheduleTotal,
   stopProblem,
@@ -151,6 +152,75 @@ describe("manual mode: the whole schedule", () => {
     });
 
     assert.equal(days[0].stops[0].start, "");
+  });
+});
+
+describe("manual mode: reordering", () => {
+  const three = () => [
+    stop({ key: "a", placeId: "p001" }),
+    stop({ key: "b", placeId: "p002" }),
+    stop({ key: "c", placeId: "p003" }),
+  ];
+  const keys = (stops) => stops.map((entry) => entry.key);
+
+  it("MM-15: drag-like moves reorder deterministically in both directions", () => {
+    assert.deepEqual(keys(moveStopTo(three(), "a", 2)), ["b", "c", "a"]);
+    assert.deepEqual(keys(moveStopTo(three(), "c", 0)), ["c", "a", "b"]);
+  });
+
+  it("MM-16: every stop stays present exactly once after any move", () => {
+    for (const [key, index] of [
+      ["a", 0],
+      ["a", 1],
+      ["a", 2],
+      ["b", 2],
+      ["c", 0],
+    ]) {
+      const result = moveStopTo(three(), key, index);
+
+      assert.equal(result.length, 3);
+      assert.deepEqual([...keys(result)].sort(), ["a", "b", "c"]);
+      assert.equal(new Set(keys(result)).size, 3);
+    }
+  });
+
+  it("MM-17: a drop on the original position is a no-op that keeps identity", () => {
+    const stops = three();
+
+    assert.equal(moveStopTo(stops, "b", 1), stops);
+  });
+
+  it("MM-18: invalid identifiers and positions are rejected safely", () => {
+    const stops = three();
+
+    for (const [key, index] of [
+      ["missing", 1],
+      ["", 0],
+      ["a", -1],
+      ["a", 1.5],
+      ["a", Number.NaN],
+      [undefined, 0],
+      [null, 0],
+    ]) {
+      assert.equal(moveStopTo(stops, key, index), stops);
+    }
+  });
+
+  it("MM-19: an over-large index clamps to the last position", () => {
+    assert.deepEqual(keys(moveStopTo(three(), "a", 99)), ["b", "c", "a"]);
+  });
+
+  it("MM-20: reordering changes order only, never stop data", () => {
+    const stops = three();
+    const moved = moveStopTo(stops, "a", 2);
+
+    assert.deepEqual(new Set(moved), new Set(stops));
+    for (const original of stops) {
+      assert.equal(
+        moved.find((entry) => entry.key === original.key),
+        original,
+      );
+    }
   });
 });
 

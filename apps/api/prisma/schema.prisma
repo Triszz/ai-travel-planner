@@ -15,6 +15,22 @@ datasource db {
   provider = "postgresql"
 }
 
+/// The kind of registered account. Registration always creates a MEMBER;
+/// a BUSINESS account is created only by the trusted account-provisioning
+/// endpoint. A post's required author kind is checked on the server.
+enum AccountType {
+  MEMBER
+  BUSINESS
+}
+
+/// A separate, independently granted moderation capability. Business status
+/// never implies admin status: an admin decides on promotional posts, and a
+/// business account can never approve its own post.
+enum AdminRole {
+  NONE
+  ADMIN
+}
+
 /// A place to visit. `id` is the identifier published by the shared dataset
 /// (for example `p001`) and is preserved as-is by the importer.
 model Place {
@@ -220,6 +236,10 @@ model User {
   displayName  String
   /// `<salt hex>:<scrypt hash hex>`. Never returned by the API.
   passwordHash String
+  /// Set by registration or trusted provisioning, never from a request body.
+  accountType  AccountType @default(MEMBER)
+  /// Independent of `accountType`; only trusted provisioning can grant ADMIN.
+  adminRole    AdminRole   @default(NONE)
   createdAt    DateTime @default(now())
 
   ownedGroups Group[]          @relation("GroupOwner")
@@ -237,8 +257,158 @@ model User {
   reviews PlaceReview[]
   /// Problems the member reported. See `ProblemReport`.
   problemReports ProblemReport[]
+  /// Explicit per-plan draft edit grants received by this member.
+  planEditorGrants PlanEditor[]
   /// The agent runs this member started. See `PlanningRun`.
   planningRuns PlanningRun[]
+  /// Moment and promotional posts written by this account.
+  posts Post[]
+  /// Promotional posts this admin approved or rejected.
+  reviewedPosts Post[] @relation("PostReviewer")
+  /// Posts liked by this account. The composite key prevents duplicate likes.
+  likes PostLike[]
+  /// Comments written by this account.
+  comments PostComment[]
+  /// Travel Companions opt-in state. Absent means opted out.
+  companionProfile CompanionProfile?
+  /// Members this account blocked. See `CompanionBlock`.
+  companionBlocksMade CompanionBlock[] @relation("CompanionBlocker")
+  /// Members who blocked this account.
+  companionBlocksReceived CompanionBlock[] @relation("CompanionBlocked")
+  /// Companion reports this account filed.
+  companionReportsMade CompanionReport[] @relation("CompanionReporter")
+  /// Companion reports filed against this account.
+  companionReportsReceived CompanionReport[] @relation("CompanionReported")
+}
+
+/// Travel Companions opt-in (PA#5 S10).
+///
+/// One row per member, created only when they opt in, so a missing row is the
+/// documented default: opted out. Opting out deletes the row rather than
+/// storing `false`, so "discoverable" can never be decided by a stale flag.
+model CompanionProfile {
+  userId    String   @id
+  /// When the member last opted in. Server time, never client time.
+  optedInAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// One member blocking another (PA#5 S10).
+///
+/// The pair is the primary key, so blocking twice is one block. Both
+/// directions are excluded from matching, and a block hides the two members
+/// from each other's candidate lists.
+model CompanionBlock {
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("CompanionBlocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("CompanionBlocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  /// Lists who blocked me without scanning the table.
+  @@index([blockedId])
+}
+
+/// A member's report about another member (PA#5 S10).
+///
+/// Moderation is the admin queue the posts feature already uses: an admin sees
+/// reports, the reported member never sees who reported them. `dedupeKey`
+/// makes a repeated identical report one row instead of a pile.
+model CompanionReport {
+  id             String   @id @default(uuid())
+  /// Always the verified token's user, never a body value.
+  reporterId     String
+  reportedUserId String
+  /// One of `harassment`, `spam`, `impersonation`, `inappropriate`, `other`.
+  category       String
+  /// The reporter's own words. Bounded by the service, never a model output.
+  detail         String
+  /// `<reporterId>:<reportedUserId>:<category>`, for idempotency.
+  dedupeKey      String   @unique
+  createdAt      DateTime @default(now())
+
+  reporter User @relation("CompanionReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reported User @relation("CompanionReported", fields: [reportedUserId], references: [id], onDelete: Cascade)
+
+  /// One member's reports, newest first.
+  @@index([reporterId, createdAt])
+  /// Every report about one member, for a moderator.
+  @@index([reportedUserId, createdAt])
+}
+
+/// A post in the shared, non-personalised feed.
+///
+/// `kind` is assigned by the server from the endpoint and the author's account
+/// type; a client-supplied `kind`, `authorId` or `status` is never accepted.
+/// Only PROMOTIONAL posts have a moderation state: MOMENT posts are visible as
+/// soon as they are stored, while a PROMOTIONAL post stays PENDING until an
+/// admin changes it to APPROVED or REJECTED.
+model Post {
+  id          String   @id @default(uuid())
+  kind        PostKind
+  authorId    String
+  /// Plain text only, trimmed and length-checked by the application.
+  body        String
+  status      PostStatus @default(VISIBLE)
+  /// Null for a moment or a post an admin has not yet decided on.
+  reviewerId  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  author   User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  reviewer User?         @relation("PostReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+  likes    PostLike[]
+  comments PostComment[]
+
+  @@index([status, createdAt])
+  @@index([authorId, createdAt])
+}
+
+/// Whether a post is a personal moment or a business promotion.
+enum PostKind {
+  MOMENT
+  PROMOTIONAL
+}
+
+/// Moderation state of a promotional post.
+enum PostStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  /// Moment posts are not moderated and are always visible.
+  VISIBLE
+}
+
+/// The unique pair is the database-level guard against duplicate likes.
+model PostLike {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([postId])
+}
+
+/// A comment belongs to exactly one authenticated author and one post.
+model PostComment {
+  id        String   @id @default(uuid())
+  postId    String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  post   Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt])
+  @@index([authorId, createdAt])
 }
 
 /// One agent run, as the server recorded it.
@@ -369,13 +539,34 @@ model Plan {
   group         Group?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
   revisions     PlanRevision[] @relation("PlanRevisions")
   currentRevision PlanRevision? @relation("CurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
-  publications  Publication[]
+  /// Explicit read/edit grants on this draft. Default is none: M5-B Option B
+  /// keeps drafts private until their owner shares one.
+  editors      PlanEditor[]
+  publications Publication[]
 
   @@index([ownerId])
   @@index([groupId])
   // One planning request can back at most one plan. PostgreSQL allows many
   // NULLs, so every unmeasured (legacy) plan keeps working.
   @@unique([requestId])
+}
+
+/// One explicit read/edit grant on one plan for one member (M5-B Option B).
+///
+/// The pair is the primary key: a repeated grant is idempotent and a member
+/// cannot hold two grants for the same draft. Membership is deliberately not
+/// copied here - leaving the group must remove access even if a stale grant
+/// row remains. No email or name is stored.
+model PlanEditor {
+  planId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([planId, userId])
+  @@index([userId])
 }
 
 /// One planning request the server minted, and the mode it was opened in.

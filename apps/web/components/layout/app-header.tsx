@@ -8,6 +8,8 @@ const NAV = [
   { href: "/places", label: "Khám phá" },
   { href: "/groups", label: "Nhóm" },
   { href: "/plan", label: "Lập lịch trình" },
+  { href: "/posts", label: "Bài đăng" },
+  { href: "/companions", label: "Bạn đồng hành" },
   { href: "/profile", label: "Sở thích" },
 ] as const;
 
@@ -26,7 +28,14 @@ const NAV = [
 export function AppHeader() {
   return (
     <header className="sticky top-0 z-10 border-b border-border/70 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-6 px-4">
+      {/*
+        The row wraps on narrow screens: the wordmark and the controls share
+        the first line and the nav takes a full line of its own below them
+        (`order-last`). Without wrapping, the five nav links plus the controls
+        are wider than a 390 px viewport and push the whole document sideways.
+        Every destination stays visible; nothing is hidden behind a menu.
+      */}
+      <div className="mx-auto flex min-h-16 w-full max-w-6xl flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2">
         <Link href="/" className="group flex items-center gap-2.5">
           <span
             aria-hidden="true"
@@ -40,7 +49,10 @@ export function AppHeader() {
           </span>
         </Link>
 
-        <nav aria-label="Điều hướng chính" className="flex items-center gap-1">
+        <nav
+          aria-label="Điều hướng chính"
+          className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:w-auto"
+        >
           {NAV.map((item) => (
             <Link
               key={item.href}

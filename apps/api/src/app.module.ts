@@ -10,6 +10,8 @@ import { ProblemReportsModule } from './problem-reports/problem-reports.module.j
 import { ProfileModule } from './profile/profile.module.js';
 import { SavedPlacesModule } from './saved-places/saved-places.module.js';
 import { CheckInsModule } from './check-ins/check-ins.module.js';
+import { PostsModule } from './posts/posts.module.js';
+import { CompanionsModule } from './companions/companions.module.js';
 
 @Module({
   imports: [
@@ -19,6 +21,8 @@ import { CheckInsModule } from './check-ins/check-ins.module.js';
     ProfileModule,
     SavedPlacesModule,
     CheckInsModule,
+    PostsModule,
+    CompanionsModule,
     ProblemReportsModule,
     AgentModule,
     ObservabilityModule,

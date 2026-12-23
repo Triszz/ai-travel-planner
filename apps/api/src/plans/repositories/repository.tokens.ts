@@ -7,6 +7,9 @@ export const PUBLICATION_REPOSITORY = Symbol('PUBLICATION_REPOSITORY');
 export const GROUP_REPOSITORY = Symbol('GROUP_REPOSITORY');
 export const GROUP_MEMBER_REPOSITORY = Symbol('GROUP_MEMBER_REPOSITORY');
 
+/** The explicit editor grants of one draft. */
+export const PLAN_EDITOR_REPOSITORY = Symbol('PLAN_EDITOR_REPOSITORY');
+
 /** The server's record of the planning requests it minted. */
 export const PLANNING_REQUEST_REPOSITORY = Symbol(
   'PLANNING_REQUEST_REPOSITORY',

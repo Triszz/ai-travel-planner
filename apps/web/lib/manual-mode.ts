@@ -58,6 +58,43 @@ export interface ManualDay {
   readonly stops: readonly ManualStop[];
 }
 
+/**
+ * Moves one stop to a position, for both the arrow buttons and drag-and-drop.
+ *
+ * The two controls share this one function, so they cannot produce different
+ * orders. It returns the same array when the move is a no-op or the input is
+ * invalid (unknown key, non-integer or out-of-range position, drop on itself),
+ * and otherwise a new array with the same stops, each exactly once.
+ */
+export function moveStopTo(
+  stops: readonly ManualStop[],
+  fromKey: string,
+  toIndex: number,
+): readonly ManualStop[] {
+  const from = stops.findIndex((stop) => stop.key === fromKey);
+
+  if (from === -1 || !Number.isInteger(toIndex) || toIndex < 0) {
+    return stops;
+  }
+
+  const to = Math.min(toIndex, stops.length - 1);
+
+  if (to === from) {
+    return stops;
+  }
+
+  const next = [...stops];
+  const [moved] = next.splice(from, 1);
+
+  if (moved === undefined) {
+    return stops;
+  }
+
+  next.splice(to, 0, moved);
+
+  return next.length === stops.length ? next : stops;
+}
+
 /** A `HH:MM` clock value, `00:00` to `23:59`. */
 export function isClock(value: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);

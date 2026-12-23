@@ -59,9 +59,9 @@ function fallbackPlace(placeId: string): CandidatePlace {
  * Confirmation 1: the user reviews, keeps or removes candidate stops and
  * edits their times.
  *
- * Only the owner can open this page: the API answers anyone else with the
- * uniform 404, which `requireDraft` turns into `notFound()`. Nothing is shared
- * here, and the draft is left untouched until the form is submitted.
+ * The owner or an explicitly granted editor can open this page: the API
+ * answers anyone else with the uniform 404, which `requireDraft` turns into
+ * `notFound()`. The draft is left untouched until the form is submitted.
  */
 export default async function CandidatesPage({
   params,

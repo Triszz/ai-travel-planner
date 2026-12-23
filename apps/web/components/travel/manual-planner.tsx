@@ -5,6 +5,7 @@ import { useActionState, useState } from "react";
 import {
   addMinutes,
   manualProblems,
+  moveStopTo,
   scheduleTotal,
   stopProblem,
 } from "../../lib/manual-mode";
@@ -24,6 +25,7 @@ import { Card } from "../ui/card";
 import { Field } from "../ui/field";
 import { Input, Select } from "../ui/input";
 import { SubmitButton } from "../ui/submit-button";
+import { cn } from "../../lib/cn";
 
 /**
  * The Manual Mode planner.
@@ -146,22 +148,44 @@ export function ManualPlanner({
     setDays((current) =>
       current.map((day) => {
         const index = day.stops.findIndex((stop) => stop.key === stopKey);
-        const target = index + direction;
 
-        if (index === -1 || target < 0 || target >= day.stops.length) {
+        if (index === -1) {
           return day;
         }
 
-        const stops = [...day.stops];
-        const [moved] = stops.splice(index, 1);
+        const stops = moveStopTo(day.stops, stopKey, index + direction);
 
-        if (moved === undefined) {
+        return stops === day.stops ? day : { ...day, stops };
+      }),
+    );
+  };
+
+  // Drag-and-drop is one more control over the same draft state: it calls the
+  // same `moveStopTo` as the arrows, and never submits or stores anything.
+  const [drag, setDrag] = useState<{
+    readonly date: string;
+    readonly key: string;
+    readonly over: number | null;
+  } | null>(null);
+
+  const dropStop = (date: string, toIndex: number) => {
+    const source = drag;
+
+    setDrag(null);
+
+    if (source === null || source.date !== date) {
+      return;
+    }
+
+    setDays((current) =>
+      current.map((day) => {
+        if (day.date !== date) {
           return day;
         }
 
-        stops.splice(target, 0, moved);
+        const stops = moveStopTo(day.stops, source.key, toIndex);
 
-        return { ...day, stops };
+        return stops === day.stops ? day : { ...day, stops };
       }),
     );
   };
@@ -296,6 +320,29 @@ export function ManualPlanner({
                     onChange={(change) => updateStop(stop.key, change)}
                     onRemove={() => removeStop(stop.key)}
                     onMove={(direction) => moveStop(stop.key, direction)}
+                    dragState={
+                      drag === null
+                        ? "idle"
+                        : drag.key === stop.key
+                          ? "dragging"
+                          : drag.date === day.date && drag.over === position
+                            ? "over"
+                            : "idle"
+                    }
+                    onDragStart={() =>
+                      setDrag({ date: day.date, key: stop.key, over: null })
+                    }
+                    onDragOverItem={() =>
+                      setDrag((current) =>
+                        current === null || current.date !== day.date
+                          ? current
+                          : current.over === position
+                            ? current
+                            : { ...current, over: position },
+                      )
+                    }
+                    onDropItem={() => dropStop(day.date, position)}
+                    onDragEnd={() => setDrag(null)}
                   />
                 ))}
               </ol>
@@ -364,6 +411,11 @@ function StopEditor({
   onChange,
   onRemove,
   onMove,
+  dragState,
+  onDragStart,
+  onDragOverItem,
+  onDropItem,
+  onDragEnd,
 }: {
   stop: ManualStop;
   position: number;
@@ -373,15 +425,59 @@ function StopEditor({
   onChange: (change: (stop: ManualStop) => ManualStop) => void;
   onRemove: () => void;
   onMove: (direction: -1 | 1) => void;
+  /** Visual drag state; also announced in text, never by colour alone. */
+  dragState: "idle" | "dragging" | "over";
+  onDragStart: () => void;
+  onDragOverItem: () => void;
+  onDropItem: () => void;
+  onDragEnd: () => void;
 }) {
   const problem = stopProblem(stop);
   const [defaultMember] = members;
 
   return (
-    <li className="rounded-lg border border-border bg-surface p-3 shadow-soft sm:p-4">
+    <li
+      // The whole card is the drag handle and the drop target. Only the
+      // gestures live here: the order change itself goes through the same
+      // `moveStopTo` as the arrow buttons.
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "move";
+        // Firefox needs data set, or the drag never starts.
+        event.dataTransfer.setData("text/plain", stop.key);
+        onDragStart();
+      }}
+      onDragOver={(event) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        onDragOverItem();
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        onDropItem();
+      }}
+      onDragEnd={onDragEnd}
+      className={cn(
+        "rounded-lg border bg-surface p-3 shadow-soft sm:p-4",
+        dragState === "dragging" && "border-dashed border-primary opacity-60",
+        dragState === "over" && "border-primary ring-2 ring-primary/40",
+        dragState === "idle" && "border-border",
+      )}
+    >
       <div className="flex flex-wrap items-start gap-2">
-        <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-surface-muted text-xs font-semibold text-muted-foreground tabular-nums">
+        <span
+          aria-hidden="true"
+          title="Kéo để đổi thứ tự"
+          className="mt-0.5 grid size-6 shrink-0 cursor-grab place-items-center rounded-full bg-surface-muted text-xs font-semibold text-muted-foreground tabular-nums"
+        >
           {position}
+        </span>
+        <span className="sr-only" aria-live="polite">
+          {dragState === "dragging"
+            ? `Đang kéo điểm dừng ${position}.`
+            : dragState === "over"
+              ? `Thả để đặt vào vị trí ${position}.`
+              : ""}
         </span>
         <div className="min-w-0 flex-1">
           <p className="break-words font-medium">{stop.placeName}</p>
@@ -551,7 +647,7 @@ function StopEditor({
         <div className="flex shrink-0 flex-col gap-1">
           <button
             type="button"
-            aria-label="Lên"
+            aria-label={`Di chuyển ${stop.placeName} lên`}
             className="rounded-md border border-border px-2 py-1 text-xs"
             onClick={() => onMove(-1)}
           >
@@ -559,7 +655,7 @@ function StopEditor({
           </button>
           <button
             type="button"
-            aria-label="Xuống"
+            aria-label={`Di chuyển ${stop.placeName} xuống`}
             className="rounded-md border border-border px-2 py-1 text-xs"
             onClick={() => onMove(1)}
           >

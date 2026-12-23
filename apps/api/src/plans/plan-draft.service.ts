@@ -5,8 +5,11 @@ import {
   calculateBudget,
   BudgetCalculationError,
 } from './domain/budget-calculator.js';
+import type { UserDirectory } from '../auth/users/user-directory.js';
 import type { BudgetResult } from './domain/budget-calculator.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
+import type { GroupMember } from './domain/group-member.js';
+import type { PlanEditor } from './domain/plan-editor.js';
 import type { Plan, PlanMode } from './domain/plan.js';
 import type { PlanRevision } from './domain/plan-revision.js';
 import type { JsonValue } from './domain/json-value.js';
@@ -15,23 +18,27 @@ import { isPlanId } from './plan-id.js';
 import type { PlanningRequestRepository } from './repositories/planning-request.repository.js';
 import type { CreatePlanInput, UpdatePlanInput } from './plan-draft.request.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
+import type { PlanEditorRepository } from './repositories/plan-editor.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
 import type { PublicationRepository } from './repositories/publication.repository.js';
 
 /**
- * The private draft between the agent run and Save.
+ * The draft between the agent run and Save.
  *
- * A draft is an ordinary plan revision with `status: 'draft'`. The owner is the
- * only caller who can read or edit it; a group member, or anyone else, gets the
- * same `404 plan-not-found` as for a plan that does not exist, so nothing about
- * another user's draft leaks (see `docs/DECISIONS.md`, M5-A .. M5-C).
+ * A draft is an ordinary plan revision with `status: 'draft'`. Drafts are
+ * private by default: the owner may read/edit, and a non-owner may do so only
+ * with an explicit per-plan grant and current active membership in the plan's
+ * group (M5-B Option B). Everyone else gets the same `404 plan-not-found` as
+ * for a plan that does not exist. Publication stays owner-only (M5-A .. M5-C).
  */
 
 export interface PlanDraftView {
   readonly planId: string;
   readonly groupId: string | null;
+  /** owner for the plan owner, editor for an explicit grant holder. */
+  readonly access: 'owner' | 'editor';
   readonly status: Plan['status'];
   readonly revision: number;
   readonly etag: string;
@@ -75,12 +82,26 @@ export interface GroupPublicationView {
   readonly cost: PublishedCost | null;
 }
 
+export interface PlanEditorView {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly status: GroupMember['status'];
+  readonly createdAt: string;
+}
+
+export interface PlanEditorsView {
+  readonly planId: string;
+  readonly editors: readonly PlanEditorView[];
+}
+
 export interface PlanDraftDependencies {
   readonly plans: PlanRepository;
   readonly revisions: PlanRevisionRepository;
   readonly publications: PublicationRepository;
   readonly groups: GroupRepository;
   readonly groupMembers: GroupMemberRepository;
+  readonly planEditors: PlanEditorRepository;
+  readonly users: UserDirectory;
   readonly budgetData: BudgetDataProvider;
   readonly planningRequests: PlanningRequestRepository;
 }
@@ -114,6 +135,22 @@ function groupNotFound(): ProblemDetailsException {
     detail: 'The group does not exist or you are not an active member of it.',
   });
 }
+
+function planStateConflict(
+  detail: string,
+  state: 'PLAN_ARCHIVED' | 'PLAN_DELETED',
+): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 409,
+    type: 'plan-state-conflict',
+    code: 'PLAN_STATE_CONFLICT',
+    title: 'Conflict',
+    detail,
+    extensions: { state },
+  });
+}
+
+const UNKNOWN_DISPLAY_NAME = 'Unknown user';
 
 /**
  * The strong ETag of a revision.
@@ -195,13 +232,13 @@ export class PlanDraftService {
       throw error;
     }
 
-    return this.toView(plan, revision);
+    return this.toView(plan, revision, userId);
   }
 
   async get(userId: string, planId: string): Promise<PlanDraftView> {
     const { plan, revision } = await this.requireOwnedPlan(userId, planId);
 
-    return this.toView(plan, revision);
+    return this.toView(plan, revision, userId);
   }
 
   /**
@@ -334,7 +371,95 @@ export class PlanDraftService {
       });
     }
 
-    return this.toView(updatedPlan, nextRevision);
+    return this.toView(updatedPlan, nextRevision, userId);
+  }
+
+  /** The owner's current editor grants, with the members' current status. */
+  async listEditors(userId: string, planId: string): Promise<PlanEditorsView> {
+    const plan = await this.requireOwnedEditablePlan(userId, planId);
+    const grants = await this.dependencies.planEditors.findByPlanId(plan.id);
+    const members = await this.dependencies.groupMembers.findByGroupId(
+      plan.groupId ?? '',
+    );
+    const users = await this.dependencies.users.findByIds(
+      grants.map((grant) => grant.userId),
+    );
+    const names = new Map(users.map((user) => [user.id, user.displayName]));
+    const statuses = new Map(
+      members.map((member) => [member.userId, member.status]),
+    );
+
+    return {
+      planId: plan.id,
+      editors: grants.map((grant) => ({
+        userId: grant.userId,
+        displayName: names.get(grant.userId) ?? UNKNOWN_DISPLAY_NAME,
+        status: statuses.get(grant.userId) ?? 'inactive',
+        createdAt: grant.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  /**
+   * Grants one active member access to one draft. Returns `null` when the
+   * grant already existed, so the controller can answer idempotently.
+   */
+  async grantEditor(
+    userId: string,
+    planId: string,
+    targetUserId: string,
+  ): Promise<PlanEditor | null> {
+    const plan = await this.requireOwnedEditablePlan(userId, planId);
+
+    if (targetUserId === userId || plan.groupId === null) {
+      throw planNotFound();
+    }
+
+    const group = await this.dependencies.groups.findById(plan.groupId);
+
+    if (group === null) {
+      throw planNotFound();
+    }
+
+    const member = await this.dependencies.groupMembers.findByGroupAndUser(
+      plan.groupId,
+      targetUserId,
+    );
+
+    if (!member || member.status !== 'active') {
+      throw planNotFound();
+    }
+
+    const existing = await this.dependencies.planEditors.findByPlanAndUser(
+      plan.id,
+      targetUserId,
+    );
+
+    if (existing) {
+      return null;
+    }
+
+    const granted = await this.dependencies.planEditors.create({
+      planId: plan.id,
+      userId: targetUserId,
+    });
+
+    if (!granted) {
+      throw planNotFound();
+    }
+
+    return granted;
+  }
+
+  /** Revokes one grant. Always succeeds for an owner, even if no row exists. */
+  async revokeEditor(
+    userId: string,
+    planId: string,
+    targetUserId: string,
+  ): Promise<void> {
+    await this.requireOwnedEditablePlan(userId, planId);
+
+    await this.dependencies.planEditors.delete(planId, targetUserId);
   }
 
   /** The group's published schedules, for its current active members only. */
@@ -371,6 +496,7 @@ export class PlanDraftService {
     groupId: string,
   ): Promise<void> {
     const group = await this.dependencies.groups.findById(groupId);
+
     const member = await this.dependencies.groupMembers.findByGroupAndUser(
       groupId,
       userId,
@@ -384,8 +510,10 @@ export class PlanDraftService {
   /**
    * The plan and its current revision, or the uniform 404.
    *
-   * Ownership is checked before anything about the plan is revealed, so a
-   * non-owner learns nothing, not even whether the plan exists.
+   * The shared draft rule is centralized here: the owner is always allowed;
+   * another caller needs both an active grant for this plan and a still-active
+   * membership in the plan's group. All three conditions are re-read on every
+   * request, so revocation and leaving the group take effect immediately.
    */
   private async requireOwnedPlan(
     userId: string,
@@ -397,8 +525,29 @@ export class PlanDraftService {
 
     const plan = await this.dependencies.plans.findById(planId);
 
-    if (!plan || plan.ownerId !== userId) {
+    if (!plan) {
       throw planNotFound();
+    }
+
+    if (plan.ownerId !== userId) {
+      if (plan.groupId === null) {
+        throw planNotFound();
+      }
+
+      const group = await this.dependencies.groups.findById(plan.groupId);
+      const membership =
+        await this.dependencies.groupMembers.findByGroupAndUser(
+          plan.groupId,
+          userId,
+        );
+      const grant = await this.dependencies.planEditors.findByPlanAndUser(
+        plan.id,
+        userId,
+      );
+
+      if (!group || !membership || membership.status !== 'active' || !grant) {
+        throw planNotFound();
+      }
     }
 
     const revision = await this.dependencies.revisions.findById(
@@ -412,13 +561,40 @@ export class PlanDraftService {
     return { plan, revision };
   }
 
+  /** Owner-only plan lookup for grant administration. */
+  private async requireOwnedEditablePlan(
+    userId: string,
+    planId: string,
+  ): Promise<Plan> {
+    if (!isPlanId(planId)) {
+      throw invalidPlanId();
+    }
+
+    const plan = await this.dependencies.plans.findById(planId);
+
+    if (!plan || plan.ownerId !== userId) {
+      throw planNotFound();
+    }
+
+    if (plan.status === 'archived' || plan.status === 'deleted') {
+      throw planStateConflict(
+        'The plan is not in a state that allows editing.',
+        plan.status === 'archived' ? 'PLAN_ARCHIVED' : 'PLAN_DELETED',
+      );
+    }
+
+    return plan;
+  }
+
   private async toView(
     plan: Plan,
     revision: PlanRevision,
+    callerId: string,
   ): Promise<PlanDraftView> {
     return {
       planId: plan.id,
       groupId: plan.groupId,
+      access: plan.ownerId === callerId ? 'owner' : 'editor',
       status: plan.status,
       revision: revision.revisionNumber,
       etag: revision.etag,

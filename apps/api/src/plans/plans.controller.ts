@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Inject,
   Param,
   Patch,
@@ -15,6 +17,7 @@ import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
+import { callerId } from '../groups/caller-id.js';
 
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
@@ -37,6 +40,12 @@ import {
   parseUpdatePlanBody,
   PlanDraftRequestError,
 } from './plan-draft.request.js';
+import {
+  grantCreated,
+  isPlanEditorId,
+  parsePlanEditorBody,
+  PlanEditorRequestError,
+} from './plan-editor.request.js';
 import { isPlanId, isStrongEtag } from './plan-id.js';
 import type { TelemetryRecorder } from '../observability/recorder.js';
 import {
@@ -112,7 +121,7 @@ export class PlansController {
     return draft;
   }
 
-  /** `GET /api/v1/plans/:planId`: the owner's draft with its ETag. */
+  /** `GET /api/v1/plans/:planId`: the draft with its ETag for an authorized caller. */
   @Get(':planId')
   async getDraft(
     @Req() request: Request,
@@ -187,6 +196,79 @@ export class PlansController {
     response.setHeader('ETag', draft.etag);
 
     return draft;
+  }
+
+  /** `GET /api/v1/plans/:planId/editors`: the owner's grant list. */
+  @Get(':planId/editors')
+  async listEditors(@Req() request: Request, @Param('planId') planId: string) {
+    return this.planDrafts.listEditors(callerId(request), planId);
+  }
+
+  /** `POST /api/v1/plans/:planId/editors`: grant one eligible member access. */
+  @Post(':planId/editors')
+  async grantEditor(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('planId') planId: string,
+    @Body() body: unknown,
+  ) {
+    let input;
+
+    try {
+      input = parsePlanEditorBody(body);
+    } catch (error) {
+      if (error instanceof PlanEditorRequestError) {
+        throw new ProblemDetailsException(error.problem);
+      }
+
+      throw error;
+    }
+
+    const granted = await this.planDrafts.grantEditor(
+      callerId(request),
+      planId,
+      input.userId,
+    );
+
+    const representation = granted
+      ? grantCreated(granted)
+      : {
+          planId,
+          userId: input.userId,
+        };
+
+    if (granted) {
+      response
+        .status(201)
+        .set(
+          'Location',
+          `/api/v1/plans/${planId}/editors/${encodeURIComponent(input.userId)}`,
+        );
+    }
+
+    return representation;
+  }
+
+  /** `DELETE /api/v1/plans/:planId/editors/:userId`: revoke one grant. */
+  @Delete(':planId/editors/:userId')
+  @HttpCode(204)
+  async revokeEditor(
+    @Req() request: Request,
+    @Param('planId') planId: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    if (!isPlanEditorId(userId)) {
+      throw new ProblemDetailsException({
+        status: 400,
+        type: 'invalid-editor-id',
+        code: 'INVALID_EDITOR_ID',
+        title: 'Bad Request',
+        detail: 'userId must be a valid UUID.',
+        extensions: { field: 'userId' },
+      });
+    }
+
+    await this.planDrafts.revokeEditor(callerId(request), planId, userId);
   }
 
   private validateRequest(

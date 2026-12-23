@@ -26,12 +26,14 @@ import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
 import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
 import { PrismaPlanRevisionRepository } from './repositories/prisma/prisma-plan-revision.repository.js';
 import { PrismaPublicationRepository } from './repositories/prisma/prisma-publication.repository.js';
+import { PrismaPlanEditorRepository } from './repositories/prisma/prisma-plan-editor.repository.js';
 import { MenuItemPricedItemProvider } from './repositories/prisma/menu-item-priced-item.provider.js';
 import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
 import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
 
 import {
   PLAN_REPOSITORY,
+  PLAN_EDITOR_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
 } from './repositories/repository.tokens.js';
@@ -56,11 +58,14 @@ import { PrismaPlanningRequestRepository } from './repositories/prisma/prisma-pl
 import type { PricedItemProvider } from './domain/priced-item-provider.js';
 import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
 import type { PublicationRepository } from './repositories/publication.repository.js';
+import type { PlanEditorRepository } from './repositories/plan-editor.repository.js';
 
 import { DefaultPlanValidator } from './domain/plan-validator.impl.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
 import type { PlanRuleSources } from './domain/plan-validator.js';
 import { PlanDraftService } from './plan-draft.service.js';
+import { USER_REPOSITORY } from '../auth/users/user.repository.js';
+import type { UserDirectory } from '../auth/users/user-directory.js';
 
 /**
  * The trusted sources the M6 rules read at Save.
@@ -113,6 +118,12 @@ function defaultDataDir(): string {
       provide: PUBLICATION_REPOSITORY,
       useFactory: (provider: PrismaClientProvider): PublicationRepository =>
         new PrismaPublicationRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
+    },
+    {
+      provide: PLAN_EDITOR_REPOSITORY,
+      useFactory: (provider: PrismaClientProvider): PlanEditorRepository =>
+        new PrismaPlanEditorRepository(provider.getClientSource()),
       inject: [PrismaClientProvider],
     },
     {
@@ -219,6 +230,8 @@ function defaultDataDir(): string {
         publications: PublicationRepository,
         groups: GroupRepository,
         groupMembers: GroupMemberRepository,
+        planEditors: PlanEditorRepository,
+        users: UserDirectory,
         budgetData: BudgetDataProvider,
         planningRequests: PlanningRequestRepository,
       ) =>
@@ -228,6 +241,8 @@ function defaultDataDir(): string {
           publications,
           groups,
           groupMembers,
+          planEditors,
+          users,
           budgetData,
           planningRequests,
         }),
@@ -237,6 +252,8 @@ function defaultDataDir(): string {
         PUBLICATION_REPOSITORY,
         GROUP_REPOSITORY,
         GROUP_MEMBER_REPOSITORY,
+        PLAN_EDITOR_REPOSITORY,
+        USER_REPOSITORY,
         BUDGET_DATA_PROVIDER,
         PLANNING_REQUEST_REPOSITORY,
       ],

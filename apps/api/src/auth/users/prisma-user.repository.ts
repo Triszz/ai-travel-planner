@@ -25,6 +25,8 @@ function toUser(row: User): User {
     email: row.email,
     displayName: row.displayName,
     passwordHash: row.passwordHash,
+    accountType: row.accountType,
+    adminRole: row.adminRole,
     createdAt: row.createdAt,
   };
 }
@@ -37,13 +39,26 @@ export class PrismaUserRepository implements UserRepository, UserDirectory {
       // The id and the date are chosen by Prisma and the database, never by
       // the caller. The unique index on `email` is the final guard against two
       // registrations of the same address at the same time.
-      const row = await this.clientSource().user.create({
-        data: {
-          email: user.email,
-          displayName: user.displayName,
-          passwordHash: user.passwordHash,
-        },
-      });
+      const data: {
+        email: NewUser['email'];
+        displayName: NewUser['displayName'];
+        passwordHash: NewUser['passwordHash'];
+        accountType?: NewUser['accountType'];
+        adminRole?: NewUser['adminRole'];
+      } = {
+        email: user.email,
+        displayName: user.displayName,
+        passwordHash: user.passwordHash,
+      };
+
+      if (user.accountType !== undefined) {
+        data.accountType = user.accountType;
+      }
+      if (user.adminRole !== undefined) {
+        data.adminRole = user.adminRole;
+      }
+
+      const row = await this.clientSource().user.create({ data });
 
       return toUser(row);
     } catch (error) {

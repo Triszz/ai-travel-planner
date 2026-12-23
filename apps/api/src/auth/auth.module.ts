@@ -22,10 +22,19 @@ import {
   USER_REPOSITORY,
   type UserRepository,
 } from './users/user.repository.js';
+import {
+  ACCOUNT_PROVISIONING,
+  ACCOUNT_SECRET_VERIFIER,
+  ACCOUNT_PROVISIONING_SECRET_ENV,
+} from './accounts/account.js';
+import { AccountsController } from './accounts/accounts.controller.js';
+import { AccountService } from './accounts/account.service.js';
+import { createAccountSecretVerifier } from './accounts/account-secret.js';
+import type { AccountUserReader } from './accounts/account.service.js';
 
 @Module({
   imports: [DatabaseModule],
-  controllers: [AuthController],
+  controllers: [AuthController, AccountsController],
   providers: [
     {
       provide: USER_REPOSITORY,
@@ -49,6 +58,21 @@ import {
       useFactory: (users: UserRepository, issuer: AccessTokenIssuer) =>
         new AuthService({ users, hasher: scryptPasswordHasher, issuer }),
       inject: [USER_REPOSITORY, ACCESS_TOKEN_ISSUER],
+    },
+    {
+      provide: ACCOUNT_SECRET_VERIFIER,
+      useFactory: () =>
+        createAccountSecretVerifier(
+          process.env[ACCOUNT_PROVISIONING_SECRET_ENV],
+        ),
+    },
+    {
+      provide: ACCOUNT_PROVISIONING,
+      useFactory: (
+        users: UserRepository & AccountUserReader,
+        secrets: ReturnType<typeof createAccountSecretVerifier>,
+      ) => new AccountService(users, scryptPasswordHasher, secrets),
+      inject: [USER_REPOSITORY, ACCOUNT_SECRET_VERIFIER],
     },
     {
       provide: ACCESS_TOKEN_VERIFIER,
@@ -76,6 +100,11 @@ import {
       },
     },
   ],
-  exports: [ACCESS_TOKEN_VERIFIER, USER_REPOSITORY],
+  exports: [
+    ACCESS_TOKEN_VERIFIER,
+    USER_REPOSITORY,
+    ACCOUNT_PROVISIONING,
+    ACCOUNT_SECRET_VERIFIER,
+  ],
 })
 export class AuthModule {}

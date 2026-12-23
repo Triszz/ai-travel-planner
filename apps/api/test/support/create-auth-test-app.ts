@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose';
 
 import { AppModule } from '../../src/app.module.js';
+import { InMemoryPostRepository } from '../../src/posts/in-memory-post.repository.js';
+import { POST_REPOSITORY } from '../../src/posts/post.repository.js';
 import { InMemoryUserRepository } from '../../src/auth/users/in-memory-user.repository.js';
 import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
 import { CLOCK } from '../../src/common/clock.js';
@@ -15,6 +17,7 @@ import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.
 import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
 import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
 import { InMemoryPublicationRepository } from '../../src/plans/repositories/in-memory/in-memory-publication.repository.js';
+import { InMemoryPlanEditorRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-editor.repository.js';
 import { InMemoryPricedItemProvider } from '../../src/plans/repositories/in-memory/in-memory-priced-item.provider.js';
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
 import { InMemoryMemberProfileRepository } from '../../src/profile/in-memory-member-profile.repository.js';
@@ -22,6 +25,7 @@ import { MEMBER_PROFILE_REPOSITORY } from '../../src/profile/member-profile.repo
 import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
 import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import {
+  PLAN_EDITOR_REPOSITORY,
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
@@ -74,13 +78,38 @@ export async function createAuthTestApp(
   const groupStore = new InMemoryGroupStore();
   const inviteStore = new InMemoryInviteStore();
   groupStore.invites = inviteStore;
+  const users = new InMemoryUserRepository();
+  // The protected-endpoint contract signs valid control tokens with subject
+  // `user-1`. Posts now resolve roles from stored account data, so the harness
+  // supplies that one test identity without changing the JWT test contract.
+  const findByIds = users.findByIds.bind(users);
+  users.findByIds = async (ids: string[]) => {
+    const found = await findByIds(ids);
+
+    if (!ids.includes('user-1') || found.some((user) => user.id === 'user-1')) {
+      return found;
+    }
+
+    return [
+      ...found,
+      {
+        id: 'user-1',
+        email: 'user-1@example.com',
+        displayName: 'Test user',
+        passwordHash: 'test:hash',
+        accountType: 'MEMBER' as const,
+        adminRole: 'NONE' as const,
+        createdAt: new Date(0),
+      },
+    ];
+  };
   const clock = new TestClock();
   const store = new InMemoryStore();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(USER_REPOSITORY)
-    .useValue(new InMemoryUserRepository())
+    .useValue(users)
     .overrideProvider(GROUP_STORE)
     .useValue(groupStore)
     .overrideProvider(INVITE_STORE)
@@ -97,6 +126,8 @@ export async function createAuthTestApp(
     .useValue(new InMemoryPlanRevisionRepository(store))
     .overrideProvider(PUBLICATION_REPOSITORY)
     .useValue(new InMemoryPublicationRepository(store))
+    .overrideProvider(PLAN_EDITOR_REPOSITORY)
+    .useValue(new InMemoryPlanEditorRepository(store))
     .overrideProvider(PRICED_ITEM_PROVIDER)
     .useValue(new InMemoryPricedItemProvider(store))
     // Profiles are persisted in PostgreSQL in production; this harness has no
@@ -106,7 +137,11 @@ export async function createAuthTestApp(
     // Run ownership is a PostgreSQL row in production; in memory here, so the
     // HTTP tests still need no database.
     .overrideProvider(PLANNING_RUN_REPOSITORY)
-    .useValue(new InMemoryPlanningRunRepository());
+    .useValue(new InMemoryPlanningRunRepository())
+    // Post persistence is PostgreSQL in production; in memory here so no
+    // DATABASE_URL is needed for the real JWT + guard HTTP tests.
+    .overrideProvider(POST_REPOSITORY)
+    .useValue(new InMemoryPostRepository());
 
   for (const override of options.overrides ?? []) {
     moduleFixture.overrideProvider(override.token).useValue(override.value);
@@ -139,6 +174,7 @@ export async function createAuthTestApp(
     groupStore,
     inviteStore,
     clock,
+    users,
     publicKey,
     privateKey,
     issuer: TEST_JWT_ISSUER,

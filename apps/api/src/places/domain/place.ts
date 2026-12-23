@@ -1,4 +1,5 @@
 import type { OpeningHours } from './opening-hours.js';
+import type { PlacePhoto } from './place-photo.js';
 
 /** The category taxonomy published by the shared dataset. */
 export const PLACE_CATEGORIES = [
@@ -99,6 +100,12 @@ export interface Place {
    */
   readonly openingHours: OpeningHours | null;
   readonly openingHoursNote: string | null;
+  /**
+   * Photographs of this place, only when the source dataset records a
+   * trustworthy public file page. Empty when no safe source exists. The photo
+   * index decorates places after parsing, so parsers and fixtures may omit it.
+   */
+  readonly photos?: readonly PlacePhoto[];
   readonly interests: readonly string[];
   readonly sources: readonly PlaceSource[];
 }

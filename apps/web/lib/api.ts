@@ -36,6 +36,14 @@ export interface OpeningStatus {
   readonly closesAtMinute: number | null;
 }
 
+/** A verified external photograph reference from the shared dataset. */
+export interface PlacePhoto {
+  readonly page: string;
+  readonly author: string;
+  readonly license: string;
+  readonly licenseUrl: string | null;
+}
+
 /** A place as returned by the search endpoint. */
 export interface PlaceSummary {
   readonly id: string;
@@ -54,6 +62,7 @@ export interface PlaceSummary {
   readonly priceLevel: number;
   readonly typicalDurationMin: number;
   readonly openingHoursNote: string | null;
+  readonly photos: readonly PlacePhoto[];
   readonly interests: readonly string[];
   readonly sources: readonly { url: string; covers: readonly string[] }[];
   readonly openingStatus?: OpeningStatus;
@@ -150,11 +159,31 @@ export type CostPreview =
 export interface PlanDraft {
   readonly planId: string;
   readonly groupId: string | null;
+  /**
+   * owner when the caller owns the plan, editor when an explicit per-plan
+   * grant authorized this read. The API derives it from the session; it is not
+   * a client-supplied role and does not grant Save or grant-administration.
+   */
+  readonly access: "owner" | "editor";
   readonly status: string;
   readonly revision: number;
   readonly etag: string;
   readonly schedule: Schedule;
   readonly cost: CostPreview;
+}
+
+/** One current editor grant, as returned to the plan owner. */
+export interface PlanEditorView {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly status: string;
+  readonly createdAt: string;
+}
+
+/** The owner-only current grant list of one plan. */
+export interface PlanEditorsView {
+  readonly planId: string;
+  readonly editors: readonly PlanEditorView[];
 }
 
 /** The cost frozen into a saved schedule at the moment it was saved. */
@@ -701,6 +730,65 @@ export async function updateDraft(
   }
 
   return (await response.json()) as PlanDraft;
+}
+
+/** GET /plans/:planId/editors: the owner's per-plan grants. */
+export async function listPlanEditors(
+  token: string,
+  planId: string,
+): Promise<PlanEditorsView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as PlanEditorsView;
+}
+
+/**
+ * POST /plans/:planId/editors: grants one active group member draft access.
+ *
+ * 200 is an idempotent replay of an existing grant; only 201 created one.
+ */
+export async function grantPlanEditor(
+  token: string,
+  planId: string,
+  userId: string,
+): Promise<{ created: boolean }> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors`,
+    authorized(token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return { created: response.status === 201 };
+}
+
+/** DELETE /plans/:planId/editors/:userId: revokes one grant. */
+export async function revokePlanEditor(
+  token: string,
+  planId: string,
+  userId: string,
+): Promise<void> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors/${encodeURIComponent(userId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
 }
 
 /** The publication returned by Save. */

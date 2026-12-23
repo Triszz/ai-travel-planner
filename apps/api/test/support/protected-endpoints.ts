@@ -32,6 +32,21 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000',
   },
   {
+    name: 'GET /plans/:planId/editors',
+    method: 'get',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000/editors',
+  },
+  {
+    name: 'POST /plans/:planId/editors',
+    method: 'post',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000/editors',
+  },
+  {
+    name: 'DELETE /plans/:planId/editors/:userId',
+    method: 'delete',
+    path: '/api/v1/plans/550e8400-e29b-41d4-a716-446655440000/editors/550e8400-e29b-41d4-a716-446655440001',
+  },
+  {
     name: 'GET /groups/:groupId/publications',
     method: 'get',
     path: '/api/v1/groups/550e8400-e29b-41d4-a716-446655440000/publications',
@@ -142,5 +157,109 @@ export const PROTECTED_ENDPOINTS: ProtectedEndpoint[] = [
     name: 'GET /places/:placeId/review-eligibility',
     method: 'get',
     path: '/api/v1/places/p001/review-eligibility',
+  },
+  {
+    name: 'GET /me/capabilities',
+    method: 'get',
+    path: '/api/v1/me/capabilities',
+  },
+  { name: 'GET /posts', method: 'get', path: '/api/v1/posts' },
+  {
+    name: 'POST /posts/moments',
+    method: 'post',
+    path: '/api/v1/posts/moments',
+  },
+  {
+    name: 'POST /posts/promotions',
+    method: 'post',
+    path: '/api/v1/posts/promotions',
+  },
+  { name: 'GET /posts/mine', method: 'get', path: '/api/v1/posts/mine' },
+  { name: 'GET /posts/pending', method: 'get', path: '/api/v1/posts/pending' },
+  {
+    name: 'GET /posts/:postId',
+    method: 'get',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000',
+  },
+  {
+    name: 'DELETE /posts/:postId',
+    method: 'delete',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000',
+  },
+  {
+    name: 'POST /posts/:postId/like',
+    method: 'post',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/like',
+  },
+  {
+    name: 'DELETE /posts/:postId/like',
+    method: 'delete',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/like',
+  },
+  {
+    name: 'GET /posts/:postId/comments',
+    method: 'get',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/comments',
+  },
+  {
+    name: 'POST /posts/:postId/comments',
+    method: 'post',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/comments',
+  },
+  {
+    name: 'DELETE /posts/:postId/comments/:commentId',
+    method: 'delete',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/comments/550e8400-e29b-41d4-a716-446655440001',
+  },
+  {
+    name: 'PUT /posts/:postId/decision',
+    method: 'put',
+    path: '/api/v1/posts/550e8400-e29b-41d4-a716-446655440000/decision',
+  },
+  { name: 'GET /companions/me', method: 'get', path: '/api/v1/companions/me' },
+  {
+    name: 'PUT /companions/me/opt-in',
+    method: 'put',
+    path: '/api/v1/companions/me/opt-in',
+  },
+  {
+    name: 'DELETE /companions/me/opt-in',
+    method: 'delete',
+    path: '/api/v1/companions/me/opt-in',
+  },
+  {
+    name: 'GET /companions/candidates',
+    method: 'get',
+    path: '/api/v1/companions/candidates',
+  },
+  {
+    name: 'GET /companions/blocks',
+    method: 'get',
+    path: '/api/v1/companions/blocks',
+  },
+  {
+    name: 'PUT /companions/blocks/:userId',
+    method: 'put',
+    path: '/api/v1/companions/blocks/550e8400-e29b-41d4-a716-446655440001',
+  },
+  {
+    name: 'DELETE /companions/blocks/:userId',
+    method: 'delete',
+    path: '/api/v1/companions/blocks/550e8400-e29b-41d4-a716-446655440001',
+  },
+  {
+    name: 'GET /companions/reports/mine',
+    method: 'get',
+    path: '/api/v1/companions/reports/mine',
+  },
+  {
+    name: 'POST /companions/reports',
+    method: 'post',
+    path: '/api/v1/companions/reports',
+  },
+  {
+    name: 'GET /companions/reports',
+    method: 'get',
+    path: '/api/v1/companions/reports',
   },
 ];

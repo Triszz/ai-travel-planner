@@ -1,14 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useActionState, useState } from "react";
 import type { FormEvent } from "react";
 
 import { formatDate } from "../../lib/format";
+import { messageForProblem } from "../../lib/problems";
 import { stopTimeProblem, weekdayOf } from "../../lib/schedule-view";
+import { Alert } from "../ui/alert";
+import { Button } from "../ui/button";
 import { PlaceImage } from "./place-image";
 import { Badge } from "../ui/badge";
 import { Input } from "../ui/input";
 import { SubmitButton } from "../ui/submit-button";
+
+type DraftEditState = {
+  readonly error: string | null;
+  readonly requiresReload: boolean;
+};
 
 /** The place information a stop card shows, loaded once per place. */
 export interface CandidatePlace {
@@ -73,7 +81,11 @@ export function CandidateEditor({
   days,
   blocking,
 }: {
-  action: (formData: FormData) => void | Promise<void>;
+  /** Bound state action returned by confirmCandidates. */
+  action: (
+    previous: DraftEditState,
+    formData: FormData,
+  ) => Promise<DraftEditState>;
   planId: string;
   etag: string;
   days: readonly CandidateDay[];
@@ -81,6 +93,10 @@ export function CandidateEditor({
   blocking: readonly string[];
 }) {
   const [errors, setErrors] = useState<Record<number, string>>({});
+  const [editState, editFormAction] = useActionState(action, {
+    error: null,
+    requiresReload: false,
+  });
 
   const stopCount = days.reduce((total, day) => total + day.stops.length, 0);
 
@@ -119,7 +135,11 @@ export function CandidateEditor({
   };
 
   return (
-    <form action={action} onSubmit={onSubmit} className="flex flex-col gap-6">
+    <form
+      action={editFormAction}
+      onSubmit={onSubmit}
+      className="flex flex-col gap-6"
+    >
       <input type="hidden" name="planId" value={planId} />
       <input type="hidden" name="etag" value={etag} />
       <input type="hidden" name="stopCount" value={stopCount} />
@@ -127,6 +147,29 @@ export function CandidateEditor({
       {days.map((day) => (
         <DaySection key={day.date} day={day} errors={errors} />
       ))}
+
+      {editState.error !== null && (
+        <Alert tone="error">
+          {messageForProblem({ status: 400, code: editState.error })}
+          {editState.requiresReload && (
+            <span className="mt-2 block">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  window.location.reload();
+                }}
+              >
+                T?i l?i b?n nh�p m?i nh?t
+              </Button>
+              <span className="ml-2 text-xs">
+                Xem l?i l?ch tr�nh r?i g?i l?i thay d?i c?a b?n.
+              </span>
+            </span>
+          )}
+        </Alert>
+      )}
 
       {blocking.length > 0 && (
         <div className="rounded-md border border-warning/40 bg-warning/8 px-4 py-3 text-sm text-warning">
