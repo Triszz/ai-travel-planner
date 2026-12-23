@@ -39,6 +39,22 @@ const JWT_ENV_NAMES = [
   'JWT_ACCESS_TTL_SECONDS',
 ] as const;
 
+/**
+ * The variables that decide where observability data lives.
+ *
+ * They are pinned to the file backend for the length of a test app, because
+ * this harness has no database. Without the pin, a developer or CI machine
+ * that exports `DATABASE_URL` silently switches the whole observability module
+ * to the PostgreSQL stores: a spec that seeds a JSONL fixture then reads from
+ * an unrelated (often migrated-but-empty) database and fails on exactly the
+ * data it wrote. The backend is decided from `process.env` inside the module
+ * factories, so it has to be pinned before the module compiles.
+ */
+const OBSERVABILITY_ENV_NAMES = [
+  'OBSERVABILITY_STORAGE',
+  'DATABASE_URL',
+] as const;
+
 export const TEST_JWT_ISSUER = 'urn:ai-travel-planner:auth';
 export const TEST_JWT_AUDIENCE = 'ai-travel-planner-api';
 
@@ -64,12 +80,21 @@ export async function createAuthTestApp(
   const previous = Object.fromEntries(
     JWT_ENV_NAMES.map((name) => [name, process.env[name]]),
   );
+  const previousObservability = Object.fromEntries(
+    OBSERVABILITY_ENV_NAMES.map((name) => [name, process.env[name]]),
+  );
 
   process.env.JWT_PUBLIC_KEY = await exportSPKI(publicKey);
   process.env.JWT_PRIVATE_KEY = await exportPKCS8(privateKey);
   process.env.JWT_ISSUER = TEST_JWT_ISSUER;
   process.env.JWT_AUDIENCE = TEST_JWT_AUDIENCE;
   delete process.env.JWT_ACCESS_TTL_SECONDS;
+  // Pinned, not inherited: this harness reads and writes JSONL files, so a
+  // `DATABASE_URL` in the developer's shell or in CI must not move it to
+  // PostgreSQL. An explicit `file` also wins over a database outside
+  // production, which is the documented rule in `observability/config.ts`.
+  process.env.OBSERVABILITY_STORAGE = 'file';
+  delete process.env.DATABASE_URL;
 
   // The HTTP tests need no database: users and groups live in memory. The
   // PostgreSQL repositories have their own integration tests. Plans are
@@ -159,6 +184,17 @@ export async function createAuthTestApp(
 
     for (const name of JWT_ENV_NAMES) {
       const value = previous[name];
+
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+
+    // Restored, so a spec cannot leak the pin into the next one.
+    for (const name of OBSERVABILITY_ENV_NAMES) {
+      const value = previousObservability[name];
 
       if (value === undefined) {
         delete process.env[name];
