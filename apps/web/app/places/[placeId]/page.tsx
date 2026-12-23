@@ -12,7 +12,9 @@ import { formatVnd } from "../../../lib/format";
 import { messageForProblem } from "../../../lib/problems";
 import { WEEKDAYS } from "../../../lib/constants";
 import { Attribution } from "../../../components/attribution";
-import { PlaceImage } from "../../../components/travel/place-image";
+import { toPlacePhotoViews } from "../../../lib/place-photos";
+import { PlaceDetailMap } from "../../../components/places/place-detail-map";
+import { PlacePhotoGallery } from "../../../components/places/place-photo-gallery";
 import { Badge } from "../../../components/ui/badge";
 import { ErrorState } from "../../../components/ui/error-state";
 import { SubmitButton } from "../../../components/ui/submit-button";
@@ -148,13 +150,10 @@ export default async function PlaceDetailPage({
         </ol>
       </nav>
 
-      {/* 2. Hero */}
-      <PlaceImage
-        category={place.category}
-        categoryLabel={place.categoryVi}
-        name={place.name}
-        size="hero"
-        className="mt-4 rounded-lg shadow-lifted"
+      {/* 2. Real photos, or an explicit empty state. */}
+      <PlacePhotoGallery
+        photos={toPlacePhotoViews(place.photos ?? [])}
+        placeName={place.name}
       />
 
       {/* 3. Identity */}
@@ -289,7 +288,18 @@ export default async function PlaceDetailPage({
             )}
           </section>
 
-          {/* 6. Opening hours */}
+          {/* 6. Location map, from the persisted dataset coordinates. */}
+          <PlaceDetailMap
+            place={{
+              name: place.name,
+              district: place.district,
+              address: place.address,
+              lat: place.lat,
+              lon: place.lon,
+            }}
+          />
+
+          {/* 7. Opening hours */}
           <section aria-labelledby="gio-mo-cua" className="mt-10">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2
