@@ -166,7 +166,14 @@ export function geminiConfigFromEnv(
     throw new MissingGeminiApiKeyError();
   }
 
-  return { apiKey, model: env[GEMINI_MODEL_ENV] ?? DEFAULT_GEMINI_MODEL };
+  // An empty value is the shipped template (`apps/api/.env.example` sets
+  // `GEMINI_MODEL=`), so it must mean the default, not the model "".
+  // `??` alone would keep "", and `gemini:` has no price: the spend ledger
+  // then refuses every reservation (COST_UNKNOWN -> SPEND_CAP) before any
+  // model call is made, so the agent can never generate a plan.
+  const rawModel = env[GEMINI_MODEL_ENV]?.trim();
+
+  return { apiKey, model: rawModel ? rawModel : DEFAULT_GEMINI_MODEL };
 }
 
 // ---------------------------------------------------------------------------

@@ -143,6 +143,73 @@ export function stopProblem(stop: ManualStop): string | null {
   return null;
 }
 
+/**
+ * The active members who may pay in one group, or none for an unknown group.
+ *
+ * The planner loads members for every group it offers, so choosing a group in
+ * the form can never leave the payer list empty (or belonging to another
+ * group) while the schedule itself is built for the chosen one.
+ */
+export function membersForGroup<Member extends { readonly id: string }>(
+  membersByGroup: Readonly<Record<string, readonly Member[]>>,
+  groupId: string,
+): readonly Member[] {
+  return membersByGroup[groupId] ?? [];
+}
+
+/**
+ * Drops payers who are not members of the newly chosen group.
+ *
+ * A payer copied from the previous group must not survive a group change:
+ * the backend would reject it as not active in the new group, and the user
+ * would only learn that at Save. Pruning here surfaces the empty payer
+ * immediately (see `stopProblem`) so it can be re-picked.
+ */
+export function pruneStalePayers(
+  days: readonly ManualDay[],
+  validMemberIds: ReadonlySet<string>,
+): ManualDay[] {
+  return days.map((day) => ({
+    ...day,
+    stops: day.stops.map((stop) => ({
+      ...stop,
+      items: stop.items.map((item) => ({
+        ...item,
+        memberIds: item.memberIds.filter((id) => validMemberIds.has(id)),
+      })),
+    })),
+  }));
+}
+
+/**
+ * Problems for payers who are not active members of the chosen group.
+ *
+ * The client form only ever offers valid members, but the server action is
+ * reachable by a direct POST, so it re-checks the submitted schedule against
+ * the group's real membership before anything is stored. Empty is fine here:
+ * `manualProblems` already reports an item with no payer at all.
+ */
+export function unknownPayerProblems(
+  days: readonly ManualDay[],
+  validMemberIds: ReadonlySet<string>,
+): string[] {
+  const problems: string[] = [];
+
+  for (const day of days) {
+    for (const [position, stop] of day.stops.entries()) {
+      for (const item of stop.items) {
+        if (item.memberIds.some((id) => !validMemberIds.has(id))) {
+          problems.push(
+            `${stop.placeName} (${position + 1} của ${day.date}): người trả không thuộc nhóm đã chọn.`,
+          );
+        }
+      }
+    }
+  }
+
+  return problems;
+}
+
 /** Every problem of the draft schedule, in Vietnamese. Empty when sendable. */
 export function manualProblems(days: readonly ManualDay[]): string[] {
   const problems: string[] = [];

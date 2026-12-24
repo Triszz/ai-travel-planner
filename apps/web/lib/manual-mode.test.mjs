@@ -7,11 +7,14 @@ import {
   isClock,
   manualDaysFromSchedule,
   manualProblems,
+  membersForGroup,
   moveStopTo,
+  pruneStalePayers,
   scheduleFromManualDays,
   scheduleTotal,
   stopProblem,
   stopTotal,
+  unknownPayerProblems,
 } from "./manual-mode.ts";
 
 /**
@@ -259,5 +262,89 @@ describe("manual mode: the price preview", () => {
       ),
       200_000,
     );
+  });
+});
+
+describe("manual mode: payer per group (P0 regression)", () => {
+  const membersByGroup = {
+    "group-a": [
+      { id: "m1", name: "An" },
+      { id: "m2", name: "Binh" },
+    ],
+    "group-b": [{ id: "m3", name: "Chi" }],
+  };
+
+  it("MM-21: choosing any group offers its members as payers, not only the pre-selected one", () => {
+    // Regression: the page loaded members only for the cookie-selected group,
+    // so picking another group in the form left an empty payer list and every
+    // checked item got memberIds [], blocking submission forever.
+    assert.deepEqual(
+      membersForGroup(membersByGroup, "group-b").map((m) => m.id),
+      ["m3"],
+    );
+    assert.deepEqual(membersForGroup(membersByGroup, "unknown"), []);
+    assert.deepEqual(membersForGroup(membersByGroup, ""), []);
+  });
+
+  it("MM-22: changing group drops payers who are not in the new group", () => {
+    const days = [
+      {
+        date: "2026-12-21",
+        stops: [
+          stop({
+            items: [
+              { itemId: "i1", quantity: 1, memberIds: ["m1", "m3"] },
+              { itemId: "i2", quantity: 2, memberIds: ["m2"] },
+            ],
+          }),
+        ],
+      },
+    ];
+    const pruned = pruneStalePayers(days, new Set(["m3"]));
+
+    assert.deepEqual(pruned[0].stops[0].items, [
+      { itemId: "i1", quantity: 1, memberIds: ["m3"] },
+      { itemId: "i2", quantity: 2, memberIds: [] },
+    ]);
+    // The pruned item is reported, so the user re-picks instead of saving [].
+    assert.ok(stopProblem(pruned[0].stops[0]) !== null);
+    assert.equal(days[0].stops[0].items[0].memberIds.length, 2); // input untouched
+  });
+
+  it("MM-23: a payer outside the chosen group is reported, a valid one is not", () => {
+    const days = [{ date: "2026-12-21", stops: [stop()] }]; // payer m1
+
+    assert.deepEqual(unknownPayerProblems(days, new Set(["m1", "m2"])), []);
+    assert.equal(unknownPayerProblems(days, new Set(["m3"])).length, 1);
+    // No payer at all is manualProblems' job, not this check's.
+    const bare = [
+      {
+        date: "2026-12-21",
+        stops: [
+          stop({ items: [{ itemId: "i1", quantity: 1, memberIds: [] }] }),
+        ],
+      },
+    ];
+    assert.deepEqual(unknownPayerProblems(bare, new Set(["m3"])), []);
+  });
+
+  it("MM-24: a selected payer survives into the schedule sent to the backend", () => {
+    const days = [
+      {
+        date: "2026-12-21",
+        stops: [
+          stop({
+            items: [{ itemId: "i1", quantity: 2, memberIds: ["m3"] }],
+          }),
+        ],
+      },
+    ];
+    const schedule = scheduleFromManualDays(days);
+
+    assert.deepEqual(schedule.days[0].stops[0].selectedItems, [
+      { itemId: "i1", quantity: 2, memberIds: ["m3"] },
+    ]);
+    assert.deepEqual(manualProblems(days), []);
+    assert.deepEqual(unknownPayerProblems(days, new Set(["m3"])), []);
   });
 });

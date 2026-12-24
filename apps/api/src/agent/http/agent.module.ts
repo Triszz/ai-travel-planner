@@ -131,7 +131,10 @@ function defaultDataDir(): string {
                 clientFor().models.generateContent(params),
             },
           },
-          model: process.env[GEMINI_MODEL_ENV] ?? DEFAULT_GEMINI_MODEL,
+          // Trimmed, like `geminiConfigFromEnv`: an empty template value
+          // (`GEMINI_MODEL=`) must fall back to the priced default, or the
+          // model id is `gemini:` and the spend ledger refuses every call.
+          model: process.env[GEMINI_MODEL_ENV]?.trim() || DEFAULT_GEMINI_MODEL,
           apiKey: process.env[GEMINI_API_KEY_ENV],
         });
       },
