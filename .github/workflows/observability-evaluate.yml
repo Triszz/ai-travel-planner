@@ -1,0 +1,101 @@
+name: Observability evaluation
+
+# The scheduled SLO evaluator (PA#5 Phase 2.4).
+#
+# Why here and not in the API: the API runs on a host whose filesystem is
+# ephemeral and whose free plan has no cron service. GitHub Actions provides
+# the schedule for free, keeps a visible run history, and does not depend on
+# the API being awake (it spins down after 15 minutes idle).
+#
+# It invokes the real evaluator CLI (`npm run alert:evaluate`), which reads the
+# durable telemetry from Supabase PostgreSQL, evaluates the same SLO the
+# dashboard shows, and appends to the same alert history under a lease.
+# Nothing is reimplemented in the workflow.
+#
+# Required configuration (a GitHub "Environment" named `observability`, so the
+# values are not visible to a pull request or to a fork):
+#   - Secret    DATABASE_URL                    the Supabase connection string
+#   - Variable  OBSERVABILITY_OPERATOR_USER_IDS optional: the operator set
+#
+# The connection string is a credential, so it is a **Secret**, never a
+# Variable (a Variable is printed in the run's environment summary by anyone
+# with read access). No step echoes it, and no step prints the environment.
+#
+# Render (the API service) needs its own settings, documented in
+# `docs/observability-runbook.md`: DATABASE_URL (a Secret there too),
+# OBSERVABILITY_STORAGE=postgresql, OBSERVABILITY_SCHEDULER=github-actions and
+# OBSERVABILITY_OPERATOR_USER_IDS. This repository's configuration cannot set
+# them; they are dashboard settings.
+
+on:
+  schedule:
+    # Every 15 minutes. GitHub runs scheduled workflows on the default branch,
+    # and may delay them under load: the interval is a target, not a guarantee.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: 'Label the recorded alert as a rehearsal, not production'
+        type: boolean
+        default: false
+
+# The evaluator takes a lease in the database, so an overlapping run is
+# skipped rather than duplicated. This group adds a cheap second guard: one
+# queued run at a time instead of piling up.
+concurrency:
+  group: observability-evaluate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: observability
+    env:
+      # A Secret, never a Variable, and never printed by any step.
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      OBSERVABILITY_STORAGE: postgresql
+      # What the API's health view reports: the scheduler and its interval.
+      OBSERVABILITY_SCHEDULER: github-actions
+      OBSERVABILITY_SCHEDULER_INTERVAL_MINUTES: '15'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: pa5-final-build
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Require the durable store
+        # A run without a database would evaluate an empty stream and report
+        # INSUFFICIENT_DATA as if it were a real result: fail first instead.
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL is not set in the observability environment."
+            exit 1
+          fi
+      - name: Build the API
+        run: npm run build --workspace=api
+      - name: Evaluate the SLO
+        # The CLI's exit code is the outcome: 0 recorded (or nothing to
+        # record), 1 could not record, 3 skipped because another run held the
+        # lease. A lock skip is not a failure.
+        run: |
+          set +e
+          npm run alert:evaluate --workspace=api -- \
+            ${{ (github.event_name == 'workflow_dispatch' && inputs.rehearsal) && '--rehearsal' || '' }}
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "::error::The evaluation could not record its outcome."
+            exit 1
+          fi
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::Another evaluation held the lease; nothing to do."
+          fi
