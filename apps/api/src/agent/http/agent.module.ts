@@ -111,7 +111,7 @@ function defaultDataDir(): string {
       provide: AGENT_MODEL,
       useFactory: (clientFor: () => GeminiClientPort): ModelProvider => {
         const selectedProvider =
-          process.env.MODEL_PROVIDER?.trim().toLowerCase() || 'gemini';
+          process.env.MODEL_PROVIDER?.trim().toLowerCase() || 'deepseek';
 
         if (selectedProvider === 'deepseek') {
           return new DeepSeekModelProvider(deepseekConfigFromEnv());
