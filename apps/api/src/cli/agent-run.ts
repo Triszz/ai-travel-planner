@@ -1,17 +1,66 @@
 import 'dotenv/config';
 
 import {
+  DEFAULT_DEEPSEEK_MODEL,
+  DEEPSEEK_MODEL_ENV,
+  deepseekConfigFromEnv,
+  DeepSeekModelProvider,
+} from '../agent/port/deepseek-model-provider.js';
+import {
   createGeminiClient,
   DEFAULT_GEMINI_MODEL,
   GEMINI_MODEL_ENV,
   GeminiModelProvider,
   geminiConfigFromEnv,
 } from '../agent/port/gemini-model-provider.js';
+import type { ModelProvider } from '../agent/port/model-provider.js';
 import { runCli } from './agent-run.cli.js';
 import { retryingModel } from './retrying-model.js';
 import { telemetryPathFromEnv } from '../observability/config.js';
 import { createTelemetryRecorder } from '../observability/recorder.js';
 import { createFileTelemetrySink } from '../observability/sink.js';
+
+const MODEL_PROVIDER_ENV = 'MODEL_PROVIDER';
+
+function selectModelProvider(): {
+  inner: ModelProvider;
+  modelEnv: string;
+  defaultModel: string;
+} {
+  const rawProvider = process.env[MODEL_PROVIDER_ENV]?.trim().toLowerCase();
+  const providerName = rawProvider ? rawProvider : 'gemini';
+
+  if (providerName === 'gemini') {
+    const config = geminiConfigFromEnv();
+
+    return {
+      inner: new GeminiModelProvider({
+        client: createGeminiClient(config.apiKey),
+        model: config.model,
+        apiKey: config.apiKey,
+      }),
+      modelEnv: GEMINI_MODEL_ENV,
+      defaultModel: DEFAULT_GEMINI_MODEL,
+    };
+  }
+
+  if (providerName === 'deepseek') {
+    const config = deepseekConfigFromEnv();
+
+    return {
+      inner: new DeepSeekModelProvider({
+        apiKey: config.apiKey,
+        model: config.model,
+      }),
+      modelEnv: DEEPSEEK_MODEL_ENV,
+      defaultModel: DEFAULT_DEEPSEEK_MODEL,
+    };
+  }
+
+  throw new Error(
+    `Unsupported ${MODEL_PROVIDER_ENV} value: ${JSON.stringify(rawProvider)}. Supported values: gemini, deepseek.`,
+  );
+}
 
 /**
  * The `agent:run` entry point.
@@ -25,10 +74,14 @@ import { createFileTelemetrySink } from '../observability/sink.js';
  * the run with a message that names the variable, not a value.
  */
 async function main(): Promise<void> {
-  let config: { apiKey: string; model: string };
+  let selected: {
+    inner: ModelProvider;
+    modelEnv: string;
+    defaultModel: string;
+  };
 
   try {
-    config = geminiConfigFromEnv();
+    selected = selectModelProvider();
   } catch (error) {
     process.stderr.write(
       `${error instanceof Error ? error.message : 'The model configuration is missing.'}\n`,
@@ -39,11 +92,7 @@ async function main(): Promise<void> {
   }
 
   const model = retryingModel({
-    inner: new GeminiModelProvider({
-      client: createGeminiClient(config.apiKey),
-      model: config.model,
-      apiKey: config.apiKey,
-    }),
+    inner: selected.inner,
     onRetry: (attempt, delayMs, reason) =>
       process.stdout.write(
         `retrying the model provider (${reason}) retry ${attempt} in ${delayMs} ms\n`,
@@ -51,7 +100,7 @@ async function main(): Promise<void> {
   });
 
   process.stdout.write(
-    `model: ${model.id} (${GEMINI_MODEL_ENV} overrides ${DEFAULT_GEMINI_MODEL})\n`,
+    `model: ${model.id} (${selected.modelEnv} overrides ${selected.defaultModel})\n`,
   );
 
   process.exitCode = await runCli({
