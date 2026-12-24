@@ -104,22 +104,28 @@ export default async function ManualPlanPage() {
     }),
   );
 
-  // The members of the selected group are who an item can be charged to. A
-  // group that cannot be read leaves the list empty, and the form says so by
-  // refusing an item without a payer.
-  let members: { id: string; name: string }[] = [];
+  // Members for EVERY group the form offers, not only the cookie-selected
+  // one: the group select can be changed on this page, and the payer list must
+  // follow it. Loading only the pre-selected group left "Chọn người trả"
+  // empty whenever the user picked another group (or none was selected), so
+  // items got memberIds [] and the form could never be submitted. A group
+  // that cannot be read simply has no entry, which the planner shows as no
+  // selectable payer for that group.
+  const membersByGroup: Record<string, { id: string; name: string }[]> = {};
 
-  if (choice.status === "selected") {
-    try {
-      const group = await getGroup(token, choice.group.id);
+  await Promise.all(
+    groups.map(async (candidate) => {
+      try {
+        const group = await getGroup(token, candidate.id);
 
-      members = group.members
-        .filter((member) => member.status === "active")
-        .map((member) => ({ id: member.userId, name: member.displayName }));
-    } catch {
-      members = [];
-    }
-  }
+        membersByGroup[candidate.id] = group.members
+          .filter((member) => member.status === "active")
+          .map((member) => ({ id: member.userId, name: member.displayName }));
+      } catch {
+        membersByGroup[candidate.id] = [];
+      }
+    }),
+  );
 
   // Opening this page is the start of one measured request in manual mode,
   // the same boundary as the agent page: the server records it with its own
@@ -164,7 +170,7 @@ export default async function ManualPlanPage() {
         action={startManualPlan}
         places={places}
         itemsByPlace={itemsByPlace}
-        members={members}
+        membersByGroup={membersByGroup}
         today={todayInVietnam()}
         groups={groups.map((group) => ({ id: group.id, name: group.name }))}
         defaultGroupId={choice.status === "selected" ? choice.group.id : ""}

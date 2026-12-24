@@ -5,7 +5,9 @@ import { useActionState, useState } from "react";
 import {
   addMinutes,
   manualProblems,
+  membersForGroup,
   moveStopTo,
+  pruneStalePayers,
   scheduleTotal,
   stopProblem,
 } from "../../lib/manual-mode";
@@ -43,7 +45,7 @@ export function ManualPlanner({
   action,
   places,
   itemsByPlace,
-  members,
+  membersByGroup,
   today,
   groups,
   defaultGroupId,
@@ -58,8 +60,13 @@ export function ManualPlanner({
   places: readonly PickablePlace[];
   /** Menu items per place id; a place with none can still be a stop. */
   itemsByPlace: Readonly<Record<string, readonly PickableItem[]>>;
-  /** The group's active members: who an item can be charged to. */
-  members: readonly { readonly id: string; readonly name: string }[];
+  /**
+   * Active members per group id: who an item can be charged to. Keyed by
+   * group so the payer list always follows the group chosen in the form.
+   */
+  membersByGroup: Readonly<
+    Record<string, readonly { readonly id: string; readonly name: string }[]>
+  >;
   today: string;
   groups: readonly { readonly id: string; readonly name: string }[];
   defaultGroupId: string;
@@ -85,6 +92,19 @@ export function ManualPlanner({
   // here and submitted by a hidden field inside the form. Without it the form
   // posted no group at all and the action rejected every draft.
   const [groupId, setGroupId] = useState(defaultGroupId);
+
+  // Payers belong to the chosen group, so the list is derived from it (never
+  // stored separately, where it could go stale). Changing group drops payers
+  // who are not in the new group, so an item cannot silently keep a payer from
+  // the previous one; `manualProblems` then asks for a fresh pick.
+  const members = membersForGroup(membersByGroup, groupId);
+  const changeGroup = (nextGroupId: string) => {
+    setGroupId(nextGroupId);
+    const valid = new Set(
+      membersForGroup(membersByGroup, nextGroupId).map((m) => m.id),
+    );
+    setDays((current) => pruneStalePayers(current, valid));
+  };
 
   const problems = manualProblems(days);
   const priceMap = new Map(Object.entries(prices));
@@ -236,7 +256,7 @@ export function ManualPlanner({
           <Select
             name="groupId"
             value={groupId}
-            onChange={(event) => setGroupId(event.target.value)}
+            onChange={(event) => changeGroup(event.target.value)}
             required
           >
             <option value="" disabled>

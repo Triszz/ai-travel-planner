@@ -5,6 +5,8 @@ import { getWeatherTool } from '../tools/get-weather.tool.js';
 import { buildWeather } from '../domain/weather.js';
 import type { ModelRequest } from './model-provider.js';
 import {
+  DEFAULT_GEMINI_MODEL,
+  geminiConfigFromEnv,
   GeminiModelProvider,
   MissingGeminiApiKeyError,
   redactSecret,
@@ -323,6 +325,25 @@ describe('GeminiModelProvider', () => {
 
     expect(error.message).toContain('GEMINI_API_KEY');
     expect(error.message).not.toMatch(/AIza/);
+  });
+
+  it('GM-16: an empty GEMINI_MODEL falls back to the default, never the empty model', () => {
+    // The shipped template sets `GEMINI_MODEL=`; `??` alone kept "", so the
+    // model id was `gemini:` with no price and the spend ledger refused
+    // every reservation (SPEND_CAP) before any call. The default is priced.
+    expect(
+      geminiConfigFromEnv({ GEMINI_API_KEY: 'k', GEMINI_MODEL: '' }).model,
+    ).toBe(DEFAULT_GEMINI_MODEL);
+    expect(
+      geminiConfigFromEnv({ GEMINI_API_KEY: 'k', GEMINI_MODEL: '  ' }).model,
+    ).toBe(DEFAULT_GEMINI_MODEL);
+    expect(geminiConfigFromEnv({ GEMINI_API_KEY: 'k' }).model).toBe(
+      DEFAULT_GEMINI_MODEL,
+    );
+    expect(
+      geminiConfigFromEnv({ GEMINI_API_KEY: 'k', GEMINI_MODEL: 'custom' })
+        .model,
+    ).toBe('custom');
   });
 
   it.each([

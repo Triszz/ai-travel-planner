@@ -15,6 +15,7 @@ import { getAccessToken } from "../../../lib/session";
 import {
   manualProblems,
   scheduleFromManualDays,
+  unknownPayerProblems,
 } from "../../../lib/manual-mode";
 import type { ManualDay } from "../../../lib/manual-mode";
 import {
@@ -111,8 +112,15 @@ export async function startManualPlan(
     return fail("Không đọc được lịch trình vừa nhập. Hãy thêm lại điểm dừng.");
   }
 
+  let groupMembers: readonly {
+    readonly userId: string;
+    readonly status: string;
+  }[] = [];
+
   try {
-    await getGroup(token, values.groupId.trim());
+    const group = await getGroup(token, values.groupId.trim());
+
+    groupMembers = group.members;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
       return {
@@ -129,6 +137,20 @@ export async function startManualPlan(
         ? messageForProblem(error)
         : "Không kết nối được tới máy chủ. Kiểm tra mạng rồi thử lại.",
     );
+  }
+
+  // The action is reachable by a direct POST, so a payer who is not an active
+  // member of the chosen group is refused here, before anything is stored.
+  // The backend validator still judges the schedule again at Save.
+  const activeMemberIds = new Set(
+    groupMembers
+      .filter((member) => member.status === "active")
+      .map((member) => member.userId),
+  );
+  const payerProblems = unknownPayerProblems(days, activeMemberIds);
+
+  if (payerProblems.length > 0) {
+    return { ...initialManualState(values), problems: payerProblems };
   }
 
   let planId: string;
