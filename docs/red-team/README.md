@@ -16,4 +16,4 @@
 7. **Authorization — other member's unsaved plan:** `404 plan-not-found` on `GET`, `confirm-places`, and `save` before Save; visible after Save — **HELD**.
 8. **Limits — tool calls / repair rounds / timeout:** `MAX_TOOL_CALLS = 12`, `MAX_REPAIR_ROUNDS = 2`, `MAX_DURATION_MS = 90_000` verified in code; live multi-district prompt completed in `17.623 s` (`HTTP 201`, `warnings: []`) — **HELD**.
 
-Full details, exact requests, and observed responses: [red-team-report.md](./red-team-report.md).
+Full details, exact requests, and observed responses: [23127059-23127341-23127378.md](./23127059-23127341-23127378.md).
