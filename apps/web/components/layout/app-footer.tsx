@@ -8,6 +8,7 @@ import Link from "next/link";
  * not someone else's work.
  */
 export function AppFooter() {
+  const commit = process.env.VERCEL_GIT_COMMIT_SHA?.trim() || null;
   return (
     <footer className="mt-16 border-t border-border/70 py-10 text-xs text-muted-foreground">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 sm:flex-row sm:items-baseline sm:justify-between">
@@ -42,6 +43,11 @@ export function AppFooter() {
           <Link href="/plan" className="hover:text-foreground hover:underline">
             Lập lịch trình
           </Link>
+          {commit && (
+            <span title={`Build commit: ${commit}`}>
+              Build {commit.slice(0, 7)}
+            </span>
+          )}
         </p>
       </div>
     </footer>
