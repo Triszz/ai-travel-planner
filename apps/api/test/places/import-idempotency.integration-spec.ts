@@ -39,7 +39,15 @@ async function createClient(): Promise<PrismaClient | null> {
 
 const prisma = await createClient();
 
-const datasetPath = path.resolve(process.cwd(), '..', '..', 'atp-data-export');
+/**
+ * The versioned dataset, resolved the same way the application resolves it
+ * (`plans.module.ts`, `agent.module.ts`): `DATA_DIR` if set, otherwise `data/`
+ * at the repository root. `data/` is the tracked source of truth
+ * (`docs/DATA-VERSION.md`); the older `atp-data-export/` export is untracked and
+ * absent from a fresh clone, which made this spec fail with ENOENT in CI.
+ */
+const datasetPath =
+  process.env.DATA_DIR ?? path.resolve(process.cwd(), '..', '..', 'data');
 
 async function readJson(filePath: string): Promise<unknown> {
   return JSON.parse(await readFile(filePath, 'utf8')) as unknown;
