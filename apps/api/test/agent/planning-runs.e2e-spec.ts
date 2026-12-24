@@ -18,6 +18,8 @@ import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { registerUser } from '../support/register-user.js';
+import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
+import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import { testPlace } from '../support/rule-sources.js';
 
 const DATE = '2026-12-14';
@@ -213,6 +215,26 @@ describe('POST /api/v1/planning-runs', () => {
       .set('Authorization', await token());
 
     expect(second.status).toBe(404);
+  });
+
+  it('EP-10b: the run is recorded as the caller own, so its log can be authorized later', async () => {
+    const caller = await registerUser(app, 'RunOwner');
+
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/planning-runs')
+      .set('Authorization', caller.bearer)
+      .send(intent);
+
+    expect(response.status).toBe(201);
+
+    const runId = response.body.runId as string;
+    const runs = app.get<InMemoryPlanningRunRepository>(
+      PLANNING_RUN_REPOSITORY,
+    );
+
+    // The stored fact, not the request: this is what the report log checks.
+    expect(await runs.isOwnedBy(runId, caller.userId)).toBe(true);
+    expect(await runs.isOwnedBy(runId, 'someone-else')).toBe(false);
   });
 
   it('EP-11: the returned run id is the id written to the run log', async () => {

@@ -12,6 +12,16 @@ export class InMemoryPlanRepository implements PlanRepository {
     return plan ? structuredClone(plan) : null;
   }
 
+  async findByRequestId(requestId: string): Promise<Plan | null> {
+    for (const plan of this.store.plans.values()) {
+      if (plan.requestId === requestId) {
+        return structuredClone(plan);
+      }
+    }
+
+    return null;
+  }
+
   async createWithFirstRevision(
     plan: Plan,
     revision: PlanRevision,
@@ -37,5 +47,35 @@ export class InMemoryPlanRepository implements PlanRepository {
     this.store.plans.set(plan.id, structuredClone(plan));
 
     return structuredClone(plan);
+  }
+
+  /**
+   * The in-memory twin of the conditional update.
+   *
+   * JavaScript runs this synchronously up to the `await`, so the check and the
+   * write cannot interleave with another caller: the same "exactly one wins"
+   * guarantee the PostgreSQL transaction gives.
+   */
+  async appendRevisionIfCurrent(
+    planId: string,
+    expectedRevisionId: string,
+    revision: PlanRevision,
+  ): Promise<Plan | null> {
+    const plan = this.store.plans.get(planId);
+
+    if (plan === undefined || plan.currentRevisionId !== expectedRevisionId) {
+      return null;
+    }
+
+    const updated: Plan = {
+      ...plan,
+      currentRevisionId: revision.id,
+      currentRevisionNumber: revision.revisionNumber,
+    };
+
+    this.store.revisions.set(revision.id, structuredClone(revision));
+    this.store.plans.set(planId, structuredClone(updated));
+
+    return structuredClone(updated);
   }
 }

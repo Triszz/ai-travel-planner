@@ -19,17 +19,21 @@ import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-mat
 import { rainAt as lookupRain } from '../agent/domain/weather.js';
 import { PlansController } from './plans.controller.js';
 import { GroupPublicationsController } from './group-publications.controller.js';
+import { RequestLifecycleController } from './request-lifecycle.controller.js';
+import { TelemetryModule } from '../observability/telemetry.module.js';
 
 import { InMemoryStore } from './repositories/in-memory/in-memory.store.js';
 import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
 import { PrismaPlanRevisionRepository } from './repositories/prisma/prisma-plan-revision.repository.js';
 import { PrismaPublicationRepository } from './repositories/prisma/prisma-publication.repository.js';
+import { PrismaPlanEditorRepository } from './repositories/prisma/prisma-plan-editor.repository.js';
 import { MenuItemPricedItemProvider } from './repositories/prisma/menu-item-priced-item.provider.js';
 import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
 import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
 
 import {
   PLAN_REPOSITORY,
+  PLAN_EDITOR_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
 } from './repositories/repository.tokens.js';
@@ -39,6 +43,7 @@ import {
   GROUP_MEMBER_REPOSITORY,
   BUDGET_DATA_PROVIDER,
   PLAN_RULE_SOURCES,
+  PLANNING_REQUEST_REPOSITORY,
 } from './repositories/repository.tokens.js';
 
 import { InMemoryBudgetDataProvider } from './repositories/in-memory/in-memory-budget-data-provider.js';
@@ -48,14 +53,19 @@ import { PRICED_ITEM_PROVIDER } from './domain/priced-item-provider.js';
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
+import type { PlanningRequestRepository } from './repositories/planning-request.repository.js';
+import { PrismaPlanningRequestRepository } from './repositories/prisma/prisma-planning-request.repository.js';
 import type { PricedItemProvider } from './domain/priced-item-provider.js';
 import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
 import type { PublicationRepository } from './repositories/publication.repository.js';
+import type { PlanEditorRepository } from './repositories/plan-editor.repository.js';
 
 import { DefaultPlanValidator } from './domain/plan-validator.impl.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
 import type { PlanRuleSources } from './domain/plan-validator.js';
 import { PlanDraftService } from './plan-draft.service.js';
+import { USER_REPOSITORY } from '../auth/users/user.repository.js';
+import type { UserDirectory } from '../auth/users/user-directory.js';
 
 /**
  * The trusted sources the M6 rules read at Save.
@@ -70,8 +80,18 @@ function defaultDataDir(): string {
 }
 
 @Module({
-  imports: [AuthModule, GroupsModule, PlacesModule, DatabaseModule],
-  controllers: [PlansController, GroupPublicationsController],
+  imports: [
+    AuthModule,
+    GroupsModule,
+    PlacesModule,
+    DatabaseModule,
+    TelemetryModule,
+  ],
+  controllers: [
+    PlansController,
+    GroupPublicationsController,
+    RequestLifecycleController,
+  ],
   providers: [
     AuthenticationGuard,
 
@@ -101,6 +121,12 @@ function defaultDataDir(): string {
       inject: [PrismaClientProvider],
     },
     {
+      provide: PLAN_EDITOR_REPOSITORY,
+      useFactory: (provider: PrismaClientProvider): PlanEditorRepository =>
+        new PrismaPlanEditorRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
+    },
+    {
       // Read through the one group store of the application, so a group
       // created through the groups API is the group a draft is checked
       // against.
@@ -113,6 +139,14 @@ function defaultDataDir(): string {
       useFactory: (groups: GroupStore) =>
         new GroupStoreGroupMemberRepository(groups),
       inject: [GROUP_STORE],
+    },
+    {
+      // The registry of requests the server minted. In-memory for the HTTP
+      // tests (the harness overrides it), PostgreSQL in the application.
+      provide: PLANNING_REQUEST_REPOSITORY,
+      useFactory: (provider: PrismaClientProvider): PlanningRequestRepository =>
+        new PrismaPlanningRequestRepository(provider.getClientSource()),
+      inject: [PrismaClientProvider],
     },
 
     {
@@ -196,7 +230,10 @@ function defaultDataDir(): string {
         publications: PublicationRepository,
         groups: GroupRepository,
         groupMembers: GroupMemberRepository,
+        planEditors: PlanEditorRepository,
+        users: UserDirectory,
         budgetData: BudgetDataProvider,
+        planningRequests: PlanningRequestRepository,
       ) =>
         new PlanDraftService({
           plans,
@@ -204,7 +241,10 @@ function defaultDataDir(): string {
           publications,
           groups,
           groupMembers,
+          planEditors,
+          users,
           budgetData,
+          planningRequests,
         }),
       inject: [
         PLAN_REPOSITORY,
@@ -212,7 +252,10 @@ function defaultDataDir(): string {
         PUBLICATION_REPOSITORY,
         GROUP_REPOSITORY,
         GROUP_MEMBER_REPOSITORY,
+        PLAN_EDITOR_REPOSITORY,
+        USER_REPOSITORY,
         BUDGET_DATA_PROVIDER,
+        PLANNING_REQUEST_REPOSITORY,
       ],
     },
   ],

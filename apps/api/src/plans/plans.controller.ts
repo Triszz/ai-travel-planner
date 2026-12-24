@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Inject,
   Param,
   Patch,
@@ -15,6 +17,7 @@ import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
+import { callerId } from '../groups/caller-id.js';
 
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
@@ -37,11 +40,25 @@ import {
   parseUpdatePlanBody,
   PlanDraftRequestError,
 } from './plan-draft.request.js';
+import {
+  grantCreated,
+  isPlanEditorId,
+  parsePlanEditorBody,
+  PlanEditorRequestError,
+} from './plan-editor.request.js';
 import { isPlanId, isStrongEtag } from './plan-id.js';
+import type { TelemetryRecorder } from '../observability/recorder.js';
+import {
+  TELEMETRY_SINK,
+  telemetryRecorderFor,
+} from '../observability/telemetry.module.js';
+import type { TelemetrySink } from '../observability/sink.js';
 
 @Controller('plans')
 @UseGuards(AuthenticationGuard)
 export class PlansController {
+  private readonly telemetry: TelemetryRecorder;
+
   constructor(
     @Inject(PLAN_REPOSITORY)
     private readonly planRepository: PlanRepository,
@@ -63,7 +80,10 @@ export class PlansController {
     private readonly store: InMemoryStore,
 
     private readonly planDrafts: PlanDraftService,
-  ) {}
+    @Inject(TELEMETRY_SINK) sink: TelemetrySink,
+  ) {
+    this.telemetry = telemetryRecorderFor(sink);
+  }
 
   /**
    * `POST /api/v1/plans`: creates the caller's private draft.
@@ -101,7 +121,7 @@ export class PlansController {
     return draft;
   }
 
-  /** `GET /api/v1/plans/:planId`: the owner's draft with its ETag. */
+  /** `GET /api/v1/plans/:planId`: the draft with its ETag for an authorized caller. */
   @Get(':planId')
   async getDraft(
     @Req() request: Request,
@@ -176,6 +196,79 @@ export class PlansController {
     response.setHeader('ETag', draft.etag);
 
     return draft;
+  }
+
+  /** `GET /api/v1/plans/:planId/editors`: the owner's grant list. */
+  @Get(':planId/editors')
+  async listEditors(@Req() request: Request, @Param('planId') planId: string) {
+    return this.planDrafts.listEditors(callerId(request), planId);
+  }
+
+  /** `POST /api/v1/plans/:planId/editors`: grant one eligible member access. */
+  @Post(':planId/editors')
+  async grantEditor(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Param('planId') planId: string,
+    @Body() body: unknown,
+  ) {
+    let input;
+
+    try {
+      input = parsePlanEditorBody(body);
+    } catch (error) {
+      if (error instanceof PlanEditorRequestError) {
+        throw new ProblemDetailsException(error.problem);
+      }
+
+      throw error;
+    }
+
+    const granted = await this.planDrafts.grantEditor(
+      callerId(request),
+      planId,
+      input.userId,
+    );
+
+    const representation = granted
+      ? grantCreated(granted)
+      : {
+          planId,
+          userId: input.userId,
+        };
+
+    if (granted) {
+      response
+        .status(201)
+        .set(
+          'Location',
+          `/api/v1/plans/${planId}/editors/${encodeURIComponent(input.userId)}`,
+        );
+    }
+
+    return representation;
+  }
+
+  /** `DELETE /api/v1/plans/:planId/editors/:userId`: revoke one grant. */
+  @Delete(':planId/editors/:userId')
+  @HttpCode(204)
+  async revokeEditor(
+    @Req() request: Request,
+    @Param('planId') planId: string,
+    @Param('userId') userId: string,
+  ): Promise<void> {
+    if (!isPlanEditorId(userId)) {
+      throw new ProblemDetailsException({
+        status: 400,
+        type: 'invalid-editor-id',
+        code: 'INVALID_EDITOR_ID',
+        title: 'Bad Request',
+        detail: 'userId must be a valid UUID.',
+        extensions: { field: 'userId' },
+      });
+    }
+
+    await this.planDrafts.revokeEditor(callerId(request), planId, userId);
   }
 
   private validateRequest(
@@ -822,6 +915,21 @@ export class PlansController {
 
       // 15. Return the first successful publication.
       response.status(201).set(headers);
+
+      // The measured request completed: this is the only place a
+      // `plan.saved` is written, so a rejected, conflicted, stale or
+      // replayed Save can never look like a completion. The identity comes
+      // from the stored plan, never from the request, and the event is
+      // dropped by the catalog when the draft carries no request id.
+      if (latestPlan.requestId !== undefined && latestPlan.requestId !== null) {
+        this.telemetry.emit('plan.saved', {
+          requestId: latestPlan.requestId,
+          ...(latestPlan.mode === undefined || latestPlan.mode === null
+            ? {}
+            : { mode: latestPlan.mode }),
+          planId,
+        });
+      }
 
       return responseBody;
     } catch (error) {

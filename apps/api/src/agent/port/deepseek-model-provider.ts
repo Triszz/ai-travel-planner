@@ -5,6 +5,7 @@ import type {
   ModelRequest,
   ModelResponse,
   ModelToolCall,
+  ModelUsage,
   ToolDefinitionForModel,
 } from './model-provider.js';
 
@@ -23,7 +24,7 @@ export const DEEPSEEK_API_KEY_ENV = 'DEEPSEEK_API_KEY';
 export const DEEPSEEK_MODEL_ENV = 'DEEPSEEK_MODEL';
 
 /** Default DeepSeek model for tool-calling chat completions. */
-export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
+export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
 
 /** Documented DeepSeek Chat Completions API endpoint. */
 export const DEFAULT_DEEPSEEK_ENDPOINT =
@@ -236,13 +237,52 @@ interface RawCompletionResponse {
       readonly tool_calls?: unknown;
     };
   }[];
+  readonly usage?: unknown;
+}
+
+/**
+ * The provider's reported usage, or `undefined` when it reported none.
+ *
+ * A count is kept only when it is a non-negative safe integer: a provider
+ * value that is missing or malformed is treated as unavailable, never as zero.
+ */
+function toUsage(metadata: unknown): ModelUsage | undefined {
+  if (!isPlainObject(metadata)) {
+    return undefined;
+  }
+
+  const count = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : undefined;
+
+  const promptTokens = count(metadata.prompt_tokens);
+  const completionTokens = count(metadata.completion_tokens);
+  const totalTokens = count(metadata.total_tokens);
+
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(promptTokens === undefined ? {} : { promptTokens }),
+    ...(completionTokens === undefined ? {} : { completionTokens }),
+    ...(totalTokens === undefined ? {} : { totalTokens }),
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseToolCalls(rawCalls: readonly unknown[]): ModelResponse {
+function parseToolCalls(
+  rawCalls: readonly unknown[],
+  usage?: ModelUsage,
+): ModelResponse {
   const calls: ModelToolCall[] = [];
 
   for (const raw of rawCalls) {
@@ -309,7 +349,11 @@ function parseToolCalls(rawCalls: readonly unknown[]): ModelResponse {
     });
   }
 
-  return { kind: 'tool-calls', calls };
+  return {
+    kind: 'tool-calls',
+    calls,
+    ...(usage ? { usage } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +454,8 @@ export class DeepSeekModelProvider implements ModelProvider {
       };
     }
 
+    const usage = toUsage(payload.usage);
+
     const firstChoice = payload.choices[0];
     const finishReason = isPlainObject(firstChoice)
       ? firstChoice.finish_reason
@@ -443,7 +489,7 @@ export class DeepSeekModelProvider implements ModelProvider {
       }
 
       if (message.tool_calls.length > 0) {
-        return parseToolCalls(message.tool_calls);
+        return parseToolCalls(message.tool_calls, usage);
       }
     }
 
@@ -456,7 +502,11 @@ export class DeepSeekModelProvider implements ModelProvider {
     }
 
     if (typeof message.content === 'string' && message.content.length > 0) {
-      return { kind: 'final', content: message.content };
+      return {
+        kind: 'final',
+        content: message.content,
+        ...(usage ? { usage } : {}),
+      };
     }
 
     return { kind: 'error', message: 'DeepSeek returned no usable content.' };

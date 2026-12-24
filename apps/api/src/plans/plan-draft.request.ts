@@ -6,7 +6,7 @@ import {
 } from '../agent/domain/request-window.js';
 import { InvalidScheduleError, parseSchedule } from './domain/schedule.js';
 import type { Schedule } from './domain/schedule.js';
-import type { PlanTripContext } from './domain/plan.js';
+import type { PlanMode, PlanTripContext } from './domain/plan.js';
 
 /**
  * The bodies of the draft lifecycle.
@@ -26,6 +26,13 @@ export class PlanDraftRequestError extends Error {
 export interface CreatePlanInput {
   readonly schedule: Schedule;
   readonly groupId: string | null;
+  /**
+   * The request this draft belongs to, if it was opened through the lifecycle
+   * endpoint. Both values travel together: an id without a mode could not be
+   * attributed, and a mode without an id could not be correlated.
+   */
+  readonly requestId: string | null;
+  readonly mode: PlanMode | null;
   /**
    * The trip context the plan was made for, if the caller has one.
    *
@@ -108,6 +115,49 @@ function parseScheduleField(value: unknown): Schedule {
   }
 }
 
+/**
+ * The request id and mode of a draft, if the body carries them.
+ *
+ * They are optional so an unmeasured caller (a test, a script, the CLI) keeps
+ * working, but they are never half-accepted: a request id without a mode, or a
+ * mode without an id, is a 400 rather than a draft that cannot be attributed.
+ * The id is the API's own UUID minted at request open, and the mode is one of
+ * two known values, so a client can only echo what it was given.
+ */
+function parseRequestLifecycle(record: Record<string, unknown>): {
+  requestId: string | null;
+  mode: PlanMode | null;
+} {
+  const { requestId, mode } = record;
+
+  if (requestId === undefined && mode === undefined) {
+    return { requestId: null, mode: null };
+  }
+
+  const problem = (field: string, detail: string) =>
+    new PlanDraftRequestError({
+      status: 400,
+      type: 'invalid-request-lifecycle',
+      code: 'INVALID_REQUEST_LIFECYCLE',
+      title: 'Bad Request',
+      detail,
+      extensions: { field },
+    });
+
+  if (typeof requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(requestId)) {
+    throw problem(
+      'requestId',
+      'requestId must be the request id returned when the request was opened.',
+    );
+  }
+
+  if (mode !== 'agent' && mode !== 'manual') {
+    throw problem('mode', 'mode must be "agent" or "manual".');
+  }
+
+  return { requestId, mode };
+}
+
 export function parseCreatePlanBody(body: unknown): CreatePlanInput {
   const record = requireObject(body);
 
@@ -118,6 +168,8 @@ export function parseCreatePlanBody(body: unknown): CreatePlanInput {
     'hoursFrom',
     'hoursTo',
     'startingPoint',
+    'requestId',
+    'mode',
   ]);
 
   const { groupId } = record;
@@ -140,6 +192,7 @@ export function parseCreatePlanBody(body: unknown): CreatePlanInput {
     schedule: parseScheduleField(record.schedule),
     groupId: (groupId as string | undefined) ?? null,
     trip: parseTripContext(record),
+    ...parseRequestLifecycle(record),
   };
 }
 

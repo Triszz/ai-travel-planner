@@ -16,6 +16,9 @@ import {
 import type { ModelProvider } from '../agent/port/model-provider.js';
 import { runCli } from './agent-run.cli.js';
 import { retryingModel } from './retrying-model.js';
+import { telemetryPathFromEnv } from '../observability/config.js';
+import { createTelemetryRecorder } from '../observability/recorder.js';
+import { createFileTelemetrySink } from '../observability/sink.js';
 
 const MODEL_PROVIDER_ENV = 'MODEL_PROVIDER';
 
@@ -104,6 +107,11 @@ async function main(): Promise<void> {
     argv: process.argv.slice(2),
     model,
     log: (line) => process.stdout.write(`${line}\n`),
+    // The same stream the API and the dashboard read, so a CLI run can be
+    // inspected as a trace instead of only in the run summary.
+    telemetry: createTelemetryRecorder({
+      sink: createFileTelemetrySink(telemetryPathFromEnv(process.env)),
+    }),
   });
 }
 

@@ -2,9 +2,18 @@ import { Module } from '@nestjs/common';
 import { join } from 'node:path';
 
 import { AuthModule } from '../../auth/auth.module.js';
+import { DatabaseModule } from '../../database/database.module.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
 import { PlansModule } from '../../plans/plans.module.js';
+import { PlanningRunsModule } from '../../planning-runs/planning-runs.module.js';
+import { PLANNING_RUN_REPOSITORY } from '../../planning-runs/planning-run.repository.js';
+import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
+import { ProfileModule } from '../../profile/profile.module.js';
+import {
+  MEMBER_PROFILE_REPOSITORY,
+  type MemberProfileRepository,
+} from '../../profile/member-profile.repository.js';
 import { PLACE_REPOSITORY } from '../../places/repositories/repository.tokens.js';
 import { PlacesModule } from '../../places/places.module.js';
 import { DefaultPlanValidator } from '../../plans/domain/plan-validator.impl.js';
@@ -22,7 +31,14 @@ import {
 import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
+import type { AgentReferenceData } from './reference-data.js';
 import { createFileRunLogSink } from './run-log.sink.js';
+import type { TelemetrySink } from '../../observability/sink.js';
+import { createTelemetryRecorder } from '../../observability/recorder.js';
+import {
+  TELEMETRY_SINK,
+  TelemetryModule,
+} from '../../observability/telemetry.module.js';
 import { buildAgentLoop } from './agent.composition.js';
 import { PlanningRunService } from './planning-run.service.js';
 import { PlanningRunsController } from './planning-runs.controller.js';
@@ -30,6 +46,13 @@ import { PlanningRunsController } from './planning-runs.controller.js';
 export const AGENT_MODEL = Symbol('AGENT_MODEL');
 export const AGENT_LOOP_FOR = Symbol('AGENT_LOOP_FOR');
 export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
+/**
+ * The one reference-data loader of the process.
+ *
+ * The tools and the planning prompt both read weather from it, so a holiday
+ * notice and `get_weather` always agree, and the frozen files are read once.
+ */
+export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
 
 /** The repository root, four levels above `apps/api/src/agent/http`. */
 function defaultDataDir(): string {
@@ -37,9 +60,25 @@ function defaultDataDir(): string {
 }
 
 @Module({
-  imports: [AuthModule, GroupsModule, PlansModule, PlacesModule],
+  imports: [
+    AuthModule,
+    DatabaseModule,
+    GroupsModule,
+    PlansModule,
+    PlacesModule,
+    ProfileModule,
+    PlanningRunsModule,
+    TelemetryModule,
+  ],
   controllers: [PlanningRunsController],
   providers: [
+    {
+      // Read once per process: the frozen reference files never change while
+      // the process runs, and every consumer must see the same data.
+      provide: AGENT_REFERENCE_DATA,
+      useFactory: (): (() => Promise<AgentReferenceData>) =>
+        createReferenceDataLoader(defaultDataDir()),
+    },
     {
       // Built on first use, not at import time: a missing key must not stop
       // unrelated routes from starting.
@@ -87,12 +126,18 @@ function defaultDataDir(): string {
         groups: GroupStore,
         validator: PlanValidator,
         model: ModelProvider,
+        telemetrySink: TelemetrySink,
+        profiles: MemberProfileRepository,
+        referenceData: () => Promise<AgentReferenceData>,
       ) => {
-        const referenceData = createReferenceDataLoader(defaultDataDir());
         const runLogPath =
           process.env.AGENT_RUN_LOG_PATH ??
           join(process.cwd(), 'logs', 'agent-runs.jsonl');
         const onRunLogged = createFileRunLogSink(runLogPath);
+        // Telemetry is the application's one structured stream (see
+        // `TelemetryModule`): the agent writes its spans to it, and the plan
+        // lifecycle writes its request events to the same one, so a reader can
+        // pair them.
 
         return (
           groupId: string | null,
@@ -111,11 +156,14 @@ function defaultDataDir(): string {
               model,
               referenceData,
               now: () => Date.now(),
+              profiles,
             },
             groupId,
-            identity === undefined
-              ? { onRunLogged }
-              : { runLogIdentity: identity, onRunLogged },
+            {
+              ...(identity === undefined ? {} : { runLogIdentity: identity }),
+              onRunLogged,
+              telemetry: createTelemetryRecorder({ sink: telemetrySink }),
+            },
           );
       },
       inject: [
@@ -123,6 +171,9 @@ function defaultDataDir(): string {
         GROUP_STORE,
         DefaultPlanValidator,
         AGENT_MODEL,
+        TELEMETRY_SINK,
+        MEMBER_PROFILE_REPOSITORY,
+        AGENT_REFERENCE_DATA,
       ],
     },
     {
@@ -138,8 +189,15 @@ function defaultDataDir(): string {
             readonly groupId: string | null;
           },
         ) => ReturnType<typeof buildAgentLoop>,
-      ) => new PlanningRunService({ groups, loopFor }),
-      inject: [GROUP_STORE, AGENT_LOOP_FOR],
+        runs: PlanningRunRepository,
+        referenceData: () => Promise<AgentReferenceData>,
+      ) => new PlanningRunService({ groups, loopFor, runs, referenceData }),
+      inject: [
+        GROUP_STORE,
+        AGENT_LOOP_FOR,
+        PLANNING_RUN_REPOSITORY,
+        AGENT_REFERENCE_DATA,
+      ],
     },
   ],
 })

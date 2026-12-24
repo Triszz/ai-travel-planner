@@ -2,14 +2,31 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { ApiError, getPlace } from "../../../lib/api";
+import {
+  ApiError,
+  getPlace,
+  getReviewEligibility,
+  getSavedPlaces,
+} from "../../../lib/api";
 import { formatVnd } from "../../../lib/format";
 import { messageForProblem } from "../../../lib/problems";
 import { WEEKDAYS } from "../../../lib/constants";
 import { Attribution } from "../../../components/attribution";
-import { PlaceImage } from "../../../components/travel/place-image";
+import { toPlacePhotoViews } from "../../../lib/place-photos";
+import { PlaceDetailMap } from "../../../components/places/place-detail-map";
+import { PlacePhotoGallery } from "../../../components/places/place-photo-gallery";
 import { Badge } from "../../../components/ui/badge";
 import { ErrorState } from "../../../components/ui/error-state";
+import { SubmitButton } from "../../../components/ui/submit-button";
+import { getAccessToken } from "../../../lib/session";
+import { ProblemReportForm } from "../../../components/problem-reports/problem-report-form";
+import { submitProblemReportAction } from "../../problem-reports/actions";
+import { toggleSavedPlaceAction } from "../actions";
+import { toggleCheckInAction, submitReviewAction } from "../visits/actions";
+import {
+  ReviewForm,
+  RemoveReviewForm,
+} from "../../../components/places/review-form";
 
 export const metadata: Metadata = {
   title: "Chi tiết địa điểm",
@@ -77,6 +94,30 @@ export default async function PlaceDetailPage({
 
   const { place, menuItems, openingHours } = detail;
 
+  // The want-to-go state is per member, so it needs the session. The page
+  // itself stays public: a visitor who is not signed in simply sees the
+  // button, and the action sends them to sign in first. A failure here must
+  // not hide the place, so it degrades to "not saved".
+  const token = await getAccessToken();
+  const saved =
+    token === null
+      ? false
+      : await getSavedPlaces(token)
+          .then((list) =>
+            list.items.some((entry) => entry.placeId === place.id),
+          )
+          .catch(() => false);
+
+  // The visit and review state are per member too. A failure degrades to
+  // "not checked in", so it can never hide the place or claim a review right
+  // the member does not have: the API decides again on any write.
+  const eligibility =
+    token === null
+      ? null
+      : await getReviewEligibility(token, place.id).catch(() => null);
+  const checkedIn = eligibility?.checkedIn ?? false;
+  const myReview = eligibility?.review ?? null;
+
   const weekdayLabels = new Map<string, string>(
     WEEKDAYS.map((weekday) => [weekday.value, weekday.label]),
   );
@@ -109,13 +150,10 @@ export default async function PlaceDetailPage({
         </ol>
       </nav>
 
-      {/* 2. Hero */}
-      <PlaceImage
-        category={place.category}
-        categoryLabel={place.categoryVi}
-        name={place.name}
-        size="hero"
-        className="mt-4 rounded-lg shadow-lifted"
+      {/* 2. Real photos, or an explicit empty state. */}
+      <PlacePhotoGallery
+        photos={toPlacePhotoViews(place.photos ?? [])}
+        placeName={place.name}
       />
 
       {/* 3. Identity */}
@@ -137,6 +175,61 @@ export default async function PlaceDetailPage({
             {place.nameEn}
           </p>
         )}
+
+        {/* Want-to-go: one place, one entry, toggled in place. */}
+        <form action={toggleSavedPlaceAction} className="mt-4">
+          <input type="hidden" name="placeId" value={place.id} />
+          <input
+            type="hidden"
+            name="intent"
+            value={saved ? "remove" : "save"}
+          />
+          <SubmitButton
+            variant={saved ? "secondary" : "primary"}
+            pendingLabel={saved ? "Đang bỏ..." : "Đang lưu..."}
+          >
+            {saved ? "Đã lưu · Bỏ khỏi danh sách" : "Muốn ghé"}
+          </SubmitButton>
+          <Link
+            href="/places/mine"
+            className="ml-3 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Địa điểm của tôi
+          </Link>
+        </form>
+
+        {/*
+          Check-in: the other fact about a place, deliberately a separate
+          control from "Muốn ghé". One is an intention, this one is a visit,
+          and a member can have either, both, or neither.
+        */}
+        <form action={toggleCheckInAction} className="mt-3">
+          <input type="hidden" name="placeId" value={place.id} />
+          <input
+            type="hidden"
+            name="intent"
+            value={checkedIn ? "remove" : "check-in"}
+          />
+          <SubmitButton
+            variant={checkedIn ? "secondary" : "primary"}
+            pendingLabel={checkedIn ? "Đang bỏ..." : "Đang check-in..."}
+          >
+            {checkedIn ? "Đã đến · Bỏ check-in" : "Check-in"}
+          </SubmitButton>
+          <Link
+            href="/places/visits"
+            className="ml-3 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Nơi đã đến
+          </Link>
+          {checkedIn && eligibility?.checkedInAt != null && (
+            <span className="ml-3 text-xs text-muted-foreground tabular-nums">
+              {new Date(eligibility.checkedInAt).toLocaleString("vi-VN", {
+                timeZone: "Asia/Ho_Chi_Minh",
+              })}
+            </span>
+          )}
+        </form>
       </header>
 
       {/* 4-5. Description beside the facts */}
@@ -195,7 +288,18 @@ export default async function PlaceDetailPage({
             )}
           </section>
 
-          {/* 6. Opening hours */}
+          {/* 6. Location map, from the persisted dataset coordinates. */}
+          <PlaceDetailMap
+            place={{
+              name: place.name,
+              district: place.district,
+              address: place.address,
+              lat: place.lat,
+              lon: place.lon,
+            }}
+          />
+
+          {/* 7. Opening hours */}
           <section aria-labelledby="gio-mo-cua" className="mt-10">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2
@@ -251,6 +355,110 @@ export default async function PlaceDetailPage({
                 ))}
               </dl>
             )}
+          </section>
+
+          {/*
+            Problem report: the brief's "report a problem on any stop". It
+            sits at the end of the place's own content so a reader who has
+            noticed something wrong finds it after the details they checked.
+            The member comes from the token, so the form is only offered to a
+            signed-in visitor; anyone else is sent to sign in by the action.
+          */}
+          <section aria-labelledby="bao-cao" className="mt-10">
+            <h2 id="bao-cao" className="font-display text-xl font-semibold">
+              Báo cáo vấn đề
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Địa điểm đóng cửa, sai giá, quá xa hay không phù hợp? Cho chúng
+              tôi biết để dữ liệu được sửa.
+            </p>
+            <div className="mt-3">
+              {token === null ? (
+                <p className="text-sm text-muted-foreground">
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/places/${place.id}`)}`}
+                    className="underline underline-offset-4 hover:text-foreground"
+                  >
+                    Đăng nhập
+                  </Link>{" "}
+                  để gửi báo cáo.
+                </p>
+              ) : (
+                <ProblemReportForm
+                  action={submitProblemReportAction}
+                  places={[{ placeId: place.id, name: place.name }]}
+                />
+              )}
+            </div>
+            {token !== null && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                <Link
+                  href="/problem-reports"
+                  className="underline underline-offset-4 hover:text-foreground"
+                >
+                  Báo cáo của tôi
+                </Link>
+              </p>
+            )}
+          </section>
+
+          {/* 9. Review: only after a check-in, and only the member's own. */}
+          <section aria-labelledby="danh-gia" className="mt-10">
+            <h2 id="danh-gia" className="font-display text-xl font-semibold">
+              Đánh giá
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Đánh giá 1–5 sao, chỉ mở sau khi bạn check-in ở đây. Đánh giá của
+              bạn là riêng tư: chỉ bạn đọc được.
+            </p>
+
+            <div className="mt-3">
+              {token === null ? (
+                <p className="text-sm text-muted-foreground">
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/places/${place.id}`)}`}
+                    className="underline underline-offset-4 hover:text-foreground"
+                  >
+                    Đăng nhập
+                  </Link>{" "}
+                  để check-in và đánh giá.
+                </p>
+              ) : !checkedIn ? (
+                <p className="rounded-md border border-border bg-surface px-4 py-3 text-sm text-muted-foreground">
+                  Bạn cần check-in ở đây trước khi đánh giá.
+                </p>
+              ) : myReview === null ? (
+                <ReviewForm
+                  action={submitReviewAction}
+                  placeId={place.id}
+                  isEdit={false}
+                />
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm">
+                    Đánh giá của bạn:{" "}
+                    <span className="font-medium">{myReview.rating}/5 sao</span>{" "}
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      (cập nhật{" "}
+                      {new Date(myReview.updatedAt).toLocaleString("vi-VN", {
+                        timeZone: "Asia/Ho_Chi_Minh",
+                      })}
+                      )
+                    </span>
+                  </p>
+                  <ReviewForm
+                    action={submitReviewAction}
+                    placeId={place.id}
+                    rating={myReview.rating}
+                    isEdit
+                  />
+                  <RemoveReviewForm
+                    action={submitReviewAction}
+                    placeId={place.id}
+                  />
+                </div>
+              )}
+            </div>
           </section>
         </div>
 

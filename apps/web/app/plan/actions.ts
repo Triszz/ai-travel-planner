@@ -124,6 +124,8 @@ export async function startPlanning(
     hoursFrom: String(formData.get("hoursFrom") ?? ""),
     hoursTo: String(formData.get("hoursTo") ?? ""),
     startingPoint: String(formData.get("startingPoint") ?? ""),
+    requestId: String(formData.get("requestId") ?? ""),
+    mode: String(formData.get("mode") ?? ""),
   };
 
   // The second step: the user confirmed an incomplete draft. Nothing is
@@ -162,7 +164,13 @@ export async function startPlanning(
       };
     }
 
-    return createPlanFromRun(token, schedule, groupId, values);
+    return createPlanFromRun(
+      token,
+      schedule,
+      groupId,
+      values,
+      String(formData.get("runId") ?? ""),
+    );
   }
 
   // The form is reachable by a direct POST, so it is checked again here.
@@ -265,11 +273,12 @@ export async function startPlanning(
       limitReached: run.limitReached,
       validated: run.validated,
       draft: run.draft,
+      runId: run.runId,
       awaitingConfirmation: true,
     };
   }
 
-  return createPlanFromRun(token, run.draft, groupId, values);
+  return createPlanFromRun(token, run.draft, groupId, values, run.runId);
 }
 
 /** Stores a run's draft as the caller's private plan, then opens step 1. */
@@ -278,6 +287,7 @@ async function createPlanFromRun(
   schedule: Schedule,
   groupId: string,
   values: PlanFormValues,
+  runId: string,
 ): Promise<PlanFormState> {
   let planId: string;
 
@@ -291,6 +301,12 @@ async function createPlanFromRun(
       hoursFrom: values.hoursFrom,
       hoursTo: values.hoursTo,
       startingPoint: values.startingPoint.trim(),
+      // The measured request this draft belongs to, when the page opened one.
+      // Both travel together or neither does; the backend stores them on the
+      // plan and Save reads them from there.
+      ...(values.requestId === ""
+        ? {}
+        : { requestId: values.requestId, mode: values.mode }),
     });
 
     planId = draft.planId;
@@ -309,7 +325,7 @@ async function createPlanFromRun(
     throw error;
   }
 
-  redirect(`/plan/${planId}/candidates`);
+  redirect(`/plan/${planId}/candidates?runId=${encodeURIComponent(runId)}`);
 }
 
 /**
@@ -318,12 +334,22 @@ async function createPlanFromRun(
  * The form sends back exactly the stops that survived, so a removed place is
  * absent from the new revision and a pinned one is present.
  *
+ * A stale revision is reported with a reload path; it is never merged and
+ * never silently retried against a newer ETag.
+ *
  * A kept stop that is missing a value or whose end is not after its start is
  * reported, not dropped: `readStop` would otherwise skip it, and the user would
  * see a stop disappear from the itinerary without a word. The backend checks
  * the same rules again on the PATCH.
  */
-export async function confirmCandidates(formData: FormData): Promise<void> {
+
+export async function confirmCandidates(
+  previous: { readonly error: string | null; readonly requiresReload: boolean },
+  formData: FormData,
+): Promise<{
+  readonly error: string | null;
+  readonly requiresReload: boolean;
+}> {
   const token = await requireToken();
   const planId = String(formData.get("planId") ?? "");
   const etag = String(formData.get("etag") ?? "");
@@ -331,22 +357,26 @@ export async function confirmCandidates(formData: FormData): Promise<void> {
   const problem = firstStopProblem(formData);
 
   if (problem !== null) {
-    redirect(`/plan/${planId}/candidates?error=${problem}`);
+    return { error: problem, requiresReload: false };
   }
 
   const schedule = scheduleFromForm(formData);
 
   if (schedule.days.length === 0) {
-    redirect(`/plan/${planId}/candidates?error=empty`);
+    return { error: "empty", requiresReload: false };
   }
 
   try {
     await updateDraft(token, planId, etag, schedule);
   } catch (error) {
     if (error instanceof ApiError) {
-      redirect(
-        `/plan/${planId}/candidates?error=${encodeURIComponent(error.code)}`,
-      );
+      return {
+        error: error.code,
+        requiresReload:
+          error.code === "PLAN_REVISION_CONFLICT" ||
+          error.status === 404 ||
+          error.status === 412,
+      };
     }
 
     throw error;
@@ -465,9 +495,16 @@ export async function confirmAndSave(
   // new revision.
   let etag = current.etag;
 
-  if (!sameSchedule(current.schedule, schedule)) {
+  // Revision 1 is the unconfirmed draft: the backend refuses to save it
+  // (`PLACES_NOT_CONFIRMED`) because confirmation 1 *is* a PATCH. A manual
+  // plan has no candidate list to confirm, so an unchanged schedule still
+  // needs that PATCH or it could never be saved at all.
+  const needsConfirmation = current.revision < 2;
+  const scheduleChanged = !sameSchedule(current.schedule, schedule);
+
+  if (scheduleChanged || needsConfirmation) {
     // An edit on top of someone else's revision would silently overwrite it.
-    if (seenEtag !== "" && seenEtag !== current.etag) {
+    if (scheduleChanged && seenEtag !== "" && seenEtag !== current.etag) {
       return fail(
         "Bản nháp đã thay đổi ở nơi khác kể từ khi bạn mở trang này. Hãy tải lại và xem lại bản mới nhất trước khi lưu.",
         { etag: current.etag, reload: true },
@@ -689,7 +726,7 @@ function isIdempotencyKey(value: string): boolean {
 }
 
 /** Reads the draft for a page, so the page and the action agree on the ETag. */
-export async function loadDraft(planId: string) {
+export async function loadDraftAction(planId: string) {
   const token = await requireToken();
 
   return getDraft(token, planId);

@@ -20,6 +20,8 @@ export class InMemoryUserRepository implements UserRepository, UserDirectory {
       email: input.email,
       displayName: input.displayName,
       passwordHash: input.passwordHash,
+      accountType: input.accountType ?? 'MEMBER',
+      adminRole: input.adminRole ?? 'NONE',
       createdAt: new Date(),
     };
 

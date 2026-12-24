@@ -1,6 +1,14 @@
 export type PlanStatus = 'draft' | 'published' | 'archived' | 'deleted';
 
 /**
+ * The planning mode a draft was made in.
+ *
+ * It mirrors the telemetry mode of the request that opened it, and exists on
+ * the plan so Save can attribute the request without trusting the client.
+ */
+export type PlanMode = 'agent' | 'manual';
+
+/**
  * The trip context a plan was planned with.
  *
  * It is the user's own planning intent (a date, a daily window, where the day
@@ -26,6 +34,23 @@ export interface Plan {
   currentRevisionId: string;
   currentRevisionNumber: number;
   status: PlanStatus;
+  /**
+   * The one request id of the planning request this draft belongs to.
+   *
+   * It is minted once, when the request is opened, and copied onto the draft
+   * at creation. Every edit keeps it, and Save reads it from here rather than
+   * from the client, so the `request.opened` and `plan.saved` events of one
+   * request can be paired. Absent for a draft created outside a measured
+   * request (a test, a script, an older row).
+   */
+  requestId?: string | null;
+  /**
+   * The mode the request was made in, stored beside the request id.
+   *
+   * It is what Save attributes the measured request to, so a manual request is
+   * never counted as an agent one. Absent when the draft has no request id.
+   */
+  mode?: PlanMode | null;
   /**
    * The trip context the plan was planned with, or null/absent when it has
    * none. Optional so a plan created before the context was stored, and every

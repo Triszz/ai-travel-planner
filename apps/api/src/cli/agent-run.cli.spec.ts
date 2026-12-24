@@ -2,7 +2,26 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// These runs use fake model ids that no price table lists, and must not spend
+// (or depend on) the deployment's budget: the process ledger is replaced by an
+// uncapped one for this file only.
+vi.mock('../observability/spend-cap.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../observability/spend-cap.js')>();
+
+  return {
+    ...actual,
+    processSpendLedger: () =>
+      actual.createSpendLedger({
+        capMicros: 0,
+        currency: 'USD',
+        whenCostUnknown: 'allow',
+        source: 'test',
+      }),
+  };
+});
 
 import type {
   ModelProvider,
@@ -514,6 +533,70 @@ describe('agent:run', () => {
     expect(await readFile(join(paths.out, 'plans.jsonl'), 'utf8')).toBe(
       firstPlans,
     );
+  });
+
+  it('RN-15b: the run summary records what the plan cost', async () => {
+    const paths = await workspace([request]);
+    const model = fakeModel([
+      {
+        kind: 'final',
+        content: draft,
+        usage: { promptTokens: 1000, completionTokens: 200 },
+      },
+    ]);
+
+    await runCli({
+      argv: argv(paths),
+      // The real production model key, so the price table can price the call.
+      model: { ...model.provider, id: 'gemini:gemini-3.5-flash-lite' },
+    });
+
+    const summary = JSON.parse(
+      await readFile(join(paths.out, 'run-summary.json'), 'utf8'),
+    ) as {
+      model: string;
+      usage: {
+        requestId: string;
+        promptTokens: number;
+        completionTokens: number;
+        costMicros: number;
+        pricedCalls: number;
+        unpricedCalls: number;
+      }[];
+    };
+
+    expect(summary.usage).toHaveLength(1);
+    expect(summary.usage[0]).toMatchObject({
+      requestId: 'r01',
+      promptTokens: 1000,
+      completionTokens: 200,
+      // 1000 input at $0.30/1M + 200 output at $2.50/1M.
+      costMicros: 800,
+      unpricedCalls: 0,
+    });
+  });
+
+  it('RN-15c: a call without reported usage is unpriced, never zero cost', async () => {
+    const paths = await workspace([request]);
+    const model = fakeModel([{ kind: 'final', content: draft }]);
+
+    await runCli({ argv: argv(paths), model: model.provider });
+
+    const summary = JSON.parse(
+      await readFile(join(paths.out, 'run-summary.json'), 'utf8'),
+    ) as {
+      usage: {
+        costMicros: number;
+        unpricedCalls: number;
+        pricedCalls: number;
+      }[];
+    };
+
+    expect(summary.usage[0]).toMatchObject({
+      costMicros: 0,
+      pricedCalls: 0,
+      unpricedCalls: 1,
+    });
   });
 
   it('RN-16: the same item chosen twice at one stop is costed twice, not rejected', async () => {

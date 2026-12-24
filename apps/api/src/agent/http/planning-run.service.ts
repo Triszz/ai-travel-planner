@@ -4,14 +4,17 @@ import { Logger } from '@nestjs/common';
 
 import { ProblemDetailsException } from '../../common/http/problem-details.exception.js';
 import type { GroupStore } from '../../groups/group.store.js';
+import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
 import {
   buildParticipantAliases,
   resolveParticipantAlias,
   type ParticipantAliases,
 } from '../domain/member-aliases.js';
+import { holidayContextLine } from '../domain/holiday-context.js';
 import { spendingLimitLine } from '../domain/spending-limit.js';
 import type { AgentLoop } from '../loop/agent-loop.js';
 import type { ToolContext } from '../tools/tool.js';
+import type { AgentReferenceData } from './reference-data.js';
 import type { PlanningRunInput } from './planning-run.request.js';
 import {
   TrustedRequestContextBuilder,
@@ -46,6 +49,14 @@ export interface PlanningRunView {
 
 export interface PlanningRunDependencies {
   readonly groups: GroupStore;
+  /**
+   * The agent's local reference data (weather, travel matrix).
+   *
+   * Optional so a direct caller without it keeps working; the HTTP
+   * composition always passes it. When it is absent or has no weather, the
+   * prompt simply carries no holiday notice.
+   */
+  readonly referenceData?: () => Promise<AgentReferenceData>;
   readonly loopFor: (
     groupId: string | null,
     identity?: {
@@ -55,6 +66,14 @@ export interface PlanningRunDependencies {
       readonly groupId: string | null;
     },
   ) => AgentLoop;
+  /**
+   * Records who started the run.
+   *
+   * A run id is returned to the client and kept on a problem report, so the
+   * server must be able to answer "whose run is this?" later without trusting
+   * the caller. This is that record.
+   */
+  readonly runs: PlanningRunRepository;
 }
 
 /**
@@ -152,6 +171,16 @@ export class PlanningRunService {
     const requestId = runId;
     const context = toolContextOf(trusted, requestId);
 
+    // Recorded before the loop runs, so a run that is reported later can be
+    // proved to belong to this member. A failure to record is not ignored:
+    // a run whose owner is unknown could not be read back safely.
+    await this.deps.runs.record({
+      runId,
+      ownerId: trusted.userId,
+      groupId: trusted.groupId,
+      createdAt: new Date(),
+    });
+
     // The tools and the rules speak participant aliases (`me`, `m1`, ...), so
     // the run states the mapping instead of leaving the model to guess it: a
     // plan that names the wrong alias is `NO_ITEM` for someone who never chose.
@@ -182,6 +211,7 @@ export class PlanningRunService {
       context.amountVnd,
       trusted.members.map((member) => member.spendingCapVnd),
     );
+    const holiday = await this.holidayLine(trusted.dates);
 
     const result = await this.deps
       .loopFor(trusted.groupId, {
@@ -197,6 +227,7 @@ export class PlanningRunService {
           `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
           `Participants: ${aliases}. Use these aliases in "for" and "memberIds".`,
           ...(limit === null ? [] : [limit]),
+          ...(holiday === null ? [] : [holiday]),
           'Every member must choose at least one menu item at every stop, or the plan shows no spending for them.',
         ].join('\n'),
         context,
@@ -235,6 +266,28 @@ export class PlanningRunService {
       // Only a zero-violation business validation may be reported as validated.
       validated: result.status === 'completed',
     };
+  }
+
+  /**
+   * The holiday notice for this request, or `null`.
+   *
+   * Reference data is read from the same loader the tools use, so the notice
+   * and `get_weather` can never disagree about a date. A loader that is absent
+   * or throws is no notice at all: a holiday hint is never a reason to fail a
+   * run that would otherwise succeed.
+   */
+  private async holidayLine(dates: readonly string[]): Promise<string | null> {
+    if (this.deps.referenceData === undefined) {
+      return null;
+    }
+
+    try {
+      const { weather } = await this.deps.referenceData();
+
+      return holidayContextLine(weather, dates);
+    } catch {
+      return null;
+    }
   }
 
   /**

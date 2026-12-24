@@ -20,6 +20,8 @@ import { Alert } from "../../../../components/ui/alert";
 import { Badge } from "../../../../components/ui/badge";
 import { Card } from "../../../../components/ui/card";
 import { EmptyState } from "../../../../components/ui/state-message";
+import { ProblemReportForm } from "../../../../components/problem-reports/problem-report-form";
+import { submitProblemReportAction } from "../../../problem-reports/actions";
 import { confirmCandidates } from "../../actions";
 import { requireDraft } from "../load-draft";
 
@@ -57,18 +59,19 @@ function fallbackPlace(placeId: string): CandidatePlace {
  * Confirmation 1: the user reviews, keeps or removes candidate stops and
  * edits their times.
  *
- * Only the owner can open this page: the API answers anyone else with the
- * uniform 404, which `requireDraft` turns into `notFound()`. Nothing is shared
- * here, and the draft is left untouched until the form is submitted.
+ * The owner or an explicitly granted editor can open this page: the API
+ * answers anyone else with the uniform 404, which `requireDraft` turns into
+ * `notFound()`. The draft is left untouched until the form is submitted.
  */
 export default async function CandidatesPage({
   params,
   searchParams,
 }: {
   params: Promise<{ planId: string }>;
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; runId?: string }>;
 }) {
   const { planId } = await params;
+  const { runId } = await searchParams;
   const draft = await requireDraft(planId, `/plan/${planId}/candidates`);
   const days = scheduleDays(draft.schedule);
 
@@ -124,6 +127,20 @@ export default async function CandidatesPage({
     (total, day) => total + day.stops.length,
     0,
   );
+
+  // The places a report can name: every stop of this draft, once, with the
+  // name the page already loaded. The report form needs at least one, and the
+  // empty case is handled by the editor's own empty state above.
+  const reportablePlaces = [
+    ...new Map(
+      candidateDays
+        .flatMap((day) => day.stops)
+        .map((stop) => [
+          stop.placeId,
+          { placeId: stop.placeId, name: stop.place.name },
+        ]),
+    ).values(),
+  ];
 
   // Reasons the request would be rejected by the backend structure check, so
   // the form is not sent at all. They are listed, never fixed silently.
@@ -183,6 +200,36 @@ export default async function CandidatesPage({
               blocking={blocking}
             />
           </div>
+
+          {/*
+            Report a problem on a stop of this run. It is offered here, not
+            only on the place page, because this is where a member sees the
+            agent's choices: the run id is the real one of this run, so the
+            report can be found from the run's log.
+          */}
+          <section aria-labelledby="bao-cao-run" className="mt-10">
+            <h2 id="bao-cao-run" className="font-display text-xl font-semibold">
+              Báo cáo vấn đề
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Có điểm dừng nào đóng cửa, sai giá, quá xa hay không phù hợp?
+              {runId === undefined
+                ? " Báo cáo này không gắn với lượt chạy nào."
+                : " Báo cáo sẽ được gắn với lượt chạy này."}
+            </p>
+            <div className="mt-3">
+              <ProblemReportForm
+                action={submitProblemReportAction}
+                places={reportablePlaces}
+                {...(runId === undefined ? {} : { runId })}
+              />
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              <Link href="/problem-reports" className="underline">
+                Báo cáo của tôi
+              </Link>
+            </p>
+          </section>
         </>
       )}
 

@@ -6,6 +6,7 @@ import type {
   ModelRequest,
   ModelResponse,
   ModelToolCall,
+  ModelUsage,
   ToolDefinitionForModel,
 } from './model-provider.js';
 
@@ -113,6 +114,17 @@ export interface GeminiGenerateResult {
   readonly candidates?: readonly {
     readonly content?: GeminiContent;
   }[];
+  /**
+   * The token counts the provider reported, when it reports any.
+   *
+   * The fields are optional and read defensively: an absent value stays
+   * absent, and nothing is estimated.
+   */
+  readonly usageMetadata?: {
+    readonly promptTokenCount?: number;
+    readonly candidatesTokenCount?: number;
+    readonly totalTokenCount?: number;
+  };
 }
 
 export interface GeminiClientPort {
@@ -364,6 +376,7 @@ export class GeminiModelProvider implements ModelProvider {
     const parts = result.candidates?.[0]?.content?.parts ?? [];
     const calls: ModelToolCall[] = [];
     const texts: string[] = [];
+    const usage = toUsage(result.usageMetadata);
 
     for (const [index, part] of parts.entries()) {
       if (part.functionCall) {
@@ -396,13 +409,56 @@ export class GeminiModelProvider implements ModelProvider {
     }
 
     if (calls.length > 0) {
-      return { kind: 'tool-calls', calls };
+      return usage === undefined
+        ? { kind: 'tool-calls', calls }
+        : { kind: 'tool-calls', calls, usage };
     }
 
     if (texts.length > 0) {
-      return { kind: 'final', content: texts.join('') };
+      const content = texts.join('');
+
+      return usage === undefined
+        ? { kind: 'final', content }
+        : { kind: 'final', content, usage };
     }
 
     return { kind: 'error', message: 'Gemini returned no usable content.' };
   }
+}
+
+/**
+ * The provider's reported usage, or `undefined` when it reported none.
+ *
+ * A count is kept only when it is a non-negative safe integer: a provider
+ * value that is missing or malformed is treated as unavailable, never as zero.
+ */
+function toUsage(
+  metadata: GeminiGenerateResult['usageMetadata'],
+): ModelUsage | undefined {
+  if (!metadata) {
+    return undefined;
+  }
+
+  const count = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : undefined;
+
+  const promptTokens = count(metadata.promptTokenCount);
+  const completionTokens = count(metadata.candidatesTokenCount);
+  const totalTokens = count(metadata.totalTokenCount);
+
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(promptTokens === undefined ? {} : { promptTokens }),
+    ...(completionTokens === undefined ? {} : { completionTokens }),
+    ...(totalTokens === undefined ? {} : { totalTokens }),
+  };
 }

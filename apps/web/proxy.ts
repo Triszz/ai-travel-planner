@@ -3,6 +3,14 @@ import type { NextRequest } from "next/server";
 
 const DEFAULT_API_URL = "http://127.0.0.1:3001";
 
+/**
+ * Path segments under `/places/` that are pages, not place ids.
+ *
+ * The matcher is `/places/:placeId`, which matches these too, so they are
+ * listed here instead of being sent to the API as if they were places.
+ */
+const RESERVED_SEGMENTS = new Set(["mine", "visits"]);
+
 function apiUrl(): string {
   const value = process.env.NEXT_PUBLIC_API_URL;
 
@@ -27,6 +35,13 @@ function apiUrl(): string {
  */
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const placeId = request.nextUrl.pathname.slice("/places/".length);
+
+  // `/places/mine` is a page of its own, not a place. The matcher is one
+  // segment wide and cannot tell the two apart, so the reserved segment is
+  // skipped here; without this the page would be rewritten to the 404.
+  if (RESERVED_SEGMENTS.has(placeId)) {
+    return NextResponse.next();
+  }
 
   try {
     const response = await fetch(

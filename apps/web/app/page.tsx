@@ -82,6 +82,12 @@ export default function Home() {
           description="Lọc theo loại địa điểm, quận, giờ mở cửa và mức giá."
           cta="Mở trang tìm kiếm"
         />
+        <Entry
+          href="/posts"
+          title="Bài đăng"
+          description="Xem khoảnh khắc, ưu đãi đã duyệt, thích và bình luận."
+          cta="Mở bảng tin"
+        />
       </section>
 
       {/* Category teaser */}

@@ -36,6 +36,14 @@ export interface OpeningStatus {
   readonly closesAtMinute: number | null;
 }
 
+/** A verified external photograph reference from the shared dataset. */
+export interface PlacePhoto {
+  readonly page: string;
+  readonly author: string;
+  readonly license: string;
+  readonly licenseUrl: string | null;
+}
+
 /** A place as returned by the search endpoint. */
 export interface PlaceSummary {
   readonly id: string;
@@ -54,6 +62,7 @@ export interface PlaceSummary {
   readonly priceLevel: number;
   readonly typicalDurationMin: number;
   readonly openingHoursNote: string | null;
+  readonly photos: readonly PlacePhoto[];
   readonly interests: readonly string[];
   readonly sources: readonly { url: string; covers: readonly string[] }[];
   readonly openingStatus?: OpeningStatus;
@@ -150,11 +159,31 @@ export type CostPreview =
 export interface PlanDraft {
   readonly planId: string;
   readonly groupId: string | null;
+  /**
+   * owner when the caller owns the plan, editor when an explicit per-plan
+   * grant authorized this read. The API derives it from the session; it is not
+   * a client-supplied role and does not grant Save or grant-administration.
+   */
+  readonly access: "owner" | "editor";
   readonly status: string;
   readonly revision: number;
   readonly etag: string;
   readonly schedule: Schedule;
   readonly cost: CostPreview;
+}
+
+/** One current editor grant, as returned to the plan owner. */
+export interface PlanEditorView {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly status: string;
+  readonly createdAt: string;
+}
+
+/** The owner-only current grant list of one plan. */
+export interface PlanEditorsView {
+  readonly planId: string;
+  readonly editors: readonly PlanEditorView[];
 }
 
 /** The cost frozen into a saved schedule at the moment it was saved. */
@@ -578,6 +607,50 @@ export async function runAgent(
   return (await response.json()) as PlanningRunResult;
 }
 
+/**
+ * `POST /request-lifecycle/opened`: starts the measurement of one request.
+ *
+ * Called once when a planning page opens, in both modes. The id it returns is
+ * carried through the draft and its edits to Save, where the backend writes the
+ * matching `plan.saved` from its own clock. The time of this call is therefore
+ * the start of the measured interval, and it is the server's time, not the
+ * browser's.
+ *
+ * A failure returns null instead of throwing: an unmeasured request must still
+ * be plannable. Nothing is then recorded for it, and no duration is invented.
+ */
+export async function openRequest(
+  token: string,
+  mode: "agent" | "manual",
+): Promise<{ requestId: string; mode: string } | null> {
+  try {
+    const response = await fetch(
+      `${getApiUrl()}/api/v1/request-lifecycle/opened`,
+      authorized(token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      }),
+    );
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const opened = (await response.json()) as {
+      requestId?: unknown;
+      mode?: unknown;
+    };
+
+    return typeof opened.requestId === "string" &&
+      typeof opened.mode === "string"
+      ? { requestId: opened.requestId, mode: opened.mode }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `POST /plans`: stores the draft the user is about to review. */
 export async function createDraft(
   token: string,
@@ -588,6 +661,14 @@ export async function createDraft(
     hoursFrom?: string;
     hoursTo?: string;
     startingPoint?: string;
+    /**
+     * The measured request this draft belongs to, from `openRequest`.
+     *
+     * Both are sent together or not at all: the backend rejects a half pair
+     * rather than storing a draft it could not attribute.
+     */
+    requestId?: string;
+    mode?: string;
   },
 ): Promise<PlanDraft> {
   const response = await fetch(
@@ -649,6 +730,65 @@ export async function updateDraft(
   }
 
   return (await response.json()) as PlanDraft;
+}
+
+/** GET /plans/:planId/editors: the owner's per-plan grants. */
+export async function listPlanEditors(
+  token: string,
+  planId: string,
+): Promise<PlanEditorsView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as PlanEditorsView;
+}
+
+/**
+ * POST /plans/:planId/editors: grants one active group member draft access.
+ *
+ * 200 is an idempotent replay of an existing grant; only 201 created one.
+ */
+export async function grantPlanEditor(
+  token: string,
+  planId: string,
+  userId: string,
+): Promise<{ created: boolean }> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors`,
+    authorized(token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return { created: response.status === 201 };
+}
+
+/** DELETE /plans/:planId/editors/:userId: revokes one grant. */
+export async function revokePlanEditor(
+  token: string,
+  planId: string,
+  userId: string,
+): Promise<void> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/plans/${encodeURIComponent(planId)}/editors/${encodeURIComponent(userId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
 }
 
 /** The publication returned by Save. */
@@ -909,4 +1049,803 @@ export interface GroupView {
     readonly status: string;
     readonly spendingCapVnd: number | null;
   }[];
+}
+
+/* -------------------------------------------------------------------------
+ * Observability (read-only, operator only)
+ *
+ * The backend decides who may read these; this client only carries the
+ * token. Nothing here mutates: there is no write call to add.
+ * ---------------------------------------------------------------------- */
+
+export interface MetricsSnapshotView {
+  readonly schemaVersion: number;
+  readonly eventCount: number;
+  readonly runCount: number;
+  readonly plansPerHour: readonly {
+    readonly hourUtc: string;
+    readonly plans: number;
+  }[];
+  readonly planDurationMs: DurationSummary;
+  readonly successfulPlanDurationMs: DurationSummary;
+  readonly runStatuses: Readonly<Record<string, number>>;
+  readonly toolStructure: {
+    readonly total: number;
+    readonly valid: number;
+    readonly invalid: number;
+    readonly unknown: number;
+    readonly startedWithoutCompletion: number;
+    readonly rate: number | null;
+    readonly argumentValid: number;
+    readonly argumentInvalid: number;
+    readonly outputValid: number;
+    readonly outputInvalid: number;
+    readonly outputUnknown: number;
+  };
+  readonly repairs: {
+    readonly total: number;
+    readonly runsWithRepair: number;
+    readonly eligibleRuns: number;
+    readonly averagePerEligibleRun: number | null;
+    readonly exhaustedRuns: number;
+  };
+  readonly validator: {
+    readonly rejectedExecutions: number;
+    readonly rejectedRuns: number;
+    readonly passedExecutions: number;
+    readonly violationInstances: number;
+    readonly byCode: Readonly<Record<string, number>>;
+  };
+  readonly limits: {
+    readonly total: number;
+    readonly byLimit: Readonly<Record<string, number>>;
+  };
+  readonly modelCalls: {
+    readonly total: number;
+    readonly succeeded: number;
+    readonly failed: number;
+    readonly timedOut: number;
+    readonly promptTokens: number | null;
+    readonly completionTokens: number | null;
+    readonly totalTokens: number | null;
+  };
+  readonly modelSpend: {
+    readonly available: boolean;
+    readonly reason: string;
+    /** Integer micro-USD of priced calls, or null when none could be priced. */
+    readonly costMicros: number | null;
+    readonly currency: "USD";
+    readonly tableVersion: string;
+    readonly pricedCalls: number;
+    readonly unpricedCalls: number;
+    readonly unknownModels: readonly string[];
+    readonly byModel: readonly {
+      readonly model: string;
+      readonly calls: number;
+      readonly promptTokens: number | null;
+      readonly completionTokens: number | null;
+      readonly costMicros: number | null;
+    }[];
+  };
+  readonly dataQuality: {
+    readonly complete: boolean;
+    readonly issues: readonly {
+      readonly code: string;
+      readonly count: number;
+    }[];
+  };
+}
+
+export interface DurationSummary {
+  readonly samples: number;
+  readonly p50: number | null;
+  readonly p90: number | null;
+}
+
+export interface SloView {
+  readonly sloId: string;
+  readonly state: "HEALTHY" | "BREACHED" | "INSUFFICIENT_DATA";
+  readonly achievedPercent: number | null;
+  readonly targetPercent: number;
+  readonly eligible: number;
+  readonly good: number;
+  readonly slow: number;
+  readonly failed: number;
+  readonly exclusions: {
+    readonly inFlight: number;
+    readonly ambiguous: number;
+    readonly invalidDuration: number;
+  };
+  readonly minimumSamples: number;
+  readonly thresholdMs: number;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly reason: string | null;
+}
+
+export interface AlertStateView {
+  readonly open: AlertRecordView | null;
+  readonly lastEvaluatedAt: string | null;
+  readonly lastState: string | null;
+}
+
+export interface AlertRecordView {
+  readonly alertId: string;
+  readonly ruleId: string;
+  readonly severity: string;
+  readonly status: "firing" | "resolved";
+  readonly timestamp: string;
+  readonly sloId: string;
+  readonly measuredPercent: number | null;
+  readonly thresholdPercent: number;
+  readonly eligible: number;
+  readonly good: number;
+  readonly windowStart: string;
+  readonly windowEnd: string;
+  readonly source: "production" | "rehearsal";
+  readonly transition: string;
+  readonly worstPercent: number | null;
+  readonly evaluations: number;
+}
+
+/**
+ * The spend cap the backend enforces, and what it has used.
+ *
+ * Every amount is integer micro-USD: `micros / 1_000_000` is the dollar
+ * figure, and the raw number is what the arithmetic uses.
+ */
+export interface SpendView {
+  readonly capMicros: number;
+  readonly currency: "USD";
+  readonly spentMicros: number;
+  readonly reservedMicros: number;
+  readonly remainingMicros: number;
+  readonly utilizationPercent: number;
+  readonly unknownCostCalls: number;
+  readonly capped: boolean;
+  readonly policy: "refuse" | "allow";
+  readonly source: string;
+  readonly tableVersion: string;
+}
+
+export interface ObservabilityMetricsResponse {
+  readonly generatedAt: string;
+  readonly timezone: "UTC";
+  readonly rangeStart: string;
+  readonly rangeEnd: string;
+  readonly dataUpdatedAt: string | null;
+  readonly metrics: MetricsSnapshotView;
+  readonly slo: SloView;
+  readonly alert: AlertStateView;
+  readonly spend: SpendView;
+  readonly source: {
+    readonly available: boolean;
+    readonly error: { readonly code: string; readonly message: string } | null;
+    readonly linesKept: number;
+    readonly parseErrors: readonly {
+      readonly line: number;
+      readonly reason: string;
+    }[];
+  };
+}
+
+export interface RunLookupResponse {
+  readonly runId: string;
+  readonly timezone: "UTC";
+  readonly dataUpdatedAt: string | null;
+  readonly events: readonly {
+    readonly timestamp: string;
+    readonly eventName: string;
+    readonly runId?: string;
+    readonly durationMs?: number;
+    readonly status?: string;
+    readonly attributes: Readonly<
+      Record<string, string | number | boolean | null>
+    >;
+  }[];
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly trace: {
+    readonly runId: string;
+    readonly startedAt: string | null;
+    readonly terminatedAt: string | null;
+    readonly terminalOutcome: string | null;
+    readonly durationMs: number | null;
+    readonly steps: readonly {
+      readonly index: number;
+      readonly kind: string;
+      readonly timestamp: string | null;
+      readonly eventName: string;
+      readonly status: string | null;
+      readonly durationMs: number | null;
+      readonly name: string | null;
+      readonly argumentStructure: string | null;
+      readonly outputStructure: string | null;
+      readonly repairRound: number | null;
+      readonly ruleCodes: string | null;
+      readonly violationCount: number | null;
+      readonly limit: string | null;
+      readonly promptTokens: number | null;
+      readonly completionTokens: number | null;
+      readonly totalTokens: number | null;
+      /** Integer micro-USD, or null when the call could not be priced. */
+      readonly costMicros: number | null;
+      readonly unmatchedStart: boolean;
+    }[];
+    readonly usage: {
+      readonly promptTokens: number;
+      readonly completionTokens: number;
+      readonly totalTokens: number;
+      readonly costMicros: number;
+      readonly pricedModelCalls: number;
+      readonly unpricedModelCalls: number;
+    };
+    readonly limitations: readonly string[];
+  };
+  readonly source: {
+    readonly available: boolean;
+    readonly error: { readonly code: string; readonly message: string } | null;
+  };
+}
+
+export interface AlertHistoryResponse {
+  readonly rule: {
+    readonly id: string;
+    readonly severity: string;
+    readonly sloId: string;
+    readonly firingState: string;
+  };
+  readonly current: AlertStateView;
+  readonly entries: readonly AlertRecordView[];
+  readonly total: number;
+  readonly truncated: boolean;
+}
+
+/** `GET /observability/metrics`: the Phase 2.2 aggregation, as the API built it. */
+export async function getObservabilityMetrics(
+  token: string,
+  range: { readonly from?: string; readonly to?: string } = {},
+): Promise<ObservabilityMetricsResponse> {
+  const params = new URLSearchParams();
+
+  if (range.from !== undefined) params.set("from", range.from);
+  if (range.to !== undefined) params.set("to", range.to);
+
+  const query = params.toString();
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/metrics${query === "" ? "" : `?${query}`}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ObservabilityMetricsResponse;
+}
+
+/** `GET /observability/runs/:runId`: every event of one run, and its trace. */
+export async function getObservabilityRun(
+  token: string,
+  runId: string,
+): Promise<RunLookupResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/runs/${encodeURIComponent(runId)}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as RunLookupResponse;
+}
+
+/** `GET /observability/alerts`: the alert history. */
+export async function getObservabilityAlerts(
+  token: string,
+): Promise<AlertHistoryResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/observability/alerts`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as AlertHistoryResponse;
+}
+
+/** The member's own interest profile (`GET /me/profile`). */
+export interface ProfileView {
+  readonly interests: readonly string[];
+}
+
+/**
+ * `GET /me/profile`: the signed-in member's own profile.
+ *
+ * There is no user id parameter anywhere: the API takes the caller from the
+ * verified token, so the UI cannot ask for someone else's profile.
+ */
+export async function getProfile(token: string): Promise<ProfileView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/profile`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProfileView;
+}
+
+/** `PATCH /me/profile`: replaces the whole interest list. */
+export async function updateProfile(
+  token: string,
+  interests: readonly string[],
+): Promise<ProfileView> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/profile`,
+    authorized(token, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ interests }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProfileView;
+}
+
+/** One entry of the member's want-to-go list. */
+export interface SavedPlaceView {
+  readonly placeId: string;
+  readonly savedAt: string;
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+}
+
+/** The member's want-to-go list (`GET /me/places`). */
+export interface SavedPlaceListResponse {
+  readonly items: readonly SavedPlaceView[];
+  readonly total: number;
+}
+
+/**
+ * `GET /me/places`: the signed-in member's own want-to-go list.
+ *
+ * Like the profile, there is no user id parameter: the API takes the caller
+ * from the verified token, so the UI cannot ask for another member's list.
+ */
+export async function getSavedPlaces(
+  token: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
+
+/** `PUT /me/places/:placeId`: saves a place, idempotently. */
+export async function savePlace(
+  token: string,
+  placeId: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "PUT" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
+
+/** `DELETE /me/places/:placeId`: removes a place from the list. */
+export async function removeSavedPlace(
+  token: string,
+  placeId: string,
+): Promise<SavedPlaceListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/places/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as SavedPlaceListResponse;
+}
+
+/**
+ * The four problem categories of the brief (scope part 8).
+ *
+ * They are the whole vocabulary the API accepts: closed, wrong price, too far,
+ * and not a good fit. The vocabulary lives in `lib/problem-report-form.ts` so
+ * the pure checks can be tested without Next, and is re-exported here so pages
+ * keep importing from one place.
+ */
+export {
+  PROBLEM_CATEGORIES as PROBLEM_CATEGORY_OPTIONS,
+  problemCategoryLabel,
+} from "./problem-report-form";
+import type { ProblemCategory } from "./problem-report-form";
+
+export type { ProblemCategory };
+
+/** One stored report (`GET /problem-reports`). */
+export interface ProblemReportView {
+  readonly id: string;
+  readonly placeId: string;
+  readonly placeName: string;
+  readonly category: ProblemCategory;
+  readonly detail: string;
+  /** The agent run it came from, or null when there was none. */
+  readonly runId: string | null;
+  readonly createdAt: string;
+}
+
+/** The member's own reports (`GET /problem-reports`). */
+export interface ProblemReportListResponse {
+  readonly items: readonly ProblemReportView[];
+  readonly total: number;
+}
+
+/**
+ * `GET /problem-reports`: the signed-in member's own reports.
+ *
+ * There is no user id parameter: the API takes the caller from the verified
+ * token, so the UI cannot ask for another member's reports. The optional
+ * filters narrow within that member's own list.
+ */
+export async function getProblemReports(
+  token: string,
+  filter: { category?: string; runId?: string } = {},
+): Promise<ProblemReportListResponse> {
+  const query = new URLSearchParams();
+
+  if (filter.category !== undefined && filter.category !== "") {
+    query.set("category", filter.category);
+  }
+
+  if (filter.runId !== undefined && filter.runId !== "") {
+    query.set("runId", filter.runId);
+  }
+
+  const suffix = query.toString() === "" ? "" : `?${query.toString()}`;
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/problem-reports${suffix}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ProblemReportListResponse;
+}
+
+/**
+ * `POST /problem-reports`: reports a problem on a place.
+ *
+ * The body carries no member id: the reporter comes from the token. `runId` is
+ * sent only when the report is made from a real agent run, so a report made
+ * from the place page is honestly uncorrelated rather than given a made-up id.
+ *
+ * A repeat of the same report answers `200` with the existing row instead of
+ * creating a second one, which `created` reports to the caller.
+ */
+export async function submitProblemReport(
+  token: string,
+  input: {
+    placeId: string;
+    category: ProblemCategory;
+    detail: string;
+    runId?: string;
+  },
+): Promise<{ report: ProblemReportView; created: boolean }> {
+  const response = await fetch(`${getApiUrl()}/api/v1/problem-reports`, {
+    ...authorized(token, { method: "POST" }),
+    headers: {
+      ...authorized(token).headers,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      placeId: input.placeId,
+      category: input.category,
+      detail: input.detail,
+      ...(input.runId === undefined || input.runId === ""
+        ? {}
+        : { runId: input.runId }),
+    }),
+  });
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return {
+    report: (await response.json()) as ProblemReportView,
+    created: response.status === 201,
+  };
+}
+
+/** One step of the reporter-safe run log. */
+export interface ReporterRunLogStep {
+  readonly index: number;
+  readonly kind: string;
+  readonly timestamp: string | null;
+  readonly eventName: string;
+  readonly status: string | null;
+  readonly durationMs: number | null;
+  readonly name: string | null;
+  readonly ruleCodes: string | null;
+  readonly violationCount: number | null;
+  readonly limit: string | null;
+  readonly unmatchedStart: boolean;
+}
+
+/** The narrow log of one run, as its reporter may read it. */
+export interface ReporterRunLogResponse {
+  readonly reportId: string;
+  readonly runId: string;
+  readonly timezone: "UTC";
+  readonly sourceAvailable: boolean;
+  readonly dataUpdatedAt: string | null;
+  readonly startedAt: string | null;
+  readonly terminatedAt: string | null;
+  readonly terminalOutcome: string | null;
+  readonly durationMs: number | null;
+  readonly steps: readonly ReporterRunLogStep[];
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly limitations: readonly string[];
+}
+
+/**
+ * `GET /problem-reports/:reportId/run-log`: the safe log of the run a report
+ * points at.
+ *
+ * It is a separate call from the report list on purpose: the list stays cheap,
+ * and the log is read only when the reporter asks for it. The API decides who
+ * may read it from the token, so there is no member id here.
+ */
+export async function getProblemReportRunLog(
+  token: string,
+  reportId: string,
+): Promise<ReporterRunLogResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/problem-reports/${encodeURIComponent(reportId)}/run-log`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReporterRunLogResponse;
+}
+
+/** One visit of the member (`GET /me/check-ins`). */
+export interface CheckInView {
+  readonly placeId: string;
+  readonly checkedInAt: string;
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+  readonly lat: number | null;
+  readonly lon: number | null;
+}
+
+/** The member's visits (`GET /me/check-ins`). */
+export interface CheckInListResponse {
+  readonly items: readonly CheckInView[];
+  readonly total: number;
+}
+
+/** One pin of the visit map (`GET /me/check-ins/map`). */
+export interface VisitMapPointView {
+  readonly placeId: string;
+  readonly name: string;
+  readonly district: string;
+  readonly lat: number;
+  readonly lon: number;
+}
+
+/** The visit map: drawable points and the visits that could not be placed. */
+export interface VisitMapResponse {
+  readonly points: readonly VisitMapPointView[];
+  readonly withoutCoordinates: readonly {
+    readonly placeId: string;
+    readonly name: string;
+  }[];
+  readonly total: number;
+}
+
+/** A member's own review of a place. */
+export interface PlaceReviewView {
+  readonly placeId: string;
+  readonly rating: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** A review with the place fields a list needs. */
+export interface PlaceReviewSummaryView extends PlaceReviewView {
+  readonly name: string;
+  readonly categoryVi: string;
+  readonly district: string;
+}
+
+/** The member's own reviews (`GET /me/reviews`). */
+export interface PlaceReviewListResponse {
+  readonly items: readonly PlaceReviewSummaryView[];
+  readonly total: number;
+}
+
+/** What the place page needs: may I review, and the review I wrote. */
+export interface ReviewEligibilityResponse {
+  readonly checkedIn: boolean;
+  readonly checkedInAt: string | null;
+  readonly canReview: boolean;
+  readonly review: PlaceReviewView | null;
+}
+
+/**
+ * `GET /me/check-ins`: the signed-in member's own visits.
+ *
+ * No user id parameter: the API takes the caller from the verified token, so
+ * the UI cannot ask for another member's visits.
+ */
+export async function getCheckIns(token: string): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `GET /me/check-ins/map`: the visits the map can draw. */
+export async function getVisitMap(token: string): Promise<VisitMapResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/map`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as VisitMapResponse;
+}
+
+/** `PUT /me/check-ins/:placeId`: records a visit, idempotently. */
+export async function checkIn(
+  token: string,
+  placeId: string,
+): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "PUT" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `DELETE /me/check-ins/:placeId`: removes a visit. */
+export async function removeCheckIn(
+  token: string,
+  placeId: string,
+): Promise<CheckInListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/check-ins/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as CheckInListResponse;
+}
+
+/** `GET /places/:placeId/review-eligibility`: may I review, and my review. */
+export async function getReviewEligibility(
+  token: string,
+  placeId: string,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/places/${encodeURIComponent(placeId)}/review-eligibility`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/**
+ * `PUT /me/reviews/:placeId`: writes the member's review.
+ *
+ * Only the rating is sent. The server reads the member from the token and the
+ * check-in from the database, so nothing here can assert eligibility.
+ */
+export async function submitReview(
+  token: string,
+  placeId: string,
+  rating: number,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews/${encodeURIComponent(placeId)}`,
+    authorized(token, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/** `DELETE /me/reviews/:placeId`: removes the member's own review. */
+export async function removeReview(
+  token: string,
+  placeId: string,
+): Promise<ReviewEligibilityResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews/${encodeURIComponent(placeId)}`,
+    authorized(token, { method: "DELETE" }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ReviewEligibilityResponse;
+}
+
+/** `GET /me/reviews`: the member's own reviews. */
+export async function getReviews(
+  token: string,
+): Promise<PlaceReviewListResponse> {
+  const response = await fetch(
+    `${getApiUrl()}/api/v1/me/reviews`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as PlaceReviewListResponse;
 }

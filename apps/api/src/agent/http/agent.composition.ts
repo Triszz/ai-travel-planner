@@ -1,4 +1,5 @@
 import type { GroupStore } from '../../groups/group.store.js';
+import type { MemberProfileRepository } from '../../profile/member-profile.repository.js';
 import type { PlaceRepository } from '../../places/repositories/place.repository.js';
 import type { PlanValidator } from '../../plans/domain/plan-validator.js';
 import type { Schedule } from '../../plans/domain/schedule.js';
@@ -93,6 +94,14 @@ export interface AgentDependencies {
   readonly model: ModelProvider;
   readonly referenceData: () => Promise<AgentReferenceData>;
   readonly now: () => number;
+  /**
+   * The member profile store.
+   *
+   * Optional so direct callers (unit tests, the CLI) keep working without it;
+   * the HTTP composition always passes it, and the tool then reads the same
+   * persisted interests the profile API writes.
+   */
+  readonly profiles?: MemberProfileRepository;
 }
 
 /**
@@ -241,7 +250,7 @@ export function buildToolRegistry(
   groupId: string | null,
 ): ToolRegistry {
   const registry = new ToolRegistry();
-  const { places, groups, referenceData } = deps;
+  const { places, groups, referenceData, profiles } = deps;
 
   registry.register(
     getProfileTool({
@@ -282,9 +291,11 @@ export function buildToolRegistry(
       // rule layer treats that as a data error rather than an unlimited
       // budget.
       findIndividualAmountVnd: async (context) => context.amountVnd ?? null,
-      // The User model persists neither interests nor visited places.
-      // Empty arrays are the honest answer; nothing is invented here.
-      findInterests: async () => [],
+      // The member's persisted interests, read through the same store the
+      // profile API writes. Visited places have no model yet, so that stays an
+      // honest empty list rather than an invented one.
+      findInterests: async (userId) =>
+        profiles === undefined ? [] : profiles.findInterests(userId),
       findVisitedPlaces: async () => [],
     }),
   );
@@ -578,6 +589,7 @@ export function buildAgentLoop(
   options: {
     readonly runLogIdentity?: AgentLoopOptions['runLogIdentity'];
     readonly onRunLogged?: AgentLoopOptions['onRunLogged'];
+    readonly telemetry?: AgentLoopOptions['telemetry'];
   } = {},
 ): AgentLoop {
   return new AgentLoop({
@@ -591,5 +603,8 @@ export function buildAgentLoop(
     ...(options.onRunLogged === undefined
       ? {}
       : { onRunLogged: options.onRunLogged }),
+    ...(options.telemetry === undefined
+      ? {}
+      : { telemetry: options.telemetry }),
   });
 }

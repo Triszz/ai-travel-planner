@@ -915,3 +915,791 @@ Team: 23127376 — Hồ Gia Huy · 23127503 — Trần Thanh Trí
 **Checked by running, not by reading:**
 
 - Confirmed `BD-08` failed (`1 failed | 16 passed`) before expanding `needsHint`, then ran `format:check`, `typecheck`, `lint`, and `npm test` after the fix.
+
+
+---
+
+# PA#5 (CSC13114)
+
+Recorded on 2026-12-20, in the order the phases were done. Each entry cites the artifacts that exist in the repository; nothing here is recorded that was not produced.
+
+## 2026-12-20 - PA#5 Phase 1: audit, verification and design
+
+**Tool:** Cursor agent.
+
+**Asked for:** act as senior engineer: inspect the repository, verify the core flow by running it, map validator rules to tests, and design the remaining scope before writing any feature.
+
+**Changed:**
+
+- `PA5_SCOPE_MATRIX.md` and `PA5_IMPLEMENTATION_PLAN.md` (new): the working-tree inventory and git-safety report, the current architecture summary, the executed-evidence table, the validator rule-to-test mapping, the two-account editing gap, a manual-mode design, an observability design, and a prioritized backlog with acceptance criteria.
+- No product code in this phase: audit and design only.
+
+**Rejected:**
+
+- Implementing features while auditing, which would have mixed "what exists" with "what I just wrote".
+
+**Checked by running, not by reading:**
+
+- The existing suites, `typecheck`, `lint` and `format:check`, with the results recorded in the plan's evidence table.
+- Nothing was run against the live deployment: Phase 1 could not, and a deployment claim needs a deployment.
+
+## 2026-12-20 - PA#5 Phase 2.1: instrumentation of the agent loop
+
+**Tool:** Cursor agent.
+
+**Asked for:** emit structured telemetry for agent runs without changing behavior.
+
+**Changed:**
+
+- `apps/api/src/observability/event.ts`: the event schema and `buildTelemetryEvent`, which rejects an event outside the catalog rather than writing a half-valid record.
+- `recorder.ts`, `sink.ts` (buffered append, `flush()` for tests), `redaction.ts` (a boundary that drops names, emails and secrets before anything is written), `run-trace.ts` and `run-index.ts` (reading one run from its id).
+- `apps/api/src/agent/loop/agent-loop.ts` emits the events; `agent-loop.telemetry.spec.ts` covers them.
+
+**Rejected:**
+
+- Logging the raw tool arguments: they can contain user text, so events go through the redaction boundary instead.
+
+**Checked by running, not by reading:**
+
+- `event.spec.ts`, `redaction.spec.ts`, `sink.spec.ts` and `agent-loop.telemetry.spec.ts` with `npm test --workspace=api`.
+
+## 2026-12-20 - PA#5 Phase 2.2: metrics aggregation
+
+**Tool:** Cursor agent.
+
+**Asked for:** turn the events into the numbers the SLO needs, without a second definition drifting from the first.
+
+**Changed:**
+
+- `metrics.ts` (pure aggregation over events) and `metrics-reader.ts` (read a stream and aggregate it), with `metrics.spec.ts` and `metrics-reader.spec.ts`.
+- `docs/telemetry.md` section 9: the metric definitions and what each one counts.
+
+**Rejected:**
+
+- Computing the metrics in the web app: the dashboard would then own a second, drifting definition. It renders what the API computes.
+
+**Checked by running, not by reading:**
+
+- The two specs, then the whole API suite.
+
+## 2026-12-20 - PA#5 Phase 2.3: operator dashboard, SLO and alert
+
+**Tool:** Cursor agent.
+
+**Asked for:** an SLO with an alert lifecycle, an operator-only view, and a dashboard.
+
+**Changed:**
+
+- `slo.ts` (`evaluateSlo`, returning `INSUFFICIENT_DATA` rather than a number when nothing is eligible), `alerting.ts` (append-only history, `replayHistory`, `evaluateAlert`, `alertDedupeKey`), `operator-access.ts` (an allowlist; no user id means nobody).
+- `apps/api/src/observability/observability.controller.ts` and `observability.service.ts`.
+- `apps/web/app/observability/` (`page.tsx`, `alerts/page.tsx`, `run/page.tsx`, `layout.tsx`) and `apps/web/lib/observability-format.ts` with `observability-format.test.mjs`.
+- `docs/telemetry.md` section 10.
+
+**Rejected:**
+
+- Showing a percentage when there is no data: an SLO with no eligible runs reports `INSUFFICIENT_DATA`, because 0/0 as "100%" would be a false claim of health.
+
+**Checked by running, not by reading:**
+
+- `slo.spec.ts`, `alerting.spec.ts`, `operator-access.spec.ts`, `observability.service.spec.ts`, the web tests, and `observability.e2e-spec.ts`.
+
+## 2026-12-20 - PA#5 Phase 2.4: production observability operations
+
+**Tool:** Cursor agent.
+
+**Asked for:** make the observability durable in the real deployment (Render, ephemeral disk; Supabase; GitHub Actions) rather than only local.
+
+**Changed:**
+
+- `apps/api/prisma/schema.prisma` and migration `20261220040000_observability_durable_storage`: `TelemetryEvent`, `AlertHistory` (unique `dedupeKey`), `ObservabilityLease`, `ObservabilityEvaluation`.
+- `prisma-stores.ts` (the four Prisma stores; the lease is an atomic conditional `updateMany`), `file-evaluator.ts` (the local equivalents), `evaluator.ts` (`evaluateOnce`: take the lease, evaluate, append idempotently, record the outcome, always release).
+- `apps/api/src/cli/alert-evaluate.ts` (`npm run alert:evaluate`) and `.github/workflows/observability-evaluate.yml` (every 15 minutes plus manual dispatch, invoking the real CLI, never reimplementing the SLO in YAML).
+- `apps/api/test/observability/observability-storage.integration-spec.ts`, `docs/observability-runbook.md`.
+
+**Rejected:**
+
+- Keeping JSONL on Render: the free service's filesystem is ephemeral and it sleeps after 15 minutes idle, so the file would be lost and the "scheduler" would stop.
+- A cron inside the API process, for the same reason.
+- An in-process mutex instead of a database lease: it cannot exclude a second process, and the workflow and the API are separate processes.
+
+**Checked by running, not by reading:**
+
+- The migration applied to a throwaway `postgres:17` container (a local container only, then removed).
+- `observability-storage.integration-spec.ts` against that container: durable reads from new store instances, dedupe of a repeated transition, one winner of two concurrent lease attempts, an expired lease reclaimed, one alert opening from two concurrent evaluators.
+
+**Not verified:** nothing was run against the deployed Render or Supabase environment.
+
+## 2026-12-20 - PA#5 Phase 2.4.1: production readiness hardening
+
+**Tool:** Cursor agent.
+
+**Asked for:** harden Phase 2.4: make production storage fail closed, move `DATABASE_URL` to a Secret, re-verify operations, and complete the documentation.
+
+**Changed:**
+
+- `apps/api/src/observability/config.ts`: `storageBackendFromEnv` now fails closed. In production an unset value means PostgreSQL and a missing or malformed `DATABASE_URL` is an error; `file` is refused in production; an explicit `postgresql` without a database fails in every environment; an unknown value is still an error. Added `isProduction` and `hasUsableDatabaseUrl`, which checks only the shape (scheme and host) and never echoes the value.
+- `config.spec.ts`: `CFG-01`/`CFG-02` rewritten for the new rule (the old ones asserted the permissive behavior), plus `CFG-05` to `CFG-09` (production without a URL, production with one, production refusing files, a malformed URL with no leak, explicit postgresql without a URL).
+- `observability.service.ts` and `observability.module.ts`: the health view now reports a production process on the file backend as a problem, because a durability failure can look healthy while every read succeeds.
+- `apps/api/src/cli/alert-evaluate.ts`: `main(argv, env)` is exported and runs only when invoked as the CLI, so it is testable; a configuration error is one line and exit code `2` instead of a stack trace. New `alert-evaluate.spec.ts` (`CE-01` to `CE-05`).
+- `.github/workflows/observability-evaluate.yml`: `DATABASE_URL` now comes from `${{ secrets.DATABASE_URL }}` (an Environment Secret), not `${{ vars.DATABASE_URL }}`. `contents: read`, the schedule, the dispatch input and the lease behavior are unchanged; the header documents what belongs in the `observability` environment and in Render.
+- `docs/observability-runbook.md`: the fail-closed storage table, a dashboard-settings section, workflow-failure and expired-lease investigation, the rollback note on Variable-to-Secret, and a "what has actually been verified" section separating local, disposable-PostgreSQL and not-yet-production evidence.
+- `docs/telemetry.md` section 10.2: the storage rule restated as fail-closed.
+
+**Rejected / corrected:**
+
+- The Phase 2.4 behavior itself: "`DATABASE_URL` set, otherwise JSONL" silently selected ephemeral storage in production. It looked like a fallback and was a durability bug; it is now an error. Caught by reading `config.ts` (the fallback was on the last line of `storageBackendFromEnv`) rather than trusting the Phase 2.4 report.
+- Keeping `main` at module top level: importing the CLI in a test would have run the whole evaluation as a side effect of the import.
+- A first CLI check in this phase ran the stale Phase 2.4 `dist` and appeared to succeed on the file backend in production. The build was stale, not the rule; after `npm run build` the same command exited `1` with the configuration error. Recorded because the first result was misleading and only re-running with a fresh build showed it.
+
+**Checked by running, not by reading:**
+
+- `node apps/api/dist/cli/alert-evaluate.js` with `NODE_ENV=production` and no `DATABASE_URL`: exit `1` before the fix of the exit code, with `Production requires durable observability storage...` and no connection string in the output.
+- `npm test`: 1292 API tests and 519 web tests passing, in 92 and 19 files.
+- `npm run typecheck` (it caught `StorageBackend` imported from `observability.module.js`, which does not export it; the import was moved to `config.js`), `npm run lint` (two pre-existing warnings in files this phase did not touch), `npm run format:check` (clean).
+- `npm run test:integration` against the disposable container: the observability storage suite passes. The places and plans suites fail there because the throwaway database has no seeded dataset, which is an environment gap, not a code change. `ODS-07` failed once in a parallel run and passed alone and on rerun: it is an intermittent race, recorded as such and not claimed as fixed.
+
+## 2026-12-20 - PA#5 Phase 3.0: Manual Mode, and the PA#5 branch checkpoint
+
+**Tool:** Cursor agent.
+
+**Asked for:** first checkpoint the verified PA#5 work through Phase 2.4.1 on a dedicated branch `pa5-final-build`, then implement Manual Mode as a working end-to-end flow, in a separate commit, with the shared validator, budget logic and Save boundary, and update the documentation and this log.
+
+**Changed (Part A, the baseline commit `40b0878`, `chore(pa5): checkpoint implementation through phase 2.4.1`):**
+
+- 60 files staged by exact path: the PA#5 plan and scope documents, the observability implementation and its 11 specs, the durable-storage migration, the CLI, the agent instrumentation, the web dashboard, the GitHub Actions workflow, the runbook and `docs/telemetry.md`, and this log through Phase 2.4.1.
+- Left untouched and uncommitted: the PA#4 report deletions, `docs/red-team/README.md`'s deletion, the uploaded course PDFs and HTML, `atp-data-export/`, the new red-team document, and the five integration/e2e specs that are not observability work.
+
+**Changed (Part B):**
+
+- `apps/web/lib/manual-mode.ts` (new): the pure helpers that build a schedule from manual choices, read one back for editing, and report the structural problems. It mirrors only the structural rules of `parseSchedule`, and it contains no business rule and no pricing of its own.
+- `apps/web/lib/manual-mode.test.mjs` (new): MM-01..14.
+- `apps/web/lib/manual-form.ts` (new): the shared form state type.
+- `apps/web/app/plan/manual/page.tsx` and `actions.ts` (new): the planner page and `startManualPlan`, which stores the hand-built schedule as a private draft through the existing `POST /plans` and redirects to the existing review page. `apps/web/app/plan/page.tsx` links to it.
+- `apps/web/components/travel/manual-planner.tsx` (new): the client editor (add places per day, edit times, choose menu items and their payer, reorder, remove, live structural feedback, price preview).
+- `apps/api/test/plans/manual-mode.e2e-spec.ts` (new): MM-E2E-01..08 against the real API.
+- `PA5_SCOPE_MATRIX.md` (S6 and X3), `PA5_IMPLEMENTATION_PLAN.md` §6 (what was built and what remains), `docs/telemetry.md` §11 (why criterion 4 cannot be measured yet).
+
+**Rejected:**
+
+- Adding a `mode: 'manual' | 'agent'` column and a manual candidate-selection endpoint, as the Phase 1 design proposed. Inspection showed `POST /plans` already accepts a hand-built schedule and `PATCH` already replaces it, so a discriminator would have meant a migration and a second code path without changing any decision the backend makes.
+- A second validator or a second price function for the manual form. The form previews prices from data the backend already returned and leaves every judgement to Save.
+- Treating the plan's `manual mode` as done on the deployment. It is verified locally only.
+
+**Checked by running, not by reading:**
+
+- Branch created before staging (`pa5-final-build`, from `30b5627`); `git diff --cached --check` clean; the staged diff checked for secret patterns (the only match was the `postgresql://user:pass@localhost` fixture in `config.spec.ts`, and `ACCESS` matched only inside `operator-access`).
+- `npm test --workspace=web` (MM-01..14 pass), `npm run test:e2e --workspace=api` (20 files, 527 tests pass; MM-E2E-01..08 confirmed as 8 passing when run alone), `npm run typecheck --workspace=web` (clean), `npm run lint --workspace=web` (clean), `npm run format:check` (later re-run for the whole repo).
+- The API lint still reports the same two pre-existing warnings in files this phase did not touch.
+
+**Open risk carried forward:** `ODS-07` failed once in a parallel integration run and passed alone and on rerun. It is an intermittent race in a test that shares database state, and it is **not** fixed.
+
+## 2026-12-20 - PA#5 Phase 3.1: request lifecycle telemetry for Agent vs Manual
+
+**Tool:** Cursor agent.
+
+**Asked for:** close the Phase 3.0 gaps that made criterion 4 unmeasurable: the hardcoded telemetry `mode`, no request-open event, no Save event. Define equivalent start boundaries for both modes, implement `request.opened` and `plan.saved` with a stable request id, make the duration computable without inventing numbers, and update the docs and this log.
+
+**Phase coverage note:** this log has one entry per PA#5 phase from Phase 1 onward (1, 2.1, 2.2, 2.3, 2.4, 2.4.1, 3.0, 3.1). There is no separate Phase 0 entry: the baseline it describes is the repository as it stood at `main` / `30b5627` (tag `pa4`), which is what `PA5_SCOPE_MATRIX.md` audited and what the Phase 1 entry records. Nothing about Phase 0 is reconstructed here, because no record of it exists to be accurate to.
+
+**Decided with the product owner before coding** (two questions, answered in this session):
+
+- The start boundary is the **page open** (`/plan` for agent, `/plan/manual` for manual), not form submission. Submission would have excluded the person's authoring time, which is most of manual mode, and would have compared agent latency against a review-only edit.
+- The request id and mode are **persisted on the plan** (a migration), not trusted from headers at Save and not held in memory.
+
+**Changed:**
+
+- `apps/api/src/observability/event.ts`: `TelemetryMode` is now `agent | manual` (`TELEMETRY_MODES`, `isTelemetryMode`). Two new catalogued events, `request.opened` and `plan.saved`, are the only ones with `mode: 'request'`: their mode comes from the caller and the event is dropped without a valid mode and a `requestId`. Every other event is `agent` by construction, and `TelemetryContext` gained `mode`.
+- `apps/api/src/observability/telemetry.module.ts` (new): one `TELEMETRY_SINK` provider, exported. The agent built its own sink before; two sinks would have been two streams.
+- `apps/api/src/agent/http/agent.module.ts`: imports `TelemetryModule` and injects `TELEMETRY_SINK` instead of building a file/durable sink itself.
+- `apps/api/src/plans/request-lifecycle.controller.ts` (new): `POST /api/v1/request-lifecycle/opened`. Authenticated, validates the mode (`400 INVALID_MODE` otherwise), mints the UUID and emits `request.opened`.
+- `apps/api/src/plans/plans.controller.ts`: emits `plan.saved` on the `201` path only, after the publication is created, reading `requestId`/`mode` from the stored plan. Injects the shared sink.
+- `apps/api/src/plans/domain/plan.ts`, `plan-draft.request.ts`, `plan-draft.service.ts`, `prisma/schema.prisma`, `prisma/migrations/20261220060000_plan_request_lifecycle/migration.sql` (new), `repositories/prisma/prisma-plan.repository.ts`: `Plan.requestId` and `Plan.mode` (both nullable), accepted by `POST /plans` as a pair and stored with the first revision.
+- `apps/api/src/observability/request-lifecycle.ts` (new): `measureRequestLifecycle`, a pure function that pairs events by `requestId` only, excludes and reports `MISSING_OPEN`, `MISSING_SAVE`, `DUPLICATE_EVENT`, `MODE_MISMATCH`, `NEGATIVE_DURATION`, `INVALID_TIMESTAMP`, keeps the raw measurements and summaries per mode, and computes the headline median-over-median ratio.
+- Web: `apps/web/lib/api.ts` (`openRequest`, lifecycle fields on `createDraft`), `apps/web/app/plan/page.tsx` and `apps/web/app/plan/manual/page.tsx` (open the request when the page renders), `planning-form.tsx` and `manual-planner.tsx` (hidden fields), `apps/web/app/plan/actions.ts` and `apps/web/app/plan/manual/actions.ts` (carry them to `createDraft`), `apps/web/lib/plan-form.ts` (the values gain `requestId`/`mode`).
+- Tests: `request-lifecycle.spec.ts` (RL-01..15), `request-lifecycle.e2e-spec.ts` (LC-01..15), `EV-09`/`EV-10`, `EV-08` updated, and the harness `test/support/create-test-app.ts` now overrides `TELEMETRY_SINK` with an in-memory sink and exposes the events (`telemetryEventsOf`).
+- `docs/telemetry.md` section 12 (boundaries, propagation, mode assignment, formula, exclusions, limitations), `docs/manual-vs-agent.md` (new: the method, no results), `PA5_SCOPE_MATRIX.md` X3.
+
+**Rejected / corrected:**
+
+- A next phase that minted a *new* request id per edit. The id is stored on the plan and never rewritten by `PATCH`; the Prisma `update` deliberately omits both columns, so an edit cannot re-attribute a request.
+- Emitting `plan.saved` on every `200` Save. A replay and an already-published revision are successes but not new completions, so only `201` emits, and a retry cannot inflate the count.
+- Defaulting the mode when it is absent. The event is dropped instead: a guessed mode would silently corrupt the comparison.
+- Trusting a client-supplied mode at Save, or keeping the identity in memory only.
+- My own first draft of the Save tests dropped `Content-Type: application/json`; the endpoint answered `415` for eight tests. The header is required by `validateRequest`, and the fix was in the test helper, not in the check.
+
+**Checked by running, not by reading:**
+
+- `npm test`: 93 API files, 1309 tests pass; then `test:e2e`: 21 files, 542 tests pass (includes LC-01..15).
+- `npm run typecheck` (it caught a missing `INestApplication` import and a union-typed `.mode` access in `EV-08`; both fixed), `npm run lint` (clean apart from two pre-existing warnings in files this phase did not touch), `npm run format:check` (clean).
+- `npx prisma generate` after the schema change; the migration was **not** applied to any database in this phase, and no integration test was run (no database infrastructure was used).
+
+**Not verified:** nothing was run against the deployed environment. The ten-request experiment has not been run, so criterion 4 is measurable but not measured, and it is not claimed.
+
+**Open risk carried forward:** `ODS-07` (the intermittent race in the observability storage integration suite) is unchanged and **not** fixed. Nothing in this phase reproduced or addressed it.
+
+## 2026-12-20 - PA#5 Phase 3.2: verifying the lifecycle telemetry end to end
+
+**Tool:** Cursor agent.
+
+**Asked for:** verify the Phase 3.1 implementation before it is used for the ten-request experiment: is one logical `request.opened` created per real page open, can prefetch/SSR/Strict Mode/refresh create false or duplicate ones, is the mode trustworthy, does the id survive the lifecycle, is `plan.saved` emitted after a durable commit, does the migration work on a real PostgreSQL, and does the measurement refuse bad pairs. No new features.
+
+**Changed:**
+
+- `apps/api/src/observability/request-lifecycle.spec.ts`: added RL-16 (a duplicated open is excluded, not resolved by picking one), RL-17 (an event with no request id is reported as `<missing-request-id>`, not an `undefined` bucket) and RL-18 (a Save with a different mode from its open is counted in neither mode). RL-01..18 now pass.
+- `apps/api/test/plans/plan-persistence.integration-spec.ts` (pre-existing untracked file): added PPI-14 (request metadata round-trips and is *not* rewritten by an edit), PPI-15 (a legacy plan without metadata reads back as unmeasured) and PPI-16 (agent and manual plans keep distinct ids). 17 tests pass.
+- `docs/telemetry.md`: new section 13 with the observed results (13.1 page-open semantics, 13.2 mode trust, 13.3 Save boundary, 13.4 migration, 13.5 measurement).
+- `docs/manual-vs-agent.md`: section 7, the preconditions verified before the experiment, and what was not verified.
+- `PA5_SCOPE_MATRIX.md`: unchanged. No evidence changed a status: criterion 4 is still not run, and manual mode is still not browser-verified end to end.
+
+**Wrong proposal caught by evidence:**
+
+- I first assumed the open would fire on the hand-crafted prefetch/RSC requests, and my early stub tests read "0 opens" as proof that prefetch was safe. Re-running against the real server showed the requests were being answered `307`/`500` (a malformed router state tree, and a cookie not applied), so they never rendered the page and the "0" proved nothing. The page-open behaviour was then re-established in a real browser, and prefetch remains **not fully verified** rather than "safe".
+- My own integration test called `plan.update` with a `currentRevisionId` that did not exist and failed on a foreign key. The test was wrong, not the code: it now creates the second revision first.
+- 3 observability E2E failures were caused by my shell still exporting `DATABASE_URL` (the backend then resolves to `postgresql`, not `file`), not by this change. With it unset, all 542 E2E tests pass.
+
+**Checked by running, not by reading:**
+
+- `npm test` (API): 93 files, 1312 tests pass. `test:e2e`: 21 files, 542 tests pass. Integration (`vitest.config.integration.ts`, `REQUIRE_INTEGRATION=1`) against a disposable `postgres:16-alpine`: 14 files, 90 tests pass. Web: 41 tests pass, typecheck and lint clean.
+- API `typecheck`, `lint` and `format:check` clean (two pre-existing lint warnings in files this phase did not touch).
+- Migration: applied to a fresh database (exit 0) and to a database built from every earlier migration (0 lifecycle columns before, both nullable columns after). A legacy Plan with `NULL` metadata was inserted and read back.
+- Browser (real Next 16 dev server + recording API stub): one open per direct navigation to `/plan` (agent) and `/plan/manual` (manual), one per client-side navigation, and a new one on refresh. No duplicate from SSR or Strict Mode.
+
+**Real defect found, not fixed:**
+
+- The mode is not bound server-side to the request id. `POST /plans` stores the `mode` the caller sends, and nothing checks it against the open that minted the id. A live API accepted a request opened as `manual` as a draft labelled `agent`, and stored `mode=agent` for it. The normal caller is the server-rendered page, so the data is accurate in practice, but the API cannot prove it. Closing it needs a persisted registry of minted request ids checked at creation: a new table and a schema migration. That is an architectural change, so it is reported here and in `docs/telemetry.md` 13.2 instead of being implemented inside a verification phase.
+
+**Not verified / limits:**
+
+- Prefetch specifically was not isolated in a browser; no prefetch created an open in any test, but that is not proof. A refresh still starts a new request (documented, unchanged: resuming it reliably would need a persisted per-session id, and merging two attempts by user identity would be wrong).
+- The full Agent and Manual flows were not driven to a Save in a browser: the session ran against a stub with no place data, so no stops could be added. The per-page open behaviour was observed in a browser; the Save path is covered by E2E tests against the real API, and `docs/manual-vs-agent.md` 7 says to do one full Save per mode before the experiment.
+- Criterion 4 is **not** complete: the ten-request experiment has not been run.
+
+**Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. It was not reproduced in this phase's integration run (all 90 passed), and one clean run is not evidence that it is fixed.
+
+
+## 2026-12-20 - PA#5 Phase 3.3: persisted request identity and the mode trust boundary
+
+**Tool:** Cursor agent.
+
+**Asked for:** fix the trust defect Phase 3.2 found - the API stored whatever `mode` a caller sent with a draft, so a request opened as `manual` could be created as an `agent` plan - by giving the server a persisted record of the request ids it mints and checking it at draft creation. Reproduce it first, propose a design before coding, verify on disposable PostgreSQL, and keep ODS-07 open.
+
+**Phase coverage note:** this entry follows Phase 3.2 (`642fe75`). The chain from the baseline is recorded in the earlier entries of this log (Phases 1, 2.1, 2.2, 2.3, 2.4, 2.4.1, 3.0, 3.1, 3.2); nothing in them was rewritten here.
+
+**Reproduced before fixing:** added LC-16 (open as `manual`, submit as `agent`) to the tracked E2E lifecycle file and ran it against the unfixed code. It failed with `expected 201 not to be 201`: the API accepted the spoofed draft. The Phase 3.2 report was not taken on trust.
+
+**Design, checked against the code before implementing:**
+
+- The open endpoint already mints the id; it now *persists* it. `POST /request-lifecycle/opened` writes a `PlanningRequest` row (`id`, `mode`, `ownerId` from the session, `createdAt`) before emitting `request.opened`.
+- Mode is recorded by the server at open and is authoritative afterwards. It is not re-derived per route, because both pages call one endpoint; what changes is that the value is now stored by the server and cannot be replaced by the caller.
+- Draft creation verifies existence, owner and mode agreement, and uses the *stored* mode.
+- One request per plan is a unique index on `Plan.requestId`, not only an application check, so concurrency is handled by the database. Many NULLs are allowed, so legacy plans are unaffected.
+- No expiry was invented: the rows are the audit trail the durations come from. An abandoned request is a row with no plan and measures nothing.
+
+**Changed:**
+
+- `prisma/schema.prisma`: `PlanningRequest` model and a unique index on `Plan.requestId`.
+- `prisma/migrations/20261220120000_planning_request_registry/migration.sql`: additive only.
+- `src/plans/domain/planning-request.ts`, `repositories/planning-request.repository.ts`, `repositories/in-memory/in-memory-planning-request.repository.ts`, `repositories/prisma/prisma-planning-request.repository.ts`: the registry behind an interface, like every other repository.
+- `src/plans/plan-draft.service.ts`: `verifyPlanningRequest`, the stored mode used for the plan, and a mapped conflict when a concurrent create loses the unique index.
+- `src/plans/repositories/plan.repository.ts` (+ both implementations): `findByRequestId`.
+- `src/plans/request-lifecycle.controller.ts`: persists what it mints.
+- `src/plans/plans.module.ts`, `repositories/repository.tokens.ts`: wiring.
+- `test/support/create-test-app.ts`: the registry overridden in memory for HTTP tests only.
+- `test/plans/request-lifecycle.e2e-spec.ts`: LC-16..21.
+- `test/plans/planning-request-registry.integration-spec.ts` (new, tracked): PRI-01..05 in PostgreSQL.
+- `docs/telemetry.md` 14, `docs/manual-vs-agent.md` 7.
+
+**Decisions and mistakes worth recording:**
+
+- `PlanningRequestRepository.create` takes `MintedPlanningRequest` (mode non-null) while reads return a nullable mode. The read side can see a corrupted row, the write side never can; a nullable write type would have been a lie the compiler accepted.
+- Another user's request id answers `400 INVALID_REQUEST_LIFECYCLE`, the same as a fabricated one. A `403` or `404` would confirm that an id exists to someone who guessed it.
+- PRI-03 asserts the rejection by constraint name (`Plan_requestId_key`), not just "throws". The first version of my helper inserted a revision the repository had already written, and the test failed on `PlanRevision_pkey` - a passing "rejects" assertion would have hidden that.
+- The pre-existing untracked `plan-persistence.integration-spec.ts` was inspected and left untouched. It mixes earlier work (PPI-01..13) with Phase 3.2's PPI-14..16, so its ownership is unclear; this phase's persistence tests went into a new tracked file instead.
+
+**Checked by running, not by reading:**
+
+- LC-16 before the fix: failed (`expected 201 not to be 201`). After: the lifecycle file passes 16/16, then 21/21 with the new cases.
+- Migration on a fresh disposable `postgres:16-alpine`: applied, and `prisma migrate diff` reports `No difference detected` against the schema. On a database built from every earlier migration: applied, exit 0.
+- Integration (`REQUIRE_INTEGRATION=1`) against disposable PostgreSQL: 15 files, 98 tests pass, including PRI-01..05.
+- `npm test`: 93 files / 1312 tests, then E2E 21 files / 548 tests. `test:e2e --workspace=api`: 548 pass. `typecheck`, `lint`, `format:check`: exit 0 (the two lint warnings are pre-existing, in files this phase did not touch).
+
+**Not verified / limits:**
+
+- No full Agent or Manual flow was driven to a Save in a browser this phase; the Save path is covered by E2E tests only. `docs/manual-vs-agent.md` 7 still asks for one full Save per mode before the experiment.
+- No expiry or cleanup of old request rows exists. That is deliberate, and documented.
+- Criterion 4 is **not** complete: the ten-request experiment has not been run.
+
+**Open risk carried forward:** `ODS-07` (intermittent race in the observability storage integration suite) is still open. The integration suite passed here, which is one more clean run, not a reproduction or a fix.
+
+## 2026-12-20 - Phase 3.4: end-to-end browser verification and ODS-07 root cause
+
+**What was tested:** both planning modes, driven in a real browser against the real web app (3000), real API (3001) and a disposable PostgreSQL (`atp-pg34`, 55435), with no mocked UI and no stubbed recorder.
+
+- Agent (`/plan`): prompt, real model tool loop, 2 suggested stops, candidate confirmation, review, Save. Plan `fda8d333-...`, request `38aba408-...`, publication `f5962361-...`.
+- Manual (`/plan/manual`): group, date, two hand-added stops with times, review, Save. Plan `dac52fd0-...`, request `12b4dc8d-...`, publication `2185a051-...`.
+- Exactly one `request.opened` and one `plan.saved` per request, same request id as the persisted plan, mode matching both the route and the `PlanningRequest` row. Intervals 131 s manual, 199 s agent, from server timestamps only.
+- Save replay with the same `Idempotency-Key`: `200 OK`, no second publication, no second `plan.saved`.
+
+**What was changed (three real defects found by running the flows):**
+
+- `manual-planner.tsx`: the group `<Select>` sat outside the draft `<form>`, so the form posted no group and every draft was rejected. It is now controlled state submitted through a hidden field inside the form.
+- `manual/actions.ts`: `startManualPlan` sent only `tripDate`, and the API refuses a partial trip context (`INVALID_TRIP_CONTEXT`). The partial context was removed; the day is already in the schedule.
+- `plan/actions.ts`: Save requires revision >= 2, but `confirmAndSave` only sent the confirming PATCH when the schedule had changed, so an unedited manual plan could never be saved (`PLACES_NOT_CONFIRMED`). It now PATCHes when the revision is still 1.
+
+**ODS-07 - genuinely resolved, root cause identified:** not a product race. Alert ids and dedupe keys derive from the evaluation instant, and the spec hardcoded one `NOW`, so parallel files sharing a database wrote identical rows and each file's `afterAll` deleted rows the other was still asserting on. The instant is now offset per run; assertions, timeouts and skips are untouched. After the fix: 6 parallel runs passed (0 failures) and the full integration suite passed (15 files, 98 tests). Earlier in the phase, before the fix, 5 of 5 parallel runs failed at `observability-storage.integration-spec.ts:337`.
+
+**Rejected approach:** re-running ODS-07 until it went green and calling it fixed. It passed 4 times in a row even with the fixed instant restored, which is exactly why a green run proves nothing on its own; the root cause had to come from the failure mode, and the fix from isolating the shared state.
+
+**Checked by running, not by reading:**
+
+- Web `npm test`: 41 tests, 41 passed.
+- API `npm test`: exit 0. API `test:e2e`: 21 files, 548 tests passed (after clearing a stale `DATABASE_URL` left exported by the integration setup, which had made 3 observability E2E tests read the wrong store - not a code regression).
+- Integration on disposable PostgreSQL: 15 files, 98 tests passed.
+- `typecheck`, `lint`, `format:check`: exit 0 (2 pre-existing lint warnings in files this phase did not touch; `next typegen` had rewritten `apps/web/tsconfig.json`, which was reverted as unrelated).
+
+**Not verified / limits:** the ten-request experiment was not run, so Criterion 4 is **not** complete. No deployment, no production alert verification. ODS-07's reproduction is intermittent by nature, so the evidence is the identified failure mode plus the absence of failures after the fix, not a forced red-then-green.
+
+## 2026-12-20 - Stage 2/3 execution: atomic draft edits
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Execute the remaining Stage 2/3 work, starting with the production-readiness sweep and the highest-priority independent slice (two-account collaborative editing).
+
+**Kept:** The branch `pa5-final-build` at `228ae2b`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the five untracked API specs), and the three pre-existing tracked deletions. The HTTP contract of PATCH (`428` without `If-Match`, `412` with a stale ETag, `200` with a new revision and ETag) is unchanged.
+
+**Changed:**
+
+- Found a real concurrency defect on the edit path: `PlanDraftService.update` read the plan, compared the ETag, then wrote the revision and moved the pointer as two separate statements. Two edits that read the same revision could both pass the check, and the second silently overwrote the first - no error, no conflict, lost work. That is exactly the failure the two-account scenario is about, and it was reachable today.
+- Added `PlanRepository.appendRevisionIfCurrent(planId, expectedRevisionId, revision)`, implemented in both repositories. PostgreSQL: one transaction that locks the plan row (`SELECT ... FOR UPDATE`), re-checks the pointer, inserts the revision and moves the pointer with a conditional update. In-memory: the same check-and-write, which is safe because it runs synchronously.
+- The service now uses it and maps the lost race to the existing `412 PLAN_REVISION_CONFLICT` with the current ETag.
+
+**Rejected:**
+
+- Allowing a second account to edit another member's *draft*. `docs/DECISIONS.md` M5-B deliberately makes the pre-Save draft private to its owner, and Save publishes to the group. Changing that is an authorization change, which the task says to stop and ask about, so it is reported as a blocker instead of being done quietly.
+- Swallowing the unique-constraint error as "lost the race". It hid the fact that both transactions had already written; the row lock removes the race instead.
+- Keeping D-16 as the only regression test. With the racy code restored it still passed, because the in-memory repository is synchronous and the two requests serialize. It is kept as a contract test, but the real witness is the PostgreSQL integration test.
+
+**By hand / found by running:**
+
+- The first PostgreSQL version inserted the plan pointer before the revision and failed on `Plan_currentRevisionId_fkey`; the revision must be inserted first.
+- Returning `null` from the transaction callback would have committed an orphan revision, so the loser throws and the caller maps it to `null`.
+- The full integration suite failed 12 tests at first, all `expected 0 to be 150`-style, because a fresh database has no imported dataset. After `npm run import:dataset`: 16 files, 99 tests pass. That was an environment gap, not a regression.
+
+**Checked by running:** API e2e 21 files / 549 tests, API unit 93 files / 1313 tests, integration 16 files / 99 tests (disposable PostgreSQL 16 + imported dataset), the new integration test 8/8 repeats, web 41 tests, typecheck and lint exit 0, format:check exit 0 after formatting two new files.
+
+**Not done / limits:** Two-account editing is still not possible (M5-B). Profiles/interests, your places, problem reports, posts and companions are not implemented. No production verification was possible from here: `gh` is not installed and no deployment access exists in this environment. Criterion 4 was not run.
+
+## 2026-12-20 - Member profile and interests
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement the Profile & Interests vertical slice (view and update the signed-in member's interests, persisted, read by the agent), with tests and docs, and keep the M5-B authorization question in a separate decision memo.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the five untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/profile`: `GET`/`PATCH /me/profile`, guarded by the existing `AuthenticationGuard`. The member comes from the verified JWT (`callerId(request)`); the routes take no user id, and an extra `userId` in the body is refused (`400`) rather than ignored, so a client cannot believe it wrote elsewhere.
+- `MemberProfile` model (`userId`, `interests String[]`, `updatedAt`, cascade on delete) and the additive migration `20261220150000_member_profile`. It holds no name, email or credential.
+- The vocabulary is the dataset's own 17 interests, capped at 8, with duplicates and unknown values refused - checked in the API, again in the web action, and mirrored by checkboxes in the UI.
+- `agent.composition.ts` now feeds `get_profile` from the stored interests instead of a hard-coded empty list.
+
+**Rejected:**
+
+- Taking a user id from the request to decide whose profile to read. It would make the endpoint an IDOR by design.
+- Returning `404` for a member with no saved profile. The empty state is a real state, and a `404` would force the UI to treat "nothing chosen yet" as an error.
+- Re-sending the whole profile from the client as the source of truth. The action re-reads the token and returns what the API stored, so the boxes show the saved value.
+
+**By hand / found by running:**
+
+- The web app talks to the API on port 4100; the first API instance came up elsewhere, so every page failed with `connect ECONNREFUSED 127.0.0.1:4100` until it was restarted on that port.
+- A stale browser session pointed at a user that no longer existed in the database, so the save failed on `MemberProfile_userId_fkey`. Signing in again fixed it - a stale cookie, not a profile defect.
+- The form's checkboxes did not follow the action's result, because `revalidatePath` remounted the form and discarded the returned state. Removing the revalidate and syncing the boxes with the action result fixed it; the confirmation ("Da luu so thich cua ban.") and the 8-interest cap were then confirmed in the browser.
+- ESLint refused `setState` inside an effect; the boxes are now adjusted during render instead.
+
+**Checked by running:** API unit 94 files / 1324 tests, API e2e 22 files / 556 tests (3 failures in `observability.e2e-spec.ts`, reproduced identically on a clean `HEAD` worktree, so pre-existing and unrelated), web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. Browser: interests saved and still present after a reload, read back from PostgreSQL.
+
+**Not done / limits:** Two-account collaborative editing is unchanged and still blocked by M5-B (see `docs/decisions/M5-B_COLLABORATIVE_EDITING_OPTIONS.md`). Your places, problem reports, posts and companions are not implemented.
+
+## 2026-12-21 - Your places: the want-to-go list
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement "Your Places" as the next Stage 2 vertical slice, with tests (unit, E2E, persistence, browser) and docs, while keeping the M5-B collaborative-editing question as a read-only analysis.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/saved-places`: `GET /me/places`, `GET/PUT/DELETE /me/places/:placeId`, guarded by the existing `AuthenticationGuard`. The member comes from the verified JWT (`callerId(request)`); no route takes a member id.
+- `SavedPlace` model with `@@id([userId, placeId])` and the additive migration `20261221010000_saved_place`. It stores a member id and a dataset place id, so no name or email is copied.
+- Web: `/places/mine`, a save/remove control on the place detail page, and the API client functions. `proxy.ts` now skips the reserved `mine` segment.
+- `PA5_SCOPE_MATRIX.md` S3 moves from MISSING to PARTIAL, not DONE.
+
+**Rejected:**
+
+- Treating "your places" as one list. The brief and the rubric name four different facts (want-to-go, check-in, visit map, review after check-in); storing an intention and a visit in one row would make the "reviews only after a check-in" rule impossible to enforce.
+- Feeding this table into the agent's `get_profile` `visitedPlaceIds`. A want-to-go place is not a visit, and the model would be told a member had been somewhere they had not.
+- Claiming S3 complete. Two of the four rubric behaviours are still missing.
+
+**By hand / found by running:**
+
+- The test YP-08 failed with `404` instead of `400` for an over-long id: the service only rejected blank ids, so a malformed id fell through to the not-found path. A length bound now separates "malformed" from "unknown".
+- `/places/mine` first rendered the not-found page: the proxy matcher `/places/:placeId` also matches `mine` and rewrote it. The reserved segment is now skipped.
+- The first browser save returned `500` on `SavedPlace_userId_fkey`: the browser held a token for a user that no longer existed after a database recreation. Signing in again fixed it. A valid token for a deleted member still produces a `500` rather than a `401`; that is a pre-existing auth-wide behaviour (`PATCH /me/profile` does the same), not fixed here.
+- The web dev server rewrote `apps/web/tsconfig.json` on start; the change was reverted, not committed.
+
+**Checked by running:** API unit 95 files / 1332 tests, API e2e 23 files / 566 tests, web 47 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), format:check exit 0. The PostgreSQL integration spec ran 7/7 (not skipped): it needs a reachable database and the imported dataset. Migrations were applied from zero to a fresh database (all 10) and as an upgrade to the existing one, and the two resulting schemas are identical. The observability E2E spec now passes 10/10 (`OB-03`, `OB-04` and `OB-10` included), so the three failures reported earlier no longer occur on this tree; no observability code was changed here. Browser: saved `p001`, saw it on `/places/mine`, reloaded and saw "Da luu", removed it and saw the empty state.
+
+**Not done / limits:** Check-in, the map of visits and reviews are not implemented, so the rubric's S3 walkthrough would still fail. Nothing was verified on a public deployment.
+
+
+## 2026-12-21 - Problem reports
+
+**Tool:** Cursor Agent (grok) in the `ai-travel-planner` workspace.
+
+**Asked for:** Implement Problem Reports (brief scope part S8, feature F9) as the next Stage 2 vertical slice, with tests (unit, E2E, PostgreSQL persistence, migration fresh and upgrade, browser evidence) and docs, while keeping the M5-B collaborative-editing question as a read-only analysis.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file (course PDFs, `atp-data-export/`, red-team notes, the untracked API specs) and the three pre-existing tracked deletions. No authorization code was touched, so M5-B is neither changed nor declared superseded.
+
+**Changed:**
+
+- New `apps/api/src/problem-reports`: `POST /problem-reports`, `GET /me/problem-reports`, `GET /problem-reports/:reportId`, guarded by the existing `AuthenticationGuard`. The reporter is the verified JWT subject (`callerId(request)`); no route takes a member id, and an extra one in the body is refused rather than ignored.
+- `ProblemReport` model (`reporterId`, `placeId`, `category`, `detail`, nullable `runId`, `dedupeKey` unique) with the additive migration `20261221020000_problem_report`, cascade on user and place deletion, and indexes for the member list, the per-place list and the run id.
+- The four categories are the brief's own (`closed`, `wrong-price`, `too-far`, `not-a-good-fit`). No moderation workflow was added, because no source asks for one.
+- Web: a report form on the place detail page and on the agent candidate page, and `/problem-reports` listing the member's own reports with a category filter, a run id and a log link where a run exists.
+- `PA5_SCOPE_MATRIX.md` S8 moves from MISSING to PARTIAL, not DONE.
+
+**Rejected:**
+
+- Requiring a run id. The brief lets a member report a place they are simply looking at, so `runId` is nullable and the UI says "reported from the place page, no run attached" instead of inventing an id.
+- Rejecting a repeated report with a conflict. The tuple (reporter, place, category, run) is unique, and a duplicate is answered with `200` and `created: false`, so a double click is not an error the member has to decode.
+- Storing the reporter's name or email on the row. The id is enough, and the row stays free of PII.
+- Declaring S8 complete. The deployment walkthrough is not done, and the run-log link is operator-only.
+
+**By hand / found by running:**
+
+- The submit button stayed disabled for ever: it was computed from the server action's state while the inputs were uncontrolled, so typing never changed the value it judged. The inputs are now controlled, and the state is synced during render rather than in an effect, because ESLint's `react-hooks/set-state-in-effect` refuses the effect form.
+- A browser submission failed with `ProblemReport_reporterId_fkey`: the token belonged to a user registered against a database instance that had since been replaced. Registering fresh fixed it; a valid token for a deleted member still gives `500` rather than `401`, which is the pre-existing auth-wide behaviour noted for `PATCH /me/profile`.
+- The Next.js dev overlay covered the submit button on the candidate page, so the click was routed to the button through the DevTools protocol instead.
+- The web dev server rewrote `apps/web/tsconfig.json` on start (adding `.next/dev/dev/types` and reformatting it). That is the only `format:check` failure, and it was left untouched and not staged.
+
+**Checked by running:** API unit 96 files / 1341 tests, API e2e 24 files / 608 tests, web 55 tests, typecheck exit 0, lint exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 1 on `apps/web/tsconfig.json` only (see above). The PostgreSQL integration spec ran 6/6 against the real database. Migrations were applied from zero to a scratch database (all 11) and as an upgrade to the existing one, and `prisma migrate diff` reports zero drift for both. Browser: reported `p001` as wrong-price with no run, `p003` as too-far from a real agent run (the run id was stored), saw both listed with the log link only on the second, and saw the empty state when filtering by a category with no reports.
+
+**Not done / limits:** The run-log link opens the operator-only observability page, so a member without that role is refused. Nothing was verified on a public deployment. Check-ins, posts, companions and two-account collaborative editing are unchanged; the last is still blocked by M5-B.
+
+## 2026-12-21 - Reporter-safe problem report logs
+
+**Asked for:** Close the S8 gap where a report linked to a run opened the operator-only observability page and the reporter got `403`; make the log readable by the member who owns the report and the run, without widening operator access; also settle the `apps/web/tsconfig.json` `format:check` failure and verify everything.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file and the three pre-existing tracked deletions. `OperatorGuard` and the operator observability routes are untouched.
+
+**Changed:**
+
+- New `PlanningRun` ownership table (`20261221030000_planning_run`: `id`, `ownerId`, `groupId`, `createdAt`, index on `(ownerId, createdAt)`, cascade from `User`), written by `PlanningRunService` whenever a run starts. Before this, `runId` was only an ephemeral correlation id with no server-side owner to check.
+- `apps/api/src/planning-runs`: repository interface plus a Prisma implementation and an in-memory one, so the HTTP test harness still needs no database.
+- `GET /api/v1/problem-reports/:reportId/run-log` returns a redacted read model (`apps/api/src/problem-reports/reporter-run-log.ts`): timestamps, event names, statuses, durations, tool names, validator outcomes and the limit flag only. Raw attributes, prompts, model output, tool arguments and results, user ids and telemetry error codes are dropped.
+- The `/problem-reports` list links to `/problem-reports/[reportId]/run-log` (a new web server component) instead of `/observability/run?runId=...`.
+- `PA5_SCOPE_MATRIX.md`, `PA5_IMPLEMENTATION_PLAN.md` and `docs/PA5_STAGE_2_3_COMPLETION_PLAN.md` record the fix. S8 stays PARTIAL: locally verified, not deployment-verified.
+
+**Rejected:**
+
+- Granting ordinary members access to the full operator log endpoint. The safe view is a separate, narrow read model.
+- Returning `403` for someone else's report or run. Every refusal is the same `404` shape, so a member cannot learn whether another member's run exists by probing ids.
+- Trusting a `runId` sent by the client, or a `userId` stored in telemetry. Ownership is a row in the database, keyed by the run and written by the server.
+- Weakening the formatter or excluding `apps/web/tsconfig.json` from `format:check`.
+
+**By hand / found by running:**
+
+- `apps/web/tsconfig.json` was rewritten again by the running Next dev server (reformatted arrays plus `.next/dev/dev/types/**/*.ts` in `include`). The diff is purely generated, so it was reverted with `git checkout` and the formatter then passed. The cause is the dev server, not the repository.
+- The new page lives four directories deep, so the first imports were one level short and `typecheck` caught it.
+
+**Checked by running:** API unit 96 files / 1347 tests, API e2e 24 files / 629 tests, PostgreSQL integration 19 files / 116 tests, web 55 tests, `typecheck` exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines), `format:check` exit 0. New authorization coverage: PS-10..PS-15, PR-15..PR-20 with two real accounts, PRI-R01..PRI-R04 on PostgreSQL, EP-10b. Migrations were applied from zero to a scratch database with zero drift. Browser: the owner opened the safe view (3 lifecycle events, 5000 ms, no operator rights); a second account on the same URL got "Kh�ng c� log d? xem"; an unauthenticated API call returned `401`.
+
+**Not done / limits:** Nothing was verified on a public deployment, so S8 is locally verified only. Stage 2 is not declared complete, and the M5-B collaborative-editing question is unchanged and still blocked pending product-owner approval.
+## 2026-12-21 - Your places: check-in, visit map and check-in-gated reviews
+
+**Asked for:** Complete S3/F2: keep want-to-go working, add persistent check-in, a
+map of the member's visited places, and 1-5 star reviews that the server refuses
+without a check-in. Do not touch other roadmap features.
+
+**Kept:** The branch `pa5-final-build`, every pre-existing untracked file and the
+three pre-existing tracked deletions. `SavedPlace` and its endpoints are unchanged.
+No dependency was added, `docs/DECISIONS.md` and M5-B are untouched, and Stage 2 is
+not declared complete.
+
+**Changed:**
+
+- Additive migration `20261221070000_check_in_and_review`: `CheckIn` and
+  `PlaceReview` tables, composite primary keys `(userId, placeId)`, indexes and
+  cascade foreign keys from `User` and `Place`. No saved-place row or column changed.
+- `apps/api/src/check-ins`: domain read models, repository interfaces, Prisma and
+  in-memory implementations, service and controller. Check-in is idempotent and
+  keeps the first timestamp; reviews are private, one per member per place, and
+  rewriting edits that row.
+- Endpoints: `GET /me/check-ins`, `PUT/DELETE /me/check-ins/:placeId`,
+  `GET /me/check-ins/:placeId`, `GET /me/check-ins/map`, `GET /me/reviews`,
+  `PUT/DELETE /me/reviews/:placeId`, `GET /places/:placeId/review-eligibility`.
+  All take the member from the verified token; review writes carry only a rating.
+- Web: a check-in button and timestamp on the place detail page, a gated star
+  review form, `/places/visits` with a dependency-free SVG map projected from the
+  dataset's real coordinates, and links between the two your-places pages.
+  `proxy.ts` now treats `visits` as a reserved segment instead of a place id.
+- `PA5_SCOPE_MATRIX.md`, `PA5_IMPLEMENTATION_PLAN.md` and
+  `docs/PA5_STAGE_2_3_COMPLETION_PLAN.md` record all four sub-capabilities and
+  the decisions made where the sources are silent.
+
+**Rejected / decided:**
+
+- A want-to-go place is not a visit. No code derives visits or eligibility from
+  `SavedPlace`, and the agent's `visitedPlaceIds` source was not changed.
+- A client-supplied `userId`, `checkedIn` flag or any other assertion cannot
+  create eligibility. The service reads the stored check-in on every write.
+- No GPS or location tracking: a check-in is self-declared and the UI says so.
+- No tile library or new dependency: the repository has none, so pins are SVG
+  from real coordinates, with skipped places listed rather than guessed.
+- No mandatory review text, public review feed or visibility setting: the brief
+  only asks for a 1-5 star rating, so none was invented.
+
+**By hand / found by running:**
+
+- `/places/visits` initially returned a real `404`: `proxy.ts` treated `visits`
+  as a place id. Adding it to `RESERVED_SEGMENTS` fixed it.
+- The first in-memory test harness did not override `SAVED_PLACE_REPOSITORY`, so
+  the want-to-go regression case silently hit real Prisma and failed with a
+  foreign-key error while the assertion still passed. The override was added
+  and the case now proves the save really happened.
+- The first SVG pin edit left unclosed JSX tags and one stray `!` assertion in a
+  `.mjs` test; `tsc` and Node caught both.
+- A stale Next dev server on port 3100 served old code and blocked a fresh one;
+  after approval it was stopped and restarted. It rewrote `apps/web/tsconfig.json`
+  exactly as in S8 (array expansion plus `.next/dev/dev/types/**/*.ts`), and that
+  generated-only change was restored to HEAD before staging.
+- The dev overlay intercepted pointer clicks on form buttons, so the browser
+  walkthrough submitted the real forms through the DevTools protocol.
+- A hydration warning on the place and login pages points at the shared
+  `app-header.tsx`, and the same 91 px mobile overflow is present on the
+  untouched `/places/mine` page. Both are pre-existing, not introduced here.
+
+**Checked by running:** API unit 97 files / 1366 tests, API e2e 25 files / 762
+tests, PostgreSQL integration 20 files / 125 tests, web 75 tests, `typecheck`
+exit 0, `lint` exit 0 (two pre-existing warnings on untouched lines),
+`format:check` exit 0. New coverage: CS-01..CS-19 (19), CK-01..CK-11 and
+RV-01..RV-10 (21 E2E with two real accounts), VPI-01..VPI-09 (9 on PostgreSQL),
+VM-01..VM-12 and RF-01..RF-08 (20 web tests). Nine new protected endpoints were
+added to the auth matrix. Migrations were applied as an upgrade on the existing
+database and from zero on a freshly created empty database; `prisma migrate diff
+--exit-code` returned 0 and reported no difference both times.
+
+**Browser evidence (local only):** with the stranger account, saved `p060` to
+want-to-go, checked in at `p060`, `p073` and `p072`, saw all three pins and the
+3-place list, submitted a 4-star review, and reloaded to see "4/5 sao" and the
+check-in persisted. The reporter account logged in properly afterwards and saw
+an empty visit map and "Bạn cần check-in ở đây trước khi đánh giá" at `p060`,
+even though that place had three visits from the other account. It saved `p060`
+to want-to-go and the visits page still showed the empty state. Mobile at
+390x844 rendered the map and list without page-specific overflow (the shared
+header's 91 px overflow is pre-existing on `/places/mine` too).
+
+**Not done / limits:** Deployment verification is pending until the commit is
+pushed and confirmed live. Stage 2 remains incomplete: manual mode, holiday
+behaviour, public deployment evidence and the M5-B collaborative-editing
+decision are unchanged.
+
+### 2026-12-22 - Places detail: verified Commons photos and coordinate map
+
+I completed the missing F1 detail-page work on pa5-final-build without staging or committing. The trusted source was data/places.json: it records 197 Wikimedia Commons file pages with author and licence across 84 places. The deployed atp-data-export dataset has no image fields and the referenced local .jpg files are absent, so I did not invent direct image URLs or use stock photos. The API now exposes only verified Commons file-page metadata; the web client uses Wikimedia's own Special:Redirect/file endpoint and shows an honest no-photo state for 66 places without a trustworthy source. Photos have no database column and required no migration.
+
+The detail page now also renders a dependency-free SVG location panel from the existing persisted Place.lat/lon, with name/district/address context, an OpenStreetMap link and a location-unavailable state for invalid coordinates. I reused the projection and validation conventions of the existing visit map. Local evidence: API photo-index 7/7, photo service 3/3, Places E2E 25/25, web suite 87/87, API/web typecheck exit 0, focused lint exit 0, Prettier exit 0. The running local API on port 3200 returned three real Commons photos for p001 and zero photos with valid coordinates for p005. Local browser verification on http://127.0.0.1:3100 showed three real Commons photos with attribution, a coordinate-driven SVG map pin, description, menu/prices and actions on p001, and the honest no-photo state plus a valid map on p005. At 390px the detail content fits, but the shared header still overflows horizontally (542px vs 390px), a pre-existing issue also recorded for /places/mine; the detail-specific content introduced here does not add overflow. No place in the dataset has invalid coordinates, so the location-unavailable state is unit-tested only. Browser and public-deployment evidence are recorded separately in PA5_SCOPE_MATRIX.md; S1 remains PARTIAL until the deployment walkthrough and the shared header overflow are done.
+
+### 2026-12-22 - Manual Mode drag-and-drop verified end to end (browser and PostgreSQL)
+
+Manual Mode stop reordering was verified in a real Chrome session on local services
+(`localhost:3100`, API `:3200`, container `awad-postgres`). No source code was changed: the
+implementation already existed, and the task was to prove it.
+
+**What was verified:** genuine `DragEvent`s with a real `DataTransfer` on the rendered
+`draggable` stop elements reordered the stops (`p001,p003,p005` → `p005,p001,p003` →
+`p003,p001,p005`); the rendered UI matched the hidden form payload; stop count and key set were
+unchanged with `placeId`, times and items intact; an invalid drop was a no-op; `window.fetch`
+was instrumented and recorded zero calls during the drags while the database still held its
+pre-test 2 plans / 3 revisions; the up/down buttons still reordered; Save created revision 4
+and a `Publication` with the dragged order; and a fresh navigation to the review page showed
+the persisted order. At a 390 px viewport there was no horizontal overflow
+(`scrollWidth` 390 = `innerWidth` 390) and both drag and keyboard controls worked.
+
+**Save attempts, recorded honestly:** the first two Saves were rejected by the existing
+validator - overlapping 09:00 starts first, then p005 outside its opening hours (closed
+11:30-13:30). These were correct refusals, not defects. The times were corrected through the
+existing review form and the next Save succeeded. No validator, confirmation or authorization
+rule was bypassed.
+
+**By hand / found by running:** reaching `127.0.0.1:3100` left the page unhydrated because the
+Next dev server blocks cross-origin dev resources; `localhost:3100` is the allowed origin. A
+hung web process on 3100 and a stopped API had to be restarted before any browser work. The
+Next dev-tools overlay intercepted pointer clicks on the Save button, so the form was submitted
+with the overlay hidden.
+
+**Checked by running:** web suite 93 tests, `typecheck` exit 0, `lint` exit 0 (one pre-existing
+warning, zero errors), `format:check` exit 0.
+
+**Not done / limits:** There is no automated component-level test for the drag interaction:
+`apps/web` has no DOM test environment and no testing framework was added for this. The
+evidence is browser-level, supported by the helper unit tests MM-15..MM-20. No staging or
+public-deployment verification was performed.
+
+
+At a 390 px viewport the document was 542-544 px wide. I confined the header row in a 390 px viewport with CDP geometry and found the single non-wrapping flex row in apps/web/components/layout/app-header.tsx: wordmark + 5 nav links + theme/logout controls were 542 px wide, while the page content stayed at 375 px. The nav ended at 424 px and the controls at 542 px.
+
+The smallest fix lets that row wrap (flex-wrap, min-h-16 instead of fixed h-16, py-2) and puts the nav on its own full-width line below the wordmark and controls on mobile (order-last w-full flex-wrap, reset at sm). No destination is hidden and no new dependency or overflow hack on body/html was added.
+
+Measured with CDP after the fix: /places/p001, /places/p005, /places and /places/mine all give documentElement.scrollWidth 375 against innerWidth 390 (no overflow), with all 5 nav destinations visible and the p001 photos, map pin, menu and p005 empty state intact. Re-applying the old nowrap styles in the page reproduced 544 px, confirming the cause. Desktop at 1280 px keeps one 64 px row. The invalid-coordinate state is unchanged and remains unit-tested only.
+
+## 2026-12-22 - Static Stage 2/3 audit, read-only, no browser
+
+Asked to audit Stage 2 and Stage 3 and commit only if both close out. I ran the safe,
+non-interactive checks and read the source, tests, workflow and docs. No browser was used,
+and no commit was made because neither stage meets its closeout criteria.
+
+**Checked by running (exact commands, exit codes):**
+- `npm run test --workspace=api` -> exit 0, 101 files, 1400 tests passed.
+- `npx vitest run --config ./vitest.config.e2e.ts` (api) -> exit 1, 26 of 27 files passed,
+  1022 of 1023 tests passed.
+- `npx vitest run --config ./vitest.config.e2e.ts test/groups/invites.e2e-spec.ts
+  test/groups/caps.e2e-spec.ts` -> exit 0, 53 tests passed.
+- `npm run test --workspace=web` -> exit 0, 27 suites, 93 tests passed.
+- `npm run typecheck` -> exit 0. `npm run lint` -> exit 0 (warnings only, 0 errors).
+  `npm run format:check` -> exit 0.
+
+**Found by running:** `test/plans/draft-sharing.e2e-spec.ts` fails one test with a 500 on
+`GET /plans/:planId/editors`. The cause is `PlanDraftService.listEditors` reaching
+`PrismaUserRepository.findByIds` while the harness has no `DATABASE_URL`; CI supplies a
+database, so this is an environment gap in the harness, not a demonstrated product bug. It is
+still an unverified path, and I did not retry it with a live connection string.
+
+**Read, not executed:** the observability modules (`event.ts`, `redaction.ts`, `metrics.ts`,
+`slo.ts`, `alerting.ts`, `evaluator.ts`, `alert.cli.ts`, `config.ts`, `operator-access.ts`,
+`request-lifecycle.ts`), the observability workflow, the runbook and `docs/telemetry.md`.
+
+**Local runtime artifacts inspected (not staging):** `apps/api/logs/agent-telemetry.jsonl`
+(5419 events, 382 runs, every event with a `requestId`, 5410 with a `runId`), plus
+`agent-runs.jsonl` and `browser-evidence-telemetry.jsonl`. Scanned for secrets and personal
+data: 0 email addresses, 0 Google API keys, 0 bearer tokens, 0 JWTs.
+
+**Not done / why:** no staging or deployment evidence exists in the repository, so every
+Stage 2 and Stage 3 row stays local at best. No alert has fired or been delivered: no
+`AlertHistory` entry, no `agent-alerts.jsonl`, and no notification mechanism exists. The
+`plan.saved` lifecycle event has no observed local occurrence, so the Agent-vs-Manual
+measurement has no completed sample. Travel Companions is deferred by the user's decision,
+not cut, and stays missing against the rubric. No commit was created: the required staging
+evidence and a closed Travel Companions scope do not exist.
+
+## 2026-12-23 - Minimum Stage 2/3 remediation (holiday prompt, test harness)
+
+**Prompt intent:** the user asked for the smallest safe remediation of the concrete Stage 2 and
+Stage 3 gaps from the static audit, with no browser, no deployment and no invented evidence
+(product-owner decisions, prices, alert delivery, staging proof).
+
+**What I changed**
+
+1. `apps/api/src/agent/domain/holiday-context.ts` (new): `holidayContextLine(weather, dates)`
+   turns the published holiday of the requested dates into one prompt line. It is grounded in
+   `data/weather.json` only: it asks for opening hours to be checked and explicitly does not
+   assume a place is closed. A non-holiday, an unknown date or a missing weather file returns
+   `null`, so the prompt is unchanged.
+2. `apps/api/src/agent/http/planning-run.service.ts`: the planning prompt now includes that
+   line. Reference data is optional in the dependencies, and a loader that throws yields no
+   notice rather than failing the run.
+3. `apps/api/src/agent/http/agent.module.ts`: one `AGENT_REFERENCE_DATA` provider, shared by the
+   tools and the prompt, so a holiday notice and `get_weather` cannot disagree.
+4. `apps/api/test/support/create-test-app.ts`: added the missing `USER_REPOSITORY` override
+   (`InMemoryUserRepository`), which is the actual cause of the `draft-sharing.e2e-spec.ts` 500.
+5. New tests: `holiday-context.spec.ts` (HO-1..HO-6) and `planning-run.service.spec.ts`
+   (PR-1..PR-4).
+
+**Found by running:** `draft-sharing.e2e-spec.ts` was 6/7 before and is 7/7 after; the failing
+`GET /plans/:planId/editors` was a harness gap (the real `PrismaUserRepository` was resolved
+with no `DATABASE_URL`), not a product defect. It is an in-memory repository substitution in
+the test harness only; production still composes the Prisma repository.
+
+**Commands run (all in this repository, none in a browser):**
+
+- `npx vitest run --config ./vitest.config.e2e.ts test/plans/draft-sharing.e2e-spec.ts` -> exit 0,
+  7/7.
+- `npm run test --workspace=api` -> exit 0, 103 files / 1410 tests (was 1400; +10 new).
+- `npx vitest run --config ./vitest.config.e2e.ts` (full API e2e) -> exit 0, 27 files / 1023 tests.
+- `npm run typecheck` -> exit 0. `npm run lint` -> exit 0 (warnings only, 0 errors).
+  `npm run format:check` -> exit 0 after running Prettier on the changed files.
+
+**Not done / why**
+
+- Travel Companions: still `DEFERRED - USER-APPROVED FOR LATER IMPLEMENTATION`. Not an official
+  rubric cut; a product-owner decision is still needed to remove it from required scope.
+- Staging: `NOT VERIFIED`. No deployment was attempted and no staging evidence exists.
+- Model spend: unchanged and still `PARTIAL`. The only model is `gemini-3.5-flash-lite` on the
+  free tier; no reviewed price table and no enforced cap exist, so any cost figure would be
+  invented. Token counts are reported instead.
+- Alert history: already persisted (`AlertHistory` table, JSONL file store, `EvaluationRecord`
+  log) and tested by `alerting.spec.ts` AL-01..AL-13 and `alert.cli.spec.ts` AC-01..AC-12. No
+  new persistence was needed.
+- Alert delivery: `MISSING`. No notifier, destination or credentials exist, so I added none and
+  sent nothing. No alert has fired in an operational environment; only unit tests simulate it.
+
+## 2026-12-23 - Travel Companions, alert delivery and model spend
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Finish Stage 2 Travel Companions (opt-in, match score, block, report) and Stage 3 alert delivery and model spend, with tests and documentation, without committing.
+- **Kept:** The existing alert evaluator, alert history and telemetry stream. The companions Jaccard match over profile interests is deterministic and needs no model, so no name or email is ever sent to one.
+- **Changed:** The README said no price table or enforced cap existed. Both now do: `pricing.ts` (versioned, micro-USD) and `spend-cap.ts` (reservation ledger), wired into the agent loop so a refused reservation stops the call before it is made.
+- **Rejected:** A per-run spend ledger (it would reset the cap on every request) and pricing a model the table does not list (a guessed price is worse than an honest "unavailable").
+- **Not done:** A real plan cost measurement. No `GEMINI_API_KEY` is set in this environment, so the measurement path exists (`run-summary.json` now records per-request tokens and cost) but no real plan was run.
+
+## 2026-12-23 - Real plan cost measurement and alert/log correlation
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Close Stage 3 honestly: prove the alert evidence the rubric accepts
+  (history whose timestamp matches the logs), measure the real cost of one plan if a
+  credential is available, verify pricing and cap integrity, run the full checks.
+- **Kept:** The alert evaluator, the append-only history and the evaluation log. The
+  controlled-breach test already drove the real `evaluateOnce`; what was missing was the
+  assertion on the log half of the evidence.
+- **Changed:** `alert-controlled-breach.integration-spec.ts` CB-01 now keeps the
+  evaluation log instead of discarding it and asserts that the logged record carries the
+  same alert id, the same evaluation instant and the same measured value as the history
+  entry; CB-03 asserts the recovery line names the alert it resolves.
+- **Changed:** The run cost is now priced once from the run's summed tokens
+  (`agent-loop.ts` `runCostMicros`, `run-trace.ts`), not by adding the per-call costs.
+  Measured evidence for the change: the first real run reported 9 655 micro-USD in
+  `run-summary.json`, while its own tokens price at 9 653 - a 2 micro drift from rounding
+  each of 9 calls to a whole micro-USD and summing. `agent-loop.spec.ts` AL-45 pins the
+  invariant with three calls that each round down.
+- **Changed:** `agent-run.ts` now gives the CLI a telemetry recorder over the same file
+  sink the API uses, so a CLI run appears in the trace and the metrics read model instead
+  of only in `run-summary.json`. Before this, no trace existed for a CLI run and the
+  dashboard could not be cross-checked against it.
+- **Rejected:** Reporting the estimate as the measured cost. Rejected: treating a missing
+  usage field as zero tokens. Rejected: adding a second notification mechanism, since the
+  rubric accepts alert history with matching logs and the webhook adapter already exists.
+- **Measured (real provider run, 2026-12-23):** request `d01`, run id
+  `56b9d0b9-eb1c-4ca1-8128-85af4c520893`, model `gemini:gemini-3.5-flash-lite`,
+  13 841 prompt + 444 completion = 14 285 tokens, 6 model calls, 0 unpriced, pricing
+  version `2026-12-13.1`: **5 262 micro-USD ($0.005262)**. Cross-checked: `run-summary.json`
+  5 262; run trace 5 262; metrics `modelSpend.costMicros` 5 262; arithmetic
+  13 841 x 0.30 + 444 x 2.50 per 1M = 4 152.3 + 1 110 = 5 262.3 -> 5 262. Cap $5.00
+  (default), utilization 0.105%. Other runs of the same request: 9 655 and 10 692
+  micro-USD, so this is one measurement, not a bound.
+- **Not done / why:** No deployed webhook delivery: `ALERT_WEBHOOK_URL` is not set, and no
+  destination exists to deliver to. The rubric's alternative is satisfied by the history
+  plus the matching log record. Staging verification is still out of scope.
+
+### Verified (executed, not claimed)
+
+- `npm test --workspace=api` -> exit 0, 107 files / 1480 tests.
+- `npm run test:e2e --workspace=api` -> exit 0, 28 files / 1172 tests.
+- `npm run test:integration --workspace=api` -> exit 0, 23 files / 140 tests.
+- `npm test --workspace=web` -> exit 0, 98 tests.
+- `npm run typecheck` -> exit 0. `npm run lint --workspace=api` -> exit 0 (warnings only,
+  0 errors). `npm run lint --workspace=web` -> exit 0 (1 warning). `npm run format:check`
+  -> exit 0. `npm run build --workspace=web` -> exit 0.
+- `npm run agent:run -- --data ../../data --requests ../../travel-eval/dev-set/requests.jsonl --out <tmp> --limit 1`
+  -> exit 0, 1/1 plans, run `56b9d0b9-eb1c-4ca1-8128-85af4c520893`.

@@ -6,9 +6,10 @@ import { signOut } from "../../app/auth-actions";
 /**
  * The account control of the header.
  *
- * The app has no profile endpoint yet, so it cannot show a name or an avatar;
- * it shows the one thing it knows and can act on: whether there is a session,
- * and the way out of it.
+ * The app has a profile endpoint, but it holds only interests: no name and no
+ * email, so there is nothing to show as a name or an avatar. The control shows
+ * the one thing it knows and can act on: whether there is a session, and the
+ * way out of it.
  */
 export async function UserMenu() {
   const token = await getAccessToken();

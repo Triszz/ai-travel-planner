@@ -1,7 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { ApiError, getGroup, getPlace } from "../../../../lib/api";
+import {
+  ApiError,
+  getGroup,
+  getPlace,
+  listGroups,
+  listPlanEditors,
+} from "../../../../lib/api";
 import { formatDate, formatVnd } from "../../../../lib/format";
 import { messageForProblem } from "../../../../lib/problems";
 import {
@@ -18,10 +24,13 @@ import {
 } from "../../../../lib/schedule-view";
 import { requireAccessToken } from "../../../../lib/session";
 import { StopRow } from "../../../../components/stop-row";
+import { EditorSharingPanel } from "../../../../components/travel/editor-sharing-panel";
 import { SaveForm } from "../../../../components/travel/save-form";
 import { Badge } from "../../../../components/ui/badge";
+import { Alert } from "../../../../components/ui/alert";
 import { Card } from "../../../../components/ui/card";
 import { confirmAndSave } from "../../actions";
+import { grantEditorAction, revokeEditorAction } from "../sharing/actions";
 import { requireDraft } from "../load-draft";
 
 export const metadata: Metadata = {
@@ -50,6 +59,7 @@ export default async function ReviewPage({
   const { planId } = await params;
   const draft = await requireDraft(planId, `/plan/${planId}/review`);
   const token = await requireAccessToken(`/plan/${planId}/review`);
+  const isOwner = draft.access === "owner";
   const days = scheduleDays(draft.schedule);
   const rows = days.flatMap((day) =>
     day.stops.map((view) => ({
@@ -97,6 +107,15 @@ export default async function ReviewPage({
     }
   }
 
+  const [groups, editors] =
+    isOwner && draft.groupId !== null
+      ? await Promise.all([
+          listGroups(token),
+          listPlanEditors(token, draft.planId),
+        ])
+      : ([[], null] as const);
+  const caller = groups.find((item) => item.id === draft.groupId);
+
   const cost = costState(draft.cost);
   const blockers = saveBlockers(
     draft,
@@ -105,7 +124,7 @@ export default async function ReviewPage({
     scheduleProblems(draft.schedule),
   );
   const caution = costCaution(cost);
-  const canSave = blockers.length === 0;
+  const canSave = isOwner && blockers.length === 0;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8">
@@ -119,6 +138,17 @@ export default async function ReviewPage({
       </header>
 
       <GroupCard group={group} />
+
+      {isOwner && caller !== undefined && group.status === "ok" && (
+        <EditorSharingPanel
+          planId={draft.planId}
+          ownerUserId={caller.userId}
+          members={group.group.members}
+          editors={editors?.editors ?? []}
+          grantAction={grantEditorAction}
+          revokeAction={revokeEditorAction}
+        />
+      )}
 
       <Card className="mt-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -181,6 +211,13 @@ export default async function ReviewPage({
       </Card>
 
       <Card className="mt-4">
+        {!isOwner && draft.groupId !== null && (
+          <Alert tone="info" className="mt-4">
+            Bạn đang xem bản nháp với quyền chỉnh sửa được chia sẻ. Chỉ chủ sở
+            hữu mới có thể Lưu và xuất bản lịch trình này.
+          </Alert>
+        )}
+
         <SaveForm
           key={draft.etag}
           action={confirmAndSave}

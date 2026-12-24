@@ -366,6 +366,41 @@ describe('plan draft lifecycle (M5)', () => {
       expect(store.revisions.size).toBe(2);
     });
 
+    it('D-16: two concurrent edits from one ETag cannot silently overwrite each other', async () => {
+      const created = await createDraft();
+      const read = await getPlan(created.body.planId);
+      const etag = read.body.etag;
+
+      // Both callers saw the same revision and both believe they are current.
+      const [first, second] = await Promise.all([
+        patchPlan(created.body.planId, etag, {
+          schedule: {
+            days: [{ date: '2026-12-14', stops: [schedule.days[0].stops[0]] }],
+          },
+        }),
+        patchPlan(created.body.planId, etag, {
+          schedule: {
+            days: [{ date: '2026-12-14', stops: [schedule.days[0].stops[1]] }],
+          },
+        }),
+      ]);
+
+      const statuses = [first.status, second.status].sort(
+        (left, right) => left - right,
+      );
+      // Exactly one wins; the other is a conflict, never a silent overwrite.
+      expect(statuses).toEqual([200, 412]);
+
+      const loser = first.status === 412 ? first : second;
+      expect(loser.body.code).toBe('PLAN_REVISION_CONFLICT');
+
+      // The loser left no revision behind and the winner's content survives.
+      expect(store.revisions.size).toBe(2);
+      const after = await getPlan(created.body.planId);
+      expect(after.body.revision).toBe(2);
+      expect(after.body.schedule.days[0].stops).toHaveLength(1);
+    });
+
     it('D-15: removing a candidate removes it from the schedule', async () => {
       const created = await createDraft();
       const kept = schedule.days[0].stops[0];

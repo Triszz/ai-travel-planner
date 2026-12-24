@@ -3,7 +3,9 @@ import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { Publication } from '../../domain/publication.js';
 import type { Group } from '../../domain/group.js';
 import type { GroupMember } from '../../domain/group-member.js';
+import type { PlanEditor } from '../../domain/plan-editor.js';
 import type { PricedScheduleItem } from '../../domain/budget-calculator.js';
+import type { PlanningRequest } from '../../domain/planning-request.js';
 
 export interface StoredHttpResponse {
   statusCode: number;
@@ -34,7 +36,13 @@ export class InMemoryStore {
   readonly groups = new Map<string, Group>();
   readonly groupMembers = new Map<string, GroupMember>();
 
+  /** Explicit editor grants, keyed by JSON.stringify([planId, userId]). */
+  readonly planEditors = new Map<string, PlanEditor>();
+
   readonly itemPrices = new Map<string, PricedScheduleItem>();
 
   readonly idempotencyRecords = new Map<string, IdempotencyRecord>();
+
+  /** The planning requests the server minted, by request id. */
+  readonly planningRequests = new Map<string, PlanningRequest>();
 }

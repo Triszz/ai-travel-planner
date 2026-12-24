@@ -13,6 +13,7 @@ import type { GroupMemberRepository } from './repositories/group-member.reposito
 import type { GroupRepository } from './repositories/group.repository.js';
 import { GroupStoreGroupMemberRepository } from './repositories/group-store.group-member.repository.js';
 import { GroupStoreGroupRepository } from './repositories/group-store.group.repository.js';
+import { PrismaPlanEditorRepository } from './repositories/prisma/prisma-plan-editor.repository.js';
 import { PrismaPlanRepository } from './repositories/prisma/prisma-plan.repository.js';
 import { PrismaPlanRevisionRepository } from './repositories/prisma/prisma-plan-revision.repository.js';
 import { PrismaPublicationRepository } from './repositories/prisma/prisma-publication.repository.js';
@@ -25,6 +26,7 @@ import { PRICED_ITEM_PROVIDER } from './domain/priced-item-provider.js';
 import {
   GROUP_MEMBER_REPOSITORY,
   GROUP_REPOSITORY,
+  PLAN_EDITOR_REPOSITORY,
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
   PUBLICATION_REPOSITORY,
@@ -54,6 +56,7 @@ describe('PlansModule dependency injection', () => {
         GROUP_MEMBER_REPOSITORY,
       );
 
+      const planEditorRepository = moduleRef.get(PLAN_EDITOR_REPOSITORY);
       const planRepository = moduleRef.get(PLAN_REPOSITORY);
       const revisionRepository = moduleRef.get(PLAN_REVISION_REPOSITORY);
       const publicationRepository = moduleRef.get(PUBLICATION_REPOSITORY);
@@ -66,6 +69,7 @@ describe('PlansModule dependency injection', () => {
       );
 
       // B-03: production persistence is PostgreSQL, never the in-memory maps.
+      expect(planEditorRepository).toBeInstanceOf(PrismaPlanEditorRepository);
       expect(planRepository).toBeInstanceOf(PrismaPlanRepository);
       expect(revisionRepository).toBeInstanceOf(PrismaPlanRevisionRepository);
       expect(publicationRepository).toBeInstanceOf(PrismaPublicationRepository);

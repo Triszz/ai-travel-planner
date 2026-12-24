@@ -15,6 +15,22 @@ datasource db {
   provider = "postgresql"
 }
 
+/// The kind of registered account. Registration always creates a MEMBER;
+/// a BUSINESS account is created only by the trusted account-provisioning
+/// endpoint. A post's required author kind is checked on the server.
+enum AccountType {
+  MEMBER
+  BUSINESS
+}
+
+/// A separate, independently granted moderation capability. Business status
+/// never implies admin status: an admin decides on promotional posts, and a
+/// business account can never approve its own post.
+enum AdminRole {
+  NONE
+  ADMIN
+}
+
 /// A place to visit. `id` is the identifier published by the shared dataset
 /// (for example `p001`) and is preserved as-is by the importer.
 model Place {
@@ -42,10 +58,141 @@ model Place {
 
   openingPeriods PlaceOpeningPeriod[]
   menuItems      MenuItem[]
+  savedBy        SavedPlace[]
+  problemReports ProblemReport[]
+  checkIns       CheckIn[]
+  reviews        PlaceReview[]
 
   @@index([category])
   @@index([district])
   @@index([priceLevel])
+}
+
+/// A place a member put on their want-to-go list (PA#5 "your places").
+///
+/// This is an intention, not a visit: a check-in is a different fact and is
+/// not modelled here. The pair (userId, placeId) is the primary key, so saving
+/// the same place twice cannot create a second row - the product has one
+/// entry per place per member.
+///
+/// No name or email is copied here: the member is a `userId`, and the place is
+/// a dataset id.
+model SavedPlace {
+  userId    String
+  placeId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's places newest first without scanning the table.
+  @@index([userId, createdAt])
+}
+
+/// A problem a member reported on a place (PA#5 "report a problem", F9).
+///
+/// The brief names four kinds of problem: a place that is closed, a wrong
+/// price, one that is too far, and one that is not a good fit. `category`
+/// holds exactly one of those four values; the service rejects anything else,
+/// so no moderation workflow or free-form status is implied here.
+///
+/// `runId` is the agent run the report was made from, when there was one. It
+/// is nullable on purpose: a member can report a place from its detail page
+/// with no run at all, and inventing an id for that case would make the report
+/// look correlated when it is not. It is a plain string, not a foreign key,
+/// because runs are not a database table: the run log is the evidence, and a
+/// report keeps the id so it can be found there.
+///
+/// No name or email is copied here: the reporter is a `userId` and the place is
+/// a dataset id, and the place's name is read by joining `Place`.
+///
+/// `dedupeKey` is the idempotency guarantee: the same member reporting the
+/// same category on the same place in the same run collides on the unique
+/// index instead of appending a duplicate.
+model ProblemReport {
+  id        String   @id @default(uuid())
+  /// Who reported it. Always the verified token's user, never a body value.
+  reporterId String
+  placeId    String
+  /// One of `closed`, `wrong-price`, `too-far`, `not-a-good-fit`.
+  category   String
+  /// The member's own words. Bounded by the service, never a model output.
+  detail     String
+  /// The agent run this came from, or null when there was none.
+  runId      String?
+  /// `<reporterId>:<placeId>:<category>:<runId or '-'>`, for idempotency.
+  dedupeKey  String   @unique
+  createdAt  DateTime @default(now())
+
+  reporter User  @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  place    Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  /// One member's reports, newest first.
+  @@index([reporterId, createdAt])
+  /// Every report on one place, and reports grouped by run.
+  @@index([placeId, createdAt])
+  @@index([runId])
+}
+
+/// One member's visit to one place (PA#5 "your places": check-in, F2).
+///
+/// A check-in is a different fact from a want-to-go entry (`SavedPlace`): that
+/// one is an intention, this one says the member was there. They are separate
+/// tables on purpose, so a saved place can never be read as a visit by mistake,
+/// and the map of visits can be built from this table alone.
+///
+/// It is a self-declared visit: nothing here proves the member stood at the
+/// coordinates. No location is captured, because the brief asks for a check-in,
+/// not for tracking, and there is no GPS claim to make.
+///
+/// The pair (userId, placeId) is the primary key, so checking in twice at the
+/// same place is one visit rather than two: the first check-in time is kept.
+/// A member who wants to check in again later still has one row, which is what
+/// "have I been here?" and the visit map both need.
+model CheckIn {
+  userId    String
+  placeId   String
+  createdAt DateTime @default(now())
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's visits newest first without scanning the table.
+  @@index([userId, createdAt])
+  /// Every visit of one place, for the per-place count.
+  @@index([placeId])
+}
+
+/// One member's 1-5 star review of one place (PA#5 "your places", F2).
+///
+/// The brief allows a review only after a check-in. That rule is enforced by
+/// the service, which reads `CheckIn` before writing here; this table stores
+/// the result, and no column of it can assert eligibility by itself. A
+/// `checkedIn` flag supplied by a client is never stored, because it would be
+/// an unverified claim sitting next to verified data.
+///
+/// Reviews are private to their author: the (userId, placeId) pair is the
+/// primary key, so one member has at most one review per place, and every
+/// query is filtered by the member. Nothing in the brief asks for public
+/// reviews, so none are exposed.
+model PlaceReview {
+  userId    String
+  placeId   String
+  /// Integer 1..5. The service rejects anything else; no half stars.
+  rating    Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  place Place @relation(fields: [placeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, placeId])
+  /// Lists one member's reviews newest first.
+  @@index([userId, updatedAt])
+  /// Every review of one place, for the per-place average.
+  @@index([placeId])
 }
 
 /// One opening period of a place.
@@ -89,12 +236,216 @@ model User {
   displayName  String
   /// `<salt hex>:<scrypt hash hex>`. Never returned by the API.
   passwordHash String
+  /// Set by registration or trusted provisioning, never from a request body.
+  accountType  AccountType @default(MEMBER)
+  /// Independent of `accountType`; only trusted provisioning can grant ADMIN.
+  adminRole    AdminRole   @default(NONE)
   createdAt    DateTime @default(now())
 
   ownedGroups Group[]          @relation("GroupOwner")
   memberships GroupMember[]
   plans       Plan[]
   publications Publication[]
+  planningRequests PlanningRequest[]
+  /// The member's interest profile, one row per member. Empty means none set.
+  profile     MemberProfile?
+  /// Places the member wants to go to. See `SavedPlace`.
+  savedPlaces SavedPlace[]
+  /// Places the member has actually been to. See `CheckIn`.
+  checkIns CheckIn[]
+  /// The member's own reviews. See `PlaceReview`.
+  reviews PlaceReview[]
+  /// Problems the member reported. See `ProblemReport`.
+  problemReports ProblemReport[]
+  /// Explicit per-plan draft edit grants received by this member.
+  planEditorGrants PlanEditor[]
+  /// The agent runs this member started. See `PlanningRun`.
+  planningRuns PlanningRun[]
+  /// Moment and promotional posts written by this account.
+  posts Post[]
+  /// Promotional posts this admin approved or rejected.
+  reviewedPosts Post[] @relation("PostReviewer")
+  /// Posts liked by this account. The composite key prevents duplicate likes.
+  likes PostLike[]
+  /// Comments written by this account.
+  comments PostComment[]
+  /// Travel Companions opt-in state. Absent means opted out.
+  companionProfile CompanionProfile?
+  /// Members this account blocked. See `CompanionBlock`.
+  companionBlocksMade CompanionBlock[] @relation("CompanionBlocker")
+  /// Members who blocked this account.
+  companionBlocksReceived CompanionBlock[] @relation("CompanionBlocked")
+  /// Companion reports this account filed.
+  companionReportsMade CompanionReport[] @relation("CompanionReporter")
+  /// Companion reports filed against this account.
+  companionReportsReceived CompanionReport[] @relation("CompanionReported")
+}
+
+/// Travel Companions opt-in (PA#5 S10).
+///
+/// One row per member, created only when they opt in, so a missing row is the
+/// documented default: opted out. Opting out deletes the row rather than
+/// storing `false`, so "discoverable" can never be decided by a stale flag.
+model CompanionProfile {
+  userId    String   @id
+  /// When the member last opted in. Server time, never client time.
+  optedInAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// One member blocking another (PA#5 S10).
+///
+/// The pair is the primary key, so blocking twice is one block. Both
+/// directions are excluded from matching, and a block hides the two members
+/// from each other's candidate lists.
+model CompanionBlock {
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker User @relation("CompanionBlocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("CompanionBlocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  /// Lists who blocked me without scanning the table.
+  @@index([blockedId])
+}
+
+/// A member's report about another member (PA#5 S10).
+///
+/// Moderation is the admin queue the posts feature already uses: an admin sees
+/// reports, the reported member never sees who reported them. `dedupeKey`
+/// makes a repeated identical report one row instead of a pile.
+model CompanionReport {
+  id             String   @id @default(uuid())
+  /// Always the verified token's user, never a body value.
+  reporterId     String
+  reportedUserId String
+  /// One of `harassment`, `spam`, `impersonation`, `inappropriate`, `other`.
+  category       String
+  /// The reporter's own words. Bounded by the service, never a model output.
+  detail         String
+  /// `<reporterId>:<reportedUserId>:<category>`, for idempotency.
+  dedupeKey      String   @unique
+  createdAt      DateTime @default(now())
+
+  reporter User @relation("CompanionReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reported User @relation("CompanionReported", fields: [reportedUserId], references: [id], onDelete: Cascade)
+
+  /// One member's reports, newest first.
+  @@index([reporterId, createdAt])
+  /// Every report about one member, for a moderator.
+  @@index([reportedUserId, createdAt])
+}
+
+/// A post in the shared, non-personalised feed.
+///
+/// `kind` is assigned by the server from the endpoint and the author's account
+/// type; a client-supplied `kind`, `authorId` or `status` is never accepted.
+/// Only PROMOTIONAL posts have a moderation state: MOMENT posts are visible as
+/// soon as they are stored, while a PROMOTIONAL post stays PENDING until an
+/// admin changes it to APPROVED or REJECTED.
+model Post {
+  id          String   @id @default(uuid())
+  kind        PostKind
+  authorId    String
+  /// Plain text only, trimmed and length-checked by the application.
+  body        String
+  status      PostStatus @default(VISIBLE)
+  /// Null for a moment or a post an admin has not yet decided on.
+  reviewerId  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  author   User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  reviewer User?         @relation("PostReviewer", fields: [reviewerId], references: [id], onDelete: SetNull)
+  likes    PostLike[]
+  comments PostComment[]
+
+  @@index([status, createdAt])
+  @@index([authorId, createdAt])
+}
+
+/// Whether a post is a personal moment or a business promotion.
+enum PostKind {
+  MOMENT
+  PROMOTIONAL
+}
+
+/// Moderation state of a promotional post.
+enum PostStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  /// Moment posts are not moderated and are always visible.
+  VISIBLE
+}
+
+/// The unique pair is the database-level guard against duplicate likes.
+model PostLike {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([postId])
+}
+
+/// A comment belongs to exactly one authenticated author and one post.
+model PostComment {
+  id        String   @id @default(uuid())
+  postId    String
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  post   Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt])
+  @@index([authorId, createdAt])
+}
+
+/// One agent run, as the server recorded it.
+///
+/// A run id used to exist only inside the synchronous response and the run log,
+/// so nothing could answer "whose run is this?". A problem report keeps a run id
+/// to point at its log, and the reporter must be able to read that log without
+/// being an operator: ownership has to be a stored fact, not a guess from the
+/// request. This row is that fact.
+///
+/// It holds no prompt, no draft and no model output: only who started the run,
+/// when, and in which group. The log itself stays in the telemetry stream.
+model PlanningRun {
+  /// The run id the API returned and the telemetry events carry.
+  id        String   @id
+  /// Who started it. Always the verified token's user, never a body value.
+  ownerId   String
+  groupId   String?
+  createdAt DateTime @default(now())
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, createdAt])
+}
+
+/// A member's declared interests (PA#5 "accounts and interests profile").
+///
+/// Only interests are stored: they are what the agent may see. A name or an
+/// email stays on `User` and is never copied here, so a prompt built from this
+/// row cannot leak one.
+model MemberProfile {
+  userId    String   @id
+  /// The interest vocabulary of the place dataset (`cafe`, `museum`, ...).
+  interests String[]
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 /// A group of travellers with one shared budget.
@@ -173,6 +524,14 @@ model Plan {
   hoursFrom       String?
   hoursTo         String?
   startingPoint   String?
+  /// The one request id of the planning request this draft belongs to,
+  /// minted when the request was opened and kept across every edit. Save
+  /// reads it here to pair `request.opened` with `plan.saved`. Null for a
+  /// draft created outside a measured request.
+  requestId       String?
+  /// `agent` or `manual`: the mode the request was opened in, stored beside
+  /// the request id so Save never has to trust a client-supplied value.
+  mode            String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
@@ -180,10 +539,52 @@ model Plan {
   group         Group?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
   revisions     PlanRevision[] @relation("PlanRevisions")
   currentRevision PlanRevision? @relation("CurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
-  publications  Publication[]
+  /// Explicit read/edit grants on this draft. Default is none: M5-B Option B
+  /// keeps drafts private until their owner shares one.
+  editors      PlanEditor[]
+  publications Publication[]
 
   @@index([ownerId])
   @@index([groupId])
+  // One planning request can back at most one plan. PostgreSQL allows many
+  // NULLs, so every unmeasured (legacy) plan keeps working.
+  @@unique([requestId])
+}
+
+/// One explicit read/edit grant on one plan for one member (M5-B Option B).
+///
+/// The pair is the primary key: a repeated grant is idempotent and a member
+/// cannot hold two grants for the same draft. Membership is deliberately not
+/// copied here - leaving the group must remove access even if a stale grant
+/// row remains. No email or name is stored.
+model PlanEditor {
+  planId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([planId, userId])
+  @@index([userId])
+}
+
+/// One planning request the server minted, and the mode it was opened in.
+///
+/// Written by `POST /request-lifecycle/opened`, checked at draft creation: a
+/// submitted request id must exist here, belong to the caller, and agree about
+/// the mode. It is the authority the client cannot supply for itself.
+model PlanningRequest {
+  id        String   @id
+  /// `agent` or `manual`, as recorded by the server when the request opened.
+  mode      String
+  /// The user who opened it. Only they can use it for a draft.
+  ownerId   String
+  createdAt DateTime @default(now())
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
 }
 
 /// One immutable revision of a plan's schedule.
@@ -228,4 +629,75 @@ model Publication {
   /// record retention.
   @@unique([planId, revisionId])
   @@index([groupId, publishedAt])
+}
+
+/// One telemetry event, append-only.
+///
+/// The deployed API runs on a host with an ephemeral filesystem, so the JSONL
+/// stream lives here instead of on disk: `payload` is the exact event object
+/// the sink would have written as one JSONL line, so the reader parses it with
+/// the same parser and the format stays compatible.
+model TelemetryEvent {
+  id        String   @id @default(uuid())
+  /// The event's own ISO UTC timestamp, as written in the payload.
+  timestamp DateTime
+  /// Null for an event that carries none (the run id is optional).
+  runId     String?
+  eventName String
+  payload   Json
+  recordedAt DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([runId])
+}
+
+/// One entry of the alert history, append-only.
+///
+/// `dedupeKey` is the idempotency guarantee: two evaluations that would record
+/// the same transition collide on it instead of appending a duplicate, so a
+/// retry or a concurrent run cannot create a second opening of one alert.
+model AlertHistory {
+  id         String   @id @default(uuid())
+  dedupeKey  String   @unique
+  alertId    String
+  status     String
+  transition String
+  timestamp  DateTime
+  payload    Json
+  recordedAt DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([alertId])
+}
+
+/// The evaluator's lease: one row, at most one holder at a time.
+///
+/// A lease with an expiry rather than a lock, because a process that crashes
+/// must not block the next evaluation forever.
+model ObservabilityLease {
+  name       String   @id
+  holder     String
+  acquiredAt DateTime
+  expiresAt  DateTime
+}
+
+/// What one evaluator execution did. The latest row answers "when did it last
+/// run, and did it succeed" without reading the alert history.
+model ObservabilityEvaluation {
+  id              String   @id @default(uuid())
+  evaluatedAt     DateTime
+  /// `production` for the deployed scheduler, `rehearsal` for a rehearsal.
+  source          String
+  /// `recorded`, `no_change`, `insufficient_data`, `skipped_locked`, `failed`.
+  outcome         String
+  sloState        String
+  measuredPercent Float?
+  eligible        Int
+  good            Int
+  transition      String
+  alertId         String?
+  durationMs      Int
+  recordedAt      DateTime @default(now())
+
+  @@index([evaluatedAt])
 }
