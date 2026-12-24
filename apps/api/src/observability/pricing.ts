@@ -46,7 +46,8 @@ export interface ModelPrice {
 }
 
 const GEMINI_PRICING_URL = 'https://ai.google.dev/gemini-api/docs/pricing';
-const DEEPSEEK_PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing';
+const DEEPSEEK_PRICING_URL =
+  'https://api-docs.deepseek.com/quick_start/pricing';
 /**
  * The table. Keys are `<provider>:<modelId>`, the same shape the telemetry's
  * `model` attribute carries (`gemini:gemini-3.5-flash-lite`).
@@ -66,8 +67,8 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   'deepseek:deepseek-flash': {
     provider: 'deepseek',
     modelId: 'deepseek-flash',
-    inputUsdPerMillion: 0.30,
-    outputUsdPerMillion: 1.20,
+    inputUsdPerMillion: 0.3,
+    outputUsdPerMillion: 1.2,
     basis: 'list-price',
     sourceUrl: DEEPSEEK_PRICING_URL,
     verifiedOn: '2026-12-24',
