@@ -311,7 +311,6 @@ describe.skipIf(prisma === null)(
       const lease = createPrismaLease(source, leaseName);
       const log = createPrismaEvaluationLog(source);
 
-
       // Hold the first evaluator inside telemetry.read() after it has
       // acquired the lease. This makes the second acquisition deterministic.
       let signalReadStarted!: () => void;
