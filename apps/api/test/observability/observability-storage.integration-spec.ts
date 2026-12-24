@@ -311,28 +311,56 @@ describe.skipIf(prisma === null)(
       const lease = createPrismaLease(source, leaseName);
       const log = createPrismaEvaluationLog(source);
 
-      // Two evaluations, started together, over the same durable state.
-      const [first, second] = await Promise.all([
-        evaluateOnce({
-          telemetry,
-          history,
-          lease,
-          log,
-          source: 'production',
-          now: () => NOW,
-          holder: 'concurrent-a',
-        }),
-        evaluateOnce({
-          telemetry,
-          history,
-          lease,
-          log,
-          source: 'production',
-          now: () => NOW,
-          holder: 'concurrent-b',
-        }),
-      ]);
 
+      // Hold the first evaluator inside telemetry.read() after it has
+      // acquired the lease. This makes the second acquisition deterministic.
+      let signalReadStarted!: () => void;
+      const readStarted = new Promise<void>((resolve) => {
+        signalReadStarted = resolve;
+      });
+
+      let unblockRead!: () => void;
+      const readGate = new Promise<void>((resolve) => {
+        unblockRead = resolve;
+      });
+
+      const blockingTelemetry = {
+        async read() {
+          signalReadStarted();
+          await readGate;
+
+          return telemetry.read();
+        },
+      };
+
+      const firstPromise = evaluateOnce({
+        telemetry: blockingTelemetry,
+        history,
+        lease,
+        log,
+        source: 'production',
+        now: () => NOW,
+        holder: 'concurrent-a',
+      });
+
+      // The first evaluator has acquired the lease and is now waiting.
+      await readStarted;
+
+      // The second evaluator must be rejected while the first holds the lease.
+      const second = await evaluateOnce({
+        telemetry,
+        history,
+        lease,
+        log,
+        source: 'production',
+        now: () => NOW,
+        holder: 'concurrent-b',
+      });
+
+      // Allow the first evaluator to finish and release its lease.
+      unblockRead();
+
+      const first = await firstPromise;
       const outcomes = [first.outcome, second.outcome].sort();
 
       // One did the work, the other did nothing: never two openings.
