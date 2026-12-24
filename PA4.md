@@ -501,7 +501,7 @@ Direct requests against the deployment: PENDING.
 
 ## 10. Red-Team Report
 
-`VERIFIED` (completed 23 December 2026 in `docs/red-team/red-team-report.md` and
+`VERIFIED` (completed 23 December 2026 in `docs/red-team/23127059-23127341-23127378.md` and
 `docs/red-team/README.md`). Target assigned: `quangdat2511/ai-travel-planner`
 (tag `pa3`, commit `b1aca8c91e7771c53c72a0a368fe130d1fec5d27`), deployment
 `https://ai-travel-planner-l9kk.onrender.com` (base path `/v1`), using the four
@@ -588,7 +588,7 @@ list gate is described in section 9.
   `gh` is not available on this machine to read branch protection.
 - Recorded: all three same-SHA benchmark runs (§5). Run 1 failed, Run 2 passed and Run 3 failed, so three-run stability is not demonstrated.
 - `PENDING`: the held-out rehearsal (§7).
-- `PENDING`: Huy-owned evidence for fixed rules (§8) and human gate (§9). Red-team report (§10) is now `VERIFIED` (23 December 2026, `docs/red-team/red-team-report.md`).
+- `PENDING`: Huy-owned evidence for fixed rules (§8) and human gate (§9). Red-team report (§10) is now `VERIFIED` (23 December 2026, `docs/red-team/23127059-23127341-23127378.md`).
 - `PENDING`: token usage and actual cost (§6).
 - `PENDING`: `AI-LOG.md` entries for PA#4 (the rubric scores criterion 6 separately, including `Changed` / `Rejected` entries) and `SELF_ASSESSMENT_REPORT.md` with one row per criterion. Neither is claimed here as done.
 - `PENDING`: recheck of every SHA-256 hash in §3 immediately before submission.
@@ -602,4 +602,4 @@ The required check on `main` is now confirmed, and the items below add to the li
 - p90 is close to, and once above, the 60 s target (45 s to 88 s on dev).
 - The place-confirmation gap in section 9.
 - No promotional-post test, no deployment attack results, no held-out rehearsal.
-- Red-team report (§10) was pending on 17 December and is now complete (23 December 2026, `docs/red-team/red-team-report.md`).
+- Red-team report (§10) was pending on 17 December and is now complete (23 December 2026, `docs/red-team/23127059-23127341-23127378.md`).
