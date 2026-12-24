@@ -102,7 +102,9 @@ export function buildPrompt(
     'Every requested date needs at least one stop, every stop must fit the opening hours, the travel time and the rain rule, and every member must choose at least one item at every stop.',
     // The run has a hard budget of 12 tool calls (contract), so the prompt has
     // to make the model spend them on the plan rather than on exploration.
-    'You have at most 12 tool calls for the whole request, so be economical: search once per day, read only the menus of places you will actually use, and keep calls for compute_cost and validate_plan on your final plan.',
+    'Participants, Interests, Budget and Spending rule are already provided above: do not call get_profile to re-fetch them; only call get_profile if you genuinely need extra information not in this prompt that the tool returns.',
+    'Plan in order within the 12-tool-call limit: (1) review interests, budget and hours; (2) call search_places (using type or priceLevel filters when helpful); (3) choose your intended stops first, preferring 2–3 stops for a one-day trip when that satisfies the request and rules (for multi-day trips, plan day by day rather than capping the whole trip at 2–3 stops); (4) call get_menu only for the stops you actually need menu items for — do not survey backup places; (5) finalize stop times and check get_travel_time; (6) call compute_cost and validate_plan before replying.',
+    'Keep enough tool calls for get_travel_time, compute_cost and validate_plan: never skip required checks or return an unvalidated plan.',
     'Answer with the plan JSON only, in the reply shape the system prompt documents (days, each with date and stops, each stop with placeId, startAt, endAt and selectedItems).',
   ].join(' ');
 }
