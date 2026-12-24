@@ -28,6 +28,10 @@ import {
   GeminiModelProvider,
   MissingGeminiApiKeyError,
 } from '../port/gemini-model-provider.js';
+import {
+  DeepSeekModelProvider,
+  deepseekConfigFromEnv,
+} from '../port/deepseek-model-provider.js';
 import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
@@ -105,8 +109,21 @@ function defaultDataDir(): string {
     },
     {
       provide: AGENT_MODEL,
-      useFactory: (clientFor: () => GeminiClientPort): ModelProvider =>
-        new GeminiModelProvider({
+      useFactory: (clientFor: () => GeminiClientPort): ModelProvider => {
+        const selectedProvider =
+          process.env.MODEL_PROVIDER?.trim().toLowerCase() || 'gemini';
+
+        if (selectedProvider === 'deepseek') {
+          return new DeepSeekModelProvider(deepseekConfigFromEnv());
+        }
+
+        if (selectedProvider !== 'gemini') {
+          throw new Error(
+            `Unsupported MODEL_PROVIDER value: ${JSON.stringify(selectedProvider)}. Supported values: gemini, deepseek.`,
+          );
+        }
+
+        return new GeminiModelProvider({
           client: {
             // The SDK client is created once, then reused for every call.
             models: {
@@ -116,7 +133,8 @@ function defaultDataDir(): string {
           },
           model: process.env[GEMINI_MODEL_ENV] ?? DEFAULT_GEMINI_MODEL,
           apiKey: process.env[GEMINI_API_KEY_ENV],
-        }),
+        });
+      },
       inject: [GEMINI_CLIENT],
     },
     {
