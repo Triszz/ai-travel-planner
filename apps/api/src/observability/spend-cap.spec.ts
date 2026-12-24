@@ -235,4 +235,32 @@ describe('spend cap', () => {
 
     expect(ledger.reserve(1000).granted).toBe(true);
   });
+
+  it('C-15: DeepSeek Flash is priced and can reserve against the spend cap', () => {
+    const ledger = createSpendLedger(config({ capMicros: 1_000_000 }));
+
+    const reservation = reserveForModelCall(
+      ledger,
+      'deepseek:deepseek-flash',
+      1000,
+    );
+
+    expect(reservation.granted).toBe(true);
+
+    // 1000 estimated tokens each way:
+    // input 300 micros + output 1200 micros.
+    expect(estimateCallMicros(1000, 'deepseek:deepseek-flash')).toBe(1500);
+
+    const actual = costOfUsage('deepseek:deepseek-flash', {
+      promptTokens: 1000,
+      completionTokens: 200,
+    });
+
+    expect(actual).toMatchObject({
+      available: true,
+      micros: 540,
+      currency: 'USD',
+      modelKey: 'deepseek:deepseek-flash',
+    });
+  });
 });

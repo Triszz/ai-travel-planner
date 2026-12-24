@@ -20,16 +20,12 @@
  * - the basis: `list-price` means the published paid price, which is what the
  *   arithmetic below uses.
  *
- * The deployed model runs on the Free Tier, where Google bills nothing. The
- * cost computed here is therefore the **list-price value of the tokens used**,
- * a conservative upper bound, not an invoice. It is still the right number to
- * cap against: a cap protects against leaving the free tier, and a cap that
- * read 0 would protect against nothing. `freeTierNote` on each entry says so,
- * and the dashboard shows the basis next to the figure.
+ * The computed cost is the list-price value of the tokens used, a
+ * conservative upper bound rather than necessarily an invoice. A free-tier
+ * deployment may pay nothing while the cap still tracks its list-price value.
+ * `freeTierNote` records any applicable free-tier qualification.
  */
-
-/** The version of the table below. Bump it whenever a price changes. */
-export const PRICING_TABLE_VERSION = '2026-12-13.1';
+export const PRICING_TABLE_VERSION = '2026-12-24.1';
 
 /** One price, for one provider and one exact model id. */
 export interface ModelPrice {
@@ -50,7 +46,7 @@ export interface ModelPrice {
 }
 
 const GEMINI_PRICING_URL = 'https://ai.google.dev/gemini-api/docs/pricing';
-
+const DEEPSEEK_PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing';
 /**
  * The table. Keys are `<provider>:<modelId>`, the same shape the telemetry's
  * `model` attribute carries (`gemini:gemini-3.5-flash-lite`).
@@ -66,6 +62,16 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
     verifiedOn: '2026-12-13',
     freeTierNote:
       'The Free Tier bills nothing for this model; this is the paid list price.',
+  },
+  'deepseek:deepseek-flash': {
+    provider: 'deepseek',
+    modelId: 'deepseek-flash',
+    inputUsdPerMillion: 0.30,
+    outputUsdPerMillion: 1.20,
+    basis: 'list-price',
+    sourceUrl: DEEPSEEK_PRICING_URL,
+    verifiedOn: '2026-12-24',
+    freeTierNote: null,
   },
 };
 

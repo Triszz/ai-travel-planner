@@ -118,6 +118,35 @@ describe('DeepSeekModelProvider', () => {
     });
   });
 
+  it('DS-01a: reported token usage is mapped to a final response', async () => {
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse({
+        choices: [
+          { message: { role: 'assistant', content: 'Here is your plan.' } },
+        ],
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 80,
+          total_tokens: 200,
+        },
+      }),
+    );
+    const provider = new DeepSeekModelProvider({
+      apiKey: 'sk-test-key',
+      fetchImpl,
+    });
+
+    expect(await provider.complete(request())).toEqual({
+      kind: 'final',
+      content: 'Here is your plan.',
+      usage: {
+        promptTokens: 120,
+        completionTokens: 80,
+        totalTokens: 200,
+      },
+    });
+  });
+
   it('DS-02: a single tool call becomes a tool-calls ModelResponse', async () => {
     const { fetchImpl } = fakeFetch(() =>
       jsonResponse({
@@ -155,6 +184,56 @@ describe('DeepSeekModelProvider', () => {
           arguments: { date: '2026-12-14' },
         },
       ],
+    });
+  });
+
+  it('DS-02a: reported token usage is preserved with tool calls', async () => {
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_abc123',
+                  type: 'function',
+                  function: {
+                    name: 'get_weather',
+                    arguments: '{"date":"2026-12-14"}',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 80,
+          total_tokens: 200,
+        },
+      }),
+    );
+    const provider = new DeepSeekModelProvider({
+      apiKey: 'sk-test-key',
+      fetchImpl,
+    });
+
+    expect(await provider.complete(request())).toEqual({
+      kind: 'tool-calls',
+      calls: [
+        {
+          id: 'call_abc123',
+          name: 'get_weather',
+          arguments: { date: '2026-12-14' },
+        },
+      ],
+      usage: {
+        promptTokens: 120,
+        completionTokens: 80,
+        totalTokens: 200,
+      },
     });
   });
 
