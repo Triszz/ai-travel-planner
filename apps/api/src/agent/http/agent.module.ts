@@ -2,6 +2,11 @@ import { Module } from '@nestjs/common';
 import { join } from 'node:path';
 
 import { AuthModule } from '../../auth/auth.module.js';
+import {
+  CHECK_IN_REPOSITORY,
+  type CheckInRepository,
+} from '../../check-ins/check-in.repository.js';
+import { CheckInsModule } from '../../check-ins/check-ins.module.js';
 import { DatabaseModule } from '../../database/database.module.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
@@ -71,6 +76,7 @@ function defaultDataDir(): string {
     PlansModule,
     PlacesModule,
     ProfileModule,
+    CheckInsModule,
     PlanningRunsModule,
     TelemetryModule,
   ],
@@ -149,6 +155,7 @@ function defaultDataDir(): string {
         model: ModelProvider,
         telemetrySink: TelemetrySink,
         profiles: MemberProfileRepository,
+        checkIns: CheckInRepository,
         referenceData: () => Promise<AgentReferenceData>,
       ) => {
         const runLogPath =
@@ -178,6 +185,7 @@ function defaultDataDir(): string {
               referenceData,
               now: () => Date.now(),
               profiles,
+              checkIns,
             },
             groupId,
             {
@@ -194,6 +202,7 @@ function defaultDataDir(): string {
         AGENT_MODEL,
         TELEMETRY_SINK,
         MEMBER_PROFILE_REPOSITORY,
+        CHECK_IN_REPOSITORY,
         AGENT_REFERENCE_DATA,
       ],
     },

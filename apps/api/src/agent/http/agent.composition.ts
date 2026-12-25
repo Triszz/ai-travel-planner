@@ -1,3 +1,4 @@
+import type { CheckInRepository } from '../../check-ins/check-in.repository.js';
 import type { GroupStore } from '../../groups/group.store.js';
 import type { MemberProfileRepository } from '../../profile/member-profile.repository.js';
 import type { PlaceRepository } from '../../places/repositories/place.repository.js';
@@ -102,6 +103,17 @@ export interface AgentDependencies {
    * persisted interests the profile API writes.
    */
   readonly profiles?: MemberProfileRepository;
+  /**
+   * The persisted check-in store (T-A2 / B-F4-001).
+   *
+   * Optional for the same reason as `profiles`: direct callers (the offline
+   * CLI, unit tests) keep working without a database, and then visited
+   * places are honestly unknown to that run. The HTTP composition always
+   * passes the Prisma-backed store, so `get_profile` returns the member's
+   * real persisted place IDs. A repository failure propagates to the tool's
+   * `NO_DATA` boundary; it is never converted into an empty list here.
+   */
+  readonly checkIns?: CheckInRepository;
 }
 
 /**
@@ -250,7 +262,7 @@ export function buildToolRegistry(
   groupId: string | null,
 ): ToolRegistry {
   const registry = new ToolRegistry();
-  const { places, groups, referenceData, profiles } = deps;
+  const { places, groups, referenceData, profiles, checkIns } = deps;
 
   registry.register(
     getProfileTool({
@@ -292,11 +304,20 @@ export function buildToolRegistry(
       // budget.
       findIndividualAmountVnd: async (context) => context.amountVnd ?? null,
       // The member's persisted interests, read through the same store the
-      // profile API writes. Visited places have no model yet, so that stays an
-      // honest empty list rather than an invented one.
+      // profile API writes.
       findInterests: async (userId) =>
         profiles === undefined ? [] : profiles.findInterests(userId),
-      findVisitedPlaces: async () => [],
+      // T-A2 / B-F4-001: the member's persisted check-ins, projected to
+      // place IDs only. `userId` here is already the alias-resolved target
+      // (the tool resolves `me`/`m1`… before calling), and the repository
+      // filters every query by that member. When no check-in store was
+      // supplied (offline CLI / unit tests) this run honestly knows no
+      // visits; when one was supplied, a repository failure propagates to
+      // the tool's NO_DATA boundary instead of becoming an empty list.
+      findVisitedPlaces: async (userId) =>
+        checkIns === undefined
+          ? []
+          : (await checkIns.list(userId)).map((entry) => entry.placeId),
     }),
   );
 

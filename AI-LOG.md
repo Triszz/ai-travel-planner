@@ -1752,3 +1752,82 @@ the test harness only; production still composes the Prisma repository.
   NOT RUN (only the importer suites above were executed for this task).
 - **Human review status:** Awaiting reviewer approval. No push, merge or tag was performed;
   work stays on `phase-b-implementation` for the next Phase B task.
+
+## 2026-12-25 - Phase B T-A2: visited places in get_profile
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** T-A2 only (finding B-F4-001), on `phase-b-implementation` starting from
+  the reviewed T-A1 commit `d27a662ce684db59ac1f76502f6056010b2b84a4`: `get_profile`
+  must return the actual persisted visited place IDs for the correct group member,
+  instead of always returning an empty list. Test first, minimal fix, one commit, no push.
+  Pre-existing unstaged deletions (`M7_CLI_EVAL_REPORT.md`, `PA4_CI_EVAL_GATE_REPORT.md`)
+  and untracked files (reports, PDFs, `atp-data-export/`) preserved untouched and unstaged.
+- **Original behavior / root cause:** The HTTP composition wired
+  `findVisitedPlaces: async () => []` in `agent.composition.ts`, discarding its `userId`
+  argument and never consulting the persisted check-in store, so every member always
+  looked like they had visited nothing and repository failures were indistinguishable
+  from a genuinely empty history. The tool itself already resolved aliases correctly
+  (`me` to the session user, `m1`/`m2` via the request alias map, unknown/raw IDs to
+  `NOT_AUTHORIZED`, any thrown source error to `NO_DATA`); only the composition stub
+  was wrong.
+- **Implementation decision:** No new repository method was needed: the existing
+  `CheckInRepository.list(userId)` already filters by member in both the Prisma and
+  in-memory implementations (composite `(userId, placeId)` key, newest first, duplicates
+  collapsed by the key). `AgentDependencies` gains an optional `checkIns?: CheckInRepository`
+  (same pattern as the existing optional `profiles`), and `buildToolRegistry` now projects
+  `(await checkIns.list(userId)).map(entry => entry.placeId)` — place IDs only, no names,
+  timestamps or user data. `agent.module.ts` imports `CheckInsModule` and passes the
+  Prisma-backed `CHECK_IN_REPOSITORY` provider into `AGENT_LOOP_FOR`. When no check-in
+  store is supplied (offline CLI, existing unit-test harnesses) visited places remain an
+  honest empty list for that run; when one is supplied, a repository failure propagates
+  to the tool's established `NO_DATA` boundary and is never converted into `[]`.
+  Member isolation: the tool resolves the alias to a user ID first, then the repository
+  filters by that member — the model-supplied argument is never used as a user ID.
+- **Changed:** `apps/api/src/agent/http/agent.composition.ts` (optional `checkIns`
+  dependency, real `findVisitedPlaces` projection),
+  `apps/api/src/agent/http/agent.module.ts` (`CheckInsModule` import,
+  `CHECK_IN_REPOSITORY` injected into `AGENT_LOOP_FOR` and passed to `buildAgentLoop`),
+  `apps/api/src/agent/http/agent.composition.visited-places.spec.ts` (new VP-01..VP-08),
+  `AI-LOG.md` (this entry). No tool schema, prompt, scoring, validator, or repository
+  implementation was changed.
+- **Rejected:** Adding a new `listVisitedPlaceIds` repository method — the existing
+  member-filtered `list(userId)` already has the correct semantics in both
+  implementations, so a second method would be a second source of truth. Also rejected:
+  reading Prisma directly from the tool (violates the repository abstraction) and a
+  catch-all returning `[]` on failure (would silently tell the Agent a member never
+  visited anywhere when data is unavailable).
+- **Tests added (test-first):** VP-01 member with check-ins receives their IDs;
+  VP-02 successful empty query is an honest `[]`; VP-03 two-member isolation;
+  VP-04 alias `m1` resolves to `u2` and the repository is queried with `u2` only;
+  VP-05 unknown/raw-ID alias is `NOT_AUTHORIZED` and the repository is never queried;
+  VP-06 repository failure is `NO_DATA`, distinct from a successful empty list;
+  VP-07 result contains only stable place IDs (no place names, timestamps, emails);
+  VP-08 Prisma/in-memory parity (same member filter, ordering, and ID projection).
+- **Red phase (executed before the fix):**
+  `npx vitest run src/agent/http/agent.composition.visited-places.spec.ts` in `apps/api`
+  -> FAIL, exit 1: 5 failed / 3 passed. VP-01/VP-03/VP-04/VP-07 failed with
+  `visitedPlaceIds: []` despite persisted check-ins, and VP-06 failed with `ok: true`
+  instead of `NO_DATA` because the stub never called the repository. This reproduces
+  the original defect (the real registry returned `[]` for every member), not a
+  missing-module error. VP-02/VP-05/VP-08 passed even before the fix, as their
+  expectations coincide with the stub/unchanged repository behavior.
+- **Green phase (executed after the fix):** the VP spec plus existing
+  `get-profile.tool.spec.ts`, `agent.composition.context.spec.ts`,
+  `agent.composition.validate-plan.spec.ts`, `check-ins.service.spec.ts` -> PASS,
+  5 files / 87 tests, exit 0. Wider run `npx vitest run src/agent/tools/ src/agent/http/
+  src/check-ins/` -> PASS, 17 files / 213 tests, exit 0.
+- **Other checks (executed):** `npm run typecheck --workspace=api` -> PASS (exit 0);
+  `npx oxlint --type-aware` on the three touched files -> PASS (exit 0);
+  `npx prettier --check` on the three touched files -> PASS (exit 0) after one
+  `--write` reformat of the new spec. VP-08 covers Prisma/in-memory parity with a
+  fake Prisma client source recording the `where`/`orderBy`; no real database was used.
+- **Not run:** Database-backed integration/e2e suites and the full repository test
+  suite — NOT RUN (only the suites above were executed for this task; no shared or
+  production database was mutated). Offline CLI (`agent-run.cli.ts`) intentionally
+  passes no `checkIns`, so its `get_profile` still reports no visits — NOT RUN as a
+  CLI check, documented limitation below.
+- **Remaining limitations:** The offline eval CLI has no persisted check-in store, so
+  visited places are empty there by design until a caller supplies one. Ordering is
+  the repository's newest-first order, unchanged.
+- **Human review status:** Awaiting reviewer approval. No push, merge or tag was
+  performed; work stays on `phase-b-implementation` for the next Phase B task.
