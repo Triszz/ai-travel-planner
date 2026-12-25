@@ -3,6 +3,7 @@ import {
   parseClockTime,
   WEEKDAYS,
 } from '../../places/domain/opening-hours.js';
+import { isEligiblePlace } from '../../places/domain/place-eligibility.js';
 import type { PlaceWithMenu } from '../../places/repositories/place.repository.js';
 import type { Schedule, ScheduleStop } from './schedule.js';
 import type { PlanRuleSources } from './plan-validator.js';
@@ -68,6 +69,13 @@ export interface TripContext {
   readonly startingPoint: string;
   /** The requested hours start, in minutes from midnight, inclusive. */
   readonly fromMinute: number;
+  /**
+   * The requested hours end, in minutes from midnight, inclusive as a stop
+   * end (`eval.mjs:458`: a stop ending exactly at `hours.to` is inside).
+   * Absent means the caller has no requested window to judge against, so
+   * no `OUTSIDE_REQUEST` violation is claimed.
+   */
+  readonly toMinute?: number;
 }
 
 function dayNumber(date: string): number {
@@ -262,6 +270,21 @@ export async function checkScheduleRules(
 
     placeByPath.set(entry.path, place);
 
+    // Requested window: judged only when the caller supplied both hours
+    // (the persisted trip context). Ending exactly at `hoursTo` is inside
+    // (`eval.mjs:458`); an overnight end past 1440 is outside a same-day
+    // window. Independent of the place checks below.
+    if (
+      trip?.toMinute !== undefined &&
+      (entry.startMin < trip.fromMinute || entry.endMin > trip.toMinute)
+    ) {
+      violations.push({
+        code: 'OUTSIDE_REQUEST',
+        path: entry.path,
+        message: `The stop lies outside the requested hours window on ${entry.startDate}.`,
+      });
+    }
+
     if (!place) {
       violations.push({
         code: 'PLACE_NOT_FOUND',
@@ -269,6 +292,23 @@ export async function checkScheduleRules(
         message: `No place with id ${JSON.stringify(entry.stop.placeId)} exists in the shared dataset.`,
       });
     } else {
+      // V1/V2 - candidate eligibility, the same predicate the Agent rule
+      // layer and `search_places` use (`isEligiblePlace`): valid opening
+      // hours, a valid ticket price and at least one valid menu item.
+      // The evaluator reports the same condition as `PLACE_NOT_CANDIDATE`
+      // (`eval.mjs:265-268`, `:466`) *in addition to* the item and hours
+      // checks below, so eligibility never short-circuits them: an item of
+      // another place at a non-candidate place is both violations.
+      const eligible = isEligiblePlace(place, place.menuItems);
+
+      if (!eligible) {
+        violations.push({
+          code: 'PLACE_NOT_CANDIDATE',
+          path: entry.path,
+          message: `Place ${JSON.stringify(entry.stop.placeId)} is not a candidate: its opening hours, ticket price or menu is not usable trusted data.`,
+        });
+      }
+
       // V1 - every selected item must belong to that place.
       for (const item of entry.stop.selectedItems) {
         if (!place.menuItems.some((menu) => menu.itemId === item.itemId)) {
