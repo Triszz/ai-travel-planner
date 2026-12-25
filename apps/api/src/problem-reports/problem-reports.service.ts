@@ -43,6 +43,24 @@ function reportNotFound(): ProblemDetailsException {
 }
 
 /**
+ * The answer for a report naming a run the caller does not own — including
+ * one that was never recorded.
+ *
+ * Uniform on purpose (T-A8, B-F9-001): a run id the member does not own is
+ * answered exactly like one that does not exist, so it cannot be probed for
+ * existence, and no report is persisted against it.
+ */
+function runNotFound(): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status: 404,
+    type: 'run-not-found',
+    code: 'RUN_NOT_FOUND',
+    title: 'Not Found',
+    detail: 'The requested run was not found.',
+  });
+}
+
+/**
  * The answer for a report whose run log the caller may not read.
  *
  * Also uniform: a run id the member does not own is answered exactly like one
@@ -81,10 +99,13 @@ export interface SubmitResult {
  * is no path by which one member can read or write another's reports.
  *
  * The place is checked against the dataset: a report about a place that does
- * not exist would be evidence of nothing. The run id, when given, is stored as
- * the client sent it: a run is not a database row, so the server cannot prove
- * it exists, and it is never used for authorization or to reach another
- * member's data. It is only a correlation label for the run log.
+ * not exist would be evidence of nothing. A run id, when given, is checked
+ * against the server's own run-ownership record before anything is stored
+ * (T-A8, B-F9-001): a fabricated id or another member's id is refused with
+ * the same 404, so a report can only ever point at a run the reporter owns.
+ * The `placeId` itself is bound only to the dataset at submit time — the
+ * product keeps no persisted per-run place list to bind it against, so
+ * run membership of the place is not claimed beyond existence.
  */
 export class ProblemReportsService {
   constructor(private readonly dependencies: ProblemReportsDependencies) {}
@@ -119,6 +140,16 @@ export class ProblemReportsService {
   ): Promise<SubmitResult> {
     if ((await this.dependencies.places.findById(input.placeId)) === null) {
       throw placeNotFound();
+    }
+
+    // The run is the server's fact, not the client's word: only a run this
+    // member started may be referenced. Checked before any write, so a
+    // refused association persists nothing.
+    if (
+      input.runId !== null &&
+      !(await this.dependencies.runs.isOwnedBy(input.runId, userId))
+    ) {
+      throw runNotFound();
     }
 
     const stored = await this.dependencies.reports.create({

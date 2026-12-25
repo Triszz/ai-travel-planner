@@ -212,7 +212,13 @@ describe('problem reports', () => {
     expect(response.body.runId).toBeNull();
   });
 
-  it('PR-04: a report with a run id keeps it, and the list filters by it', async () => {
+  it('PR-04: a report with an owned run id keeps it, and the list filters by it', async () => {
+    await runs.record({
+      runId: 'run-e2e-1',
+      ownerId: mai.userId,
+      groupId: null,
+      createdAt: new Date(),
+    });
     const response = await report(mai.token, {
       placeId: 'p002',
       category: 'wrong-price',
@@ -339,6 +345,12 @@ describe('problem reports', () => {
   });
 
   it('PR-13: the same report twice is one row, answered 200 the second time', async () => {
+    await runs.record({
+      runId: 'run-dup',
+      ownerId: minh.userId,
+      groupId: null,
+      createdAt: new Date(),
+    });
     const body = {
       placeId: 'p001',
       category: 'too-far',
@@ -389,18 +401,19 @@ describe('problem reports', () => {
   });
 
   it('PR-16: the reporter opens the safe log of their own run', async () => {
-    const created = await report(mai.token, {
-      placeId: 'p001',
-      category: 'too-far',
-      detail: 'Từ run của tôi.',
-      runId: 'run-owned-1',
-    });
     await runs.record({
       runId: 'run-owned-1',
       ownerId: mai.userId,
       groupId: null,
       createdAt: new Date(),
     });
+    const created = await report(mai.token, {
+      placeId: 'p001',
+      category: 'too-far',
+      detail: 'Từ run của tôi.',
+      runId: 'run-owned-1',
+    });
+    expect(created.status).toBe(201);
 
     const response = await runLog(mai.token, created.body.id as string);
 
@@ -432,13 +445,7 @@ describe('problem reports', () => {
     expect(unknown.body.code).toBe('REPORT_NOT_FOUND');
   });
 
-  it('PR-18: a run id the member does not own is refused even from their own report', async () => {
-    const created = await report(mai.token, {
-      placeId: 'p001',
-      category: 'closed',
-      detail: 'Trỏ tới run của Minh.',
-      runId: 'run-other-member',
-    });
+  it('PR-18/T-A8: a run id the member does not own is refused at submit', async () => {
     await runs.record({
       runId: 'run-other-member',
       ownerId: minh.userId,
@@ -446,11 +453,19 @@ describe('problem reports', () => {
       createdAt: new Date(),
     });
 
-    const response = await runLog(mai.token, created.body.id as string);
+    const response = await report(mai.token, {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Trỏ tới run của Minh.',
+      runId: 'run-other-member',
+    });
 
-    // Guessing the id from a report does not reach another member's run.
+    // Guessing the id cannot attach a report to another member's run.
     expect(response.status).toBe(404);
-    expect(response.body.code).toBe('RUN_LOG_NOT_FOUND');
+    expect(response.body.code).toBe('RUN_NOT_FOUND');
+    expect((await list(mai.token, '?runId=run-other-member')).body.total).toBe(
+      0,
+    );
   });
 
   it('PR-19: an unauthenticated request for the run log is refused', async () => {
@@ -462,20 +477,20 @@ describe('problem reports', () => {
   });
 
   it('PR-20: the safe log carries no token, email, member id, prompt or raw attributes', async () => {
-    const created = await report(mai.token, {
-      placeId: 'p001',
-      category: 'closed',
-      detail: 'Kiểm tra an toàn.',
-      runId: 'run-owned-1',
-    });
     const me = mai;
-
     await runs.record({
       runId: 'run-owned-1',
       ownerId: me.userId,
       groupId: null,
       createdAt: new Date(),
     });
+    const created = await report(mai.token, {
+      placeId: 'p001',
+      category: 'closed',
+      detail: 'Kiểm tra an toàn.',
+      runId: 'run-owned-1',
+    });
+    expect(created.status).toBe(201);
 
     const response = await runLog(mai.token, created.body.id as string);
     const serialized = JSON.stringify(response.body);
