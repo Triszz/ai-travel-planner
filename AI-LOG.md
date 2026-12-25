@@ -1831,3 +1831,74 @@ the test harness only; production still composes the Prisma repository.
   the repository's newest-first order, unchanged.
 - **Human review status:** Awaiting reviewer approval. No push, merge or tag was
   performed; work stays on `phase-b-implementation` for the next Phase B task.
+
+## 2026-12-25 - Phase B T-A2-F1: missing CheckInRepository is NO_DATA, not []
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Correct the unresolved T-A2 semantics on `phase-b-implementation`
+  (HEAD `10738e8` T-A2 over `d27a662` T-A1): a missing `CheckInRepository` must yield the
+  established `NO_DATA` result, never a successful empty `visitedPlaceIds`. Pre-existing
+  unstaged deletions and untracked files preserved untouched.
+- **Unresolved issue / root cause:** T-A2 made `findVisitedPlaces` return `[]` when
+  `checkIns === undefined`. That conflates "no repository was supplied" with "the
+  repository was queried and the member has no check-ins" — the Agent is told the member
+  never visited anywhere when the data is in fact unavailable. An absent dependency is
+  a data-availability problem, so it must take the same `NO_DATA` path as a repository
+  failure (the tool's try/catch boundary in `get-profile.tool.ts`).
+- **Call-graph findings:** Production HTTP path supplies the repository:
+  `agent.module.ts` imports `CheckInsModule`, injects `CHECK_IN_REPOSITORY` into
+  `AGENT_LOOP_FOR`, and passes `checkIns` to `buildAgentLoop`/`buildToolRegistry`.
+  The offline CLI (`src/cli/agent-run.cli.ts`) deliberately omits it: it composes the
+  registry from the `--data` files (`offline-data.ts`) and synthetic `cli-*` identities
+  seeded into an in-memory group (`cli-identity.ts`), because a CLI run has no session
+  and no user database; its prompt even forbids calling `get_profile`. Unit-test
+  harnesses in `agent.composition.context.spec.ts` /
+  `agent.composition.validate-plan.spec.ts` also omit it while dispatching
+  `get_profile`. The only other optional dependency with the same "absent -> []"
+  ambiguity is `profiles`/`findInterests`; per scope it was left unchanged (noted as a
+  remaining same-class risk, not silently fixed here).
+- **Chosen option — B (explicitly report unavailable data):** Option A (wire a
+  repository into the CLI) was rejected because the CLI is offline by design: members
+  are synthetic `cli-<requestId>-<memberId>` IDs with no rows in any user/check-in
+  table, and the CLI reads no database. Wiring Prisma would either query a database
+  that cannot contain those identities, or require inventing a fake empty repository
+  (`async () => []` in disguise) — precisely the misleading successful-empty answer
+  this task exists to remove. So: keep `checkIns` optional (offline/test compositions
+  genuinely lack the store), throw when absent so the tool returns `NO_DATA`, and
+  document the CLI limitation truthfully.
+- **Changed:** `apps/api/src/agent/http/agent.composition.ts` (`findVisitedPlaces`
+  throws "Visited-place data is unavailable..." when `checkIns` is undefined, reaching
+  the tool's `NO_DATA` boundary; JSDoc updated; supplied-repository path unchanged),
+  `apps/api/src/agent/http/agent.composition.missing-checkins.spec.ts` (new MF-01..MF-06),
+  `agent.composition.context.spec.ts` + `agent.composition.validate-plan.spec.ts`
+  (harnesses now supply a real empty `InMemoryCheckInRepository`, i.e. the
+  successful-empty case their `get_profile` assertions intend),
+  `AI-LOG.md` (this entry). No schema, prompt, scoring, validator, run binding,
+  companion, repository, or CLI behavior changed.
+- **Tests:** MF-01 missing repository -> `NO_DATA` (never `ok`/`[]`); MF-02 supplied
+  repository returning `[]` -> `ok: true, visitedPlaceIds: []`; MF-03 repository throw
+  -> `NO_DATA`; MF-04 persisted check-ins -> newest-first place IDs; MF-05 HTTP wiring
+  (`CheckInsModule` + `CHECK_IN_REPOSITORY` + `checkIns` passed in `agent.module.ts`);
+  MF-06 CLI-shaped composition (no repository) -> `NO_DATA`.
+- **Red phase (executed before the fix):**
+  `npx vitest run src/agent/http/agent.composition.missing-checkins.spec.ts` in `apps/api`
+  -> FAIL, exit 1: 2 failed / 4 passed. MF-01 and MF-06 returned `ok: true` (with
+  `visitedPlaceIds: []`) instead of `NO_DATA` — the exact T-A2 defect. MF-02/03/04/05
+  passed pre-fix as expected (unchanged paths).
+- **Green phase (executed after the fix):** MF spec + VP spec +
+  `get-profile.tool.spec.ts` + both composition specs -> PASS, 5 files / 74 tests,
+  exit 0. Wider run `npx vitest run src/agent/tools/ src/agent/http/ src/check-ins/
+  src/cli/` -> PASS, 26 files / 303 tests, exit 0.
+- **Other checks (executed):** `npm run typecheck --workspace=api` -> PASS (exit 0);
+  `npx oxlint --type-aware` on the four touched TS files -> PASS (exit 0);
+  `npx prettier --check` on the same files -> PASS (exit 0) after one `--write` on the
+  new spec. No database was used or mutated.
+- **Not run:** Database-backed integration/e2e suites and the full repository suite —
+  NOT RUN (only the suites above were executed for this task).
+- **Remaining limitations:** The offline CLI now honestly answers `NO_DATA` if its
+  model calls `get_profile` (its prompt already forbids that call); wiring real
+  persisted check-ins into the CLI remains possible future work, not done here.
+  The parallel `profiles`-absent ambiguity for `findInterests` is unchanged and
+  flagged for a future task.
+- **Human review status:** Pending reviewer approval. No push, merge or tag was
+  performed; work stays on `phase-b-implementation`.

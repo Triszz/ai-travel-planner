@@ -104,14 +104,16 @@ export interface AgentDependencies {
    */
   readonly profiles?: MemberProfileRepository;
   /**
-   * The persisted check-in store (T-A2 / B-F4-001).
+   * The persisted check-in store (T-A2 / B-F4-001, corrected by T-A2-F1).
    *
-   * Optional for the same reason as `profiles`: direct callers (the offline
-   * CLI, unit tests) keep working without a database, and then visited
-   * places are honestly unknown to that run. The HTTP composition always
-   * passes the Prisma-backed store, so `get_profile` returns the member's
-   * real persisted place IDs. A repository failure propagates to the tool's
-   * `NO_DATA` boundary; it is never converted into an empty list here.
+   * Optional only because some compositions legitimately have no persisted
+   * check-in data (the offline CLI runs from files with synthetic `cli-*`
+   * identities; unit tests build registries without a database). Absence
+   * means visited-place data is **unavailable**, never "the member visited
+   * nothing": `get_profile` then answers `NO_DATA`, exactly as it does for a
+   * repository failure. The HTTP composition always passes the
+   * Prisma-backed store, so production `get_profile` returns the member's
+   * real persisted place IDs, and a successful empty query is `[]`.
    */
   readonly checkIns?: CheckInRepository;
 }
@@ -310,14 +312,23 @@ export function buildToolRegistry(
       // T-A2 / B-F4-001: the member's persisted check-ins, projected to
       // place IDs only. `userId` here is already the alias-resolved target
       // (the tool resolves `me`/`m1`… before calling), and the repository
-      // filters every query by that member. When no check-in store was
-      // supplied (offline CLI / unit tests) this run honestly knows no
-      // visits; when one was supplied, a repository failure propagates to
-      // the tool's NO_DATA boundary instead of becoming an empty list.
-      findVisitedPlaces: async (userId) =>
-        checkIns === undefined
-          ? []
-          : (await checkIns.list(userId)).map((entry) => entry.placeId),
+      // filters every query by that member.
+      //
+      // T-A2-F1: a composition without a check-in store (the offline CLI,
+      // unit-test harnesses) has *unavailable* visited-place data, not an
+      // empty history. Throwing here reaches the tool's established
+      // `NO_DATA` boundary — the same answer as a repository failure —
+      // instead of falsely reporting `ok` with `visitedPlaceIds: []`.
+      // A supplied repository returning no rows still yields `[]` (ok).
+      findVisitedPlaces: async (userId) => {
+        if (checkIns === undefined) {
+          throw new Error(
+            'Visited-place data is unavailable: no check-in repository was supplied to this composition.',
+          );
+        }
+
+        return (await checkIns.list(userId)).map((entry) => entry.placeId);
+      },
     }),
   );
 
