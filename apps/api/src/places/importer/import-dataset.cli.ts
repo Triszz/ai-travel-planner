@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import 'dotenv/config';
+import { resolveDatasetPath } from './dataset-path.js';
 import { parseDataset } from './dataset-parser.js';
 import { importDataset } from './dataset-importer.js';
 import { PrismaImportTarget } from '../repositories/prisma-import-target.js';
@@ -21,37 +21,6 @@ import { createPrismaClient } from '../repositories/prisma-client.js';
  * the database unchanged and reports every record as `unchanged`.
  */
 
-/**
- * Finds the shared dataset folder by walking up from this file.
- *
- * The dataset lives at the repository root, but this script is executed both
- * from `src/` (through the test runner) and from `dist/` (after a build), so
- * the folder is located rather than hard-coded.
- */
-function findDefaultDatasetPath(): string {
-  let current = import.meta.dirname;
-
-  for (let depth = 0; depth < 8; depth += 1) {
-    const candidate = path.resolve(current, 'atp-data-export');
-
-    if (existsSync(path.join(candidate, 'places.json'))) {
-      return candidate;
-    }
-
-    const parent = path.dirname(current);
-
-    if (parent === current) {
-      break;
-    }
-
-    current = parent;
-  }
-
-  throw new Error(
-    'Could not locate the "atp-data-export" dataset folder. Pass its path as the first argument.',
-  );
-}
-
 async function readJson(filePath: string): Promise<unknown> {
   const content = await readFile(filePath, 'utf8');
 
@@ -65,7 +34,7 @@ async function main(): Promise<void> {
     throw new Error('Missing required configuration: DATABASE_URL');
   }
 
-  const datasetPath = process.argv[2] ?? findDefaultDatasetPath();
+  const datasetPath = resolveDatasetPath(process.argv[2]);
 
   const rawPlaces = await readJson(path.join(datasetPath, 'places.json'));
   const rawMenuItems = await readJson(

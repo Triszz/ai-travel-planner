@@ -1703,3 +1703,52 @@ the test harness only; production still composes the Prisma repository.
   -> exit 0. `npm run build --workspace=web` -> exit 0.
 - `npm run agent:run -- --data ../../data --requests ../../travel-eval/dev-set/requests.jsonl --out <tmp> --limit 1`
   -> exit 0, 1/1 plans, run `56b9d0b9-eb1c-4ca1-8128-85af4c520893`.
+
+## 2026-12-25 - Phase B T-A1: importer default dataset path
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** T-A1 only, on the shared long-lived branch `phase-b-implementation`
+  (created from `main` at `3d356315353872deea08d1c4f5b5535db96ce48f`): when no dataset
+  path is passed, the importer must resolve to the tracked repository `data/` folder,
+  never to the untracked `atp-data-export/` folder. Test first, minimal fix, one commit,
+  no push. Pre-existing unstaged deletions (`M7_CLI_EVAL_REPORT.md`,
+  `PA4_CI_EVAL_GATE_REPORT.md`) and untracked files (reports, PDFs, `atp-data-export/`)
+  were preserved untouched and unstaged.
+- **Root cause:** `findDefaultDatasetPath()` in `import-dataset.cli.ts` walked up from
+  `import.meta.dirname` looking only for `atp-data-export/places.json`._resolution was
+  cwd-independent but folder-dependent: a fresh clone or CI without an explicit argument
+  threw `Could not locate the "atp-data-export" dataset folder`, even though the tracked
+  `data/` (150 places) is always present. CI only worked because it passes `../../data`
+  explicitly.
+- **Changed:** New `apps/api/src/places/importer/dataset-path.ts`
+  (`findDefaultDatasetPath(startDir?)` walks up looking for tracked `data/places.json`,
+  `resolveDatasetPath(explicit?, startDir?)` honours an explicit path resolved, else the
+  tracked default; missing path throws a clear error naming `"data"`; no fallback to
+  `atp-data-export/`). `import-dataset.cli.ts` now calls `resolveDatasetPath(process.argv[2])`
+  and the old resolver is deleted. Dataset contents and import semantics unchanged.
+- **Rejected:** Falling back to `atp-data-export/` when `data/` is absent — a silent
+  local-copy preference would make imports depend on who runs them; the test DP-04 pins
+  the error instead.
+- **Regression test (test-first):** `dataset-path.spec.ts` DP-01..DP-07 (temp-tree, no
+  dependence on the real `atp-data-export/`): default resolves to exactly `<repo>/data`,
+  works with `atp-data-export/` absent, prefers `data/` when both exist, errors clearly
+  when `data/` is absent, explicit path honoured unchanged.
+- **Red phase (executed before the fix):** `npx vitest run src/places/importer/dataset-path.spec.ts`
+  -> FAIL, suite could not load: `Cannot find module './dataset-path.js'` (the tracked-data
+  resolver did not exist). Exit 1.
+- **Green phase (executed after the fix):** the same command plus the existing importer
+  specs -> PASS, 3 files / 46 tests (7 new DP tests + `dataset-importer.spec.ts` +
+  `dataset-parser.spec.ts`). Exit 0.
+- **Other checks (executed):** `npm run typecheck --workspace=api` -> PASS (exit 0);
+  `npx oxlint --type-aware src/places/importer/` -> PASS (exit 0);
+  `npx prettier --check` on the three touched files -> PASS after one `--write` reformat
+  of the new spec. Safe CLI checks: built the API, then ran the built CLI with an
+  unreachable dummy `DATABASE_URL` (`127.0.0.1:1`) both with no argument and with
+  `../../data`: both got past path resolution and dataset parsing and failed only at
+  `prisma.place.findMany()` with `P1001 Can't reach database server`, proving the two
+  invocations resolve to the same tracked dataset. No database was mutated.
+- **Not run:** A real import against a database (no disposable database was used;
+  shared/production databases must not be mutated) — NOT RUN. Full repository test suite —
+  NOT RUN (only the importer suites above were executed for this task).
+- **Human review status:** Awaiting reviewer approval. No push, merge or tag was performed;
+  work stays on `phase-b-implementation` for the next Phase B task.
