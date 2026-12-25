@@ -9,6 +9,7 @@ import { InMemoryCheckInRepository } from '../../check-ins/in-memory-check-in.re
 import { InMemoryGroupStore } from '../../groups/in-memory-group.store.js';
 import { InMemoryPlaceRepository } from '../../places/repositories/in-memory/in-memory-place.repository.js';
 import type { PlanValidator } from '../../plans/domain/plan-validator.js';
+import { InMemoryMemberProfileRepository } from '../../profile/in-memory-member-profile.repository.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import {
   buildToolRegistry,
@@ -50,6 +51,9 @@ async function harness(checkIns: CheckInRepository | undefined): Promise<{
     model: {} as ModelProvider,
     referenceData: async () => ({ travelMatrix: null, weather: null }),
     now: () => Date.UTC(2026, 0, 1),
+    // T-A2-F2: supplied empty profile store so profile NO_DATA cannot
+    // mask the missing-checkIns semantics under test (MF-01/MF-06).
+    profiles: new InMemoryMemberProfileRepository(),
     ...(checkIns === undefined ? {} : { checkIns }),
   };
 

@@ -1902,3 +1902,72 @@ the test harness only; production still composes the Prisma repository.
   flagged for a future task.
 - **Human review status:** Pending reviewer approval. No push, merge or tag was
   performed; work stays on `phase-b-implementation`.
+
+## 2026-12-25 - Phase B T-A2-F2: missing MemberProfileRepository is NO_DATA, not []
+
+- **Tool:** Cursor (Grok Build agent, claude-opus-5-5) in the IDE, no browser session.
+- **Asked for:** Fix the same-class ambiguity T-A2-F1 flagged for interests, on
+  `phase-b-implementation` (HEAD `55ad47c` T-A2-F1 over `10738e8` T-A2 over `d27a662`
+  T-A1): an absent `MemberProfileRepository` must yield the established `NO_DATA`
+  result, never a successful empty interests list. Pre-existing unstaged deletions
+  and untracked files preserved untouched.
+- **Original behavior / root cause:** `agent.composition.ts` wired
+  `findInterests: async (userId) => profiles === undefined ? [] : profiles.findInterests(userId)`.
+  That conflates "no repository was supplied" with "the repository was queried and
+  the member has no recorded interests" (both implementations document `[]` as the
+  successful no-row empty state). The Agent was told a member had no interests when
+  profile data was in fact unavailable.
+- **Call-graph findings:** Production HTTP supplies the repository
+  (`agent.module.ts` injects `MEMBER_PROFILE_REPOSITORY` from `ProfileModule` into
+  `AGENT_LOOP_FOR` and passes `profiles` to `buildAgentLoop`). The offline CLI
+  (`src/cli/agent-run.cli.ts`) omits it by design (files + synthetic `cli-*`
+  identities, no session/user database; interests come from the request fixture
+  in its prompt, and `get_profile` is forbidden there). Test harnesses in
+  `agent.composition.context.spec.ts`, `agent.composition.validate-plan.spec.ts`,
+  `agent.composition.visited-places.spec.ts`, and
+  `agent.composition.missing-checkins.spec.ts` (MF, since T-A2-F1) also omitted it
+  while dispatching `get_profile`. The tool already resolves aliases before calling
+  `findInterests(targetUserId)` and maps any thrown error to `NO_DATA`, so no
+  contract change was needed.
+- **Decision (T-A2-F1 principle, Option B):** Keep `profiles` optional only because
+  offline/test compositions genuinely lack persisted profile data; when absent,
+  throw so the tool returns `NO_DATA` — never a fake empty repository, and the CLI
+  is not connected to a database for this task. A supplied repository returning no
+  row still yields `ok` with `interests: []` per its documented contract.
+- **Changed:** `apps/api/src/agent/http/agent.composition.ts` (`findInterests`
+  throws "Profile data is unavailable: no member profile repository was supplied
+  to this composition." when `profiles` is undefined; JSDoc updated),
+  `apps/api/src/agent/http/agent.composition.missing-profiles.spec.ts` (new
+  PF-01..PF-09), and the four existing composition/VP/MF harnesses above now supply
+  a real `InMemoryMemberProfileRepository` (the successful-empty case their
+  assertions intend; MF harness supplies it so profile NO_DATA cannot mask
+  missing-checkIns semantics). `AI-LOG.md` (this entry). No profile storage,
+  schema, prompt, scoring, validator, or repository implementation changed.
+- **Tests:** PF-01 member with interests receives them; PF-02 supplied empty
+  repository -> `ok` + `[]`; PF-03 missing repository -> `NO_DATA` (never `ok`);
+  PF-04 repository throw -> `NO_DATA`; PF-05 two-member isolation; PF-06 alias `m1`
+  resolves to `u2` and repository queried with `u2` only (spy); PF-07 unknown/raw-ID
+  alias -> `NOT_AUTHORIZED` and repository never queried; PF-08 HTTP wiring in
+  `agent.module.ts`; PF-09 CLI-shaped composition (no repository) -> `NO_DATA`.
+- **Red phase (executed before the fix):**
+  `npx vitest run src/agent/http/agent.composition.missing-profiles.spec.ts` in
+  `apps/api` -> FAIL, exit 1: 2 failed / 7 passed. PF-03 and PF-09 returned
+  `ok: true` (with `interests: []`) instead of `NO_DATA` — the exact defect,
+  reproduced through the real registry. PF-01/02/04/05/06/07/08 passed pre-fix as
+  expected (unchanged paths).
+- **Green phase (executed after the fix):** PF spec + MF spec + VP spec +
+  `get-profile.tool.spec.ts` + both composition specs -> PASS, 6 files / 83 tests,
+  exit 0. Wider run `npx vitest run src/agent/tools/ src/agent/http/ src/check-ins/
+  src/cli/ src/profile/` -> PASS, 28 files / 321 tests, exit 0.
+- **Other checks (executed):** `npm run typecheck --workspace=api` -> PASS (exit 0);
+  `npx oxlint --type-aware` on the six touched TS files -> PASS (exit 0);
+  `npx prettier --check` on the same files -> PASS (exit 0). No database used.
+- **Not run:** Database-backed integration/e2e suites (incl.
+  `test/profile/profile.e2e-spec.ts`) and the full repository suite — NOT RUN
+  (only the suites above were executed for this task).
+- **Remaining limitations:** The offline CLI now honestly answers `NO_DATA` if its
+  model calls `get_profile` (already forbidden by its prompt). Both optional
+  profile/check-in dependencies now share the T-A2-F1/F2 semantics; no other
+  optional dependency was changed.
+- **Human review status:** Pending reviewer approval. No push, merge or tag was
+  performed; work stays on `phase-b-implementation`.

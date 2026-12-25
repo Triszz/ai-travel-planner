@@ -10,6 +10,7 @@ import { InMemoryGroupStore } from '../../groups/in-memory-group.store.js';
 import { InMemoryPlaceRepository } from '../../places/repositories/in-memory/in-memory-place.repository.js';
 import type { PrismaClientSource } from '../../places/repositories/prisma-client.js';
 import type { PlanValidator } from '../../plans/domain/plan-validator.js';
+import { InMemoryMemberProfileRepository } from '../../profile/in-memory-member-profile.repository.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { buildToolRegistry } from './agent.composition.js';
 
@@ -91,6 +92,9 @@ async function harness(
       referenceData: async () => ({ travelMatrix: null, weather: null }),
       now: () => Date.UTC(2026, 0, 1),
       checkIns,
+      // T-A2-F2: supplied empty profile store so interests do not mask
+      // the visited-place semantics under test.
+      profiles: new InMemoryMemberProfileRepository(),
     },
     created.id,
   );

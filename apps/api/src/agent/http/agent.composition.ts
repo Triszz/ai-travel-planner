@@ -96,11 +96,17 @@ export interface AgentDependencies {
   readonly referenceData: () => Promise<AgentReferenceData>;
   readonly now: () => number;
   /**
-   * The member profile store.
+   * The member profile store (T-A2-F2).
    *
-   * Optional so direct callers (unit tests, the CLI) keep working without it;
-   * the HTTP composition always passes it, and the tool then reads the same
-   * persisted interests the profile API writes.
+   * Optional only because some compositions legitimately have no persisted
+   * profile data (the offline CLI runs from files with synthetic `cli-*`
+   * identities; unit tests build registries without a database). Absence
+   * means profile data is **unavailable**, never "the member has no
+   * interests": `get_profile` then answers `NO_DATA`, exactly as it does for
+   * a repository failure (T-A2-F1 semantics). The HTTP composition always
+   * passes the Prisma-backed store, so production `get_profile` returns the
+   * same persisted interests the profile API writes, and a successful empty
+   * query is `[]`.
    */
   readonly profiles?: MemberProfileRepository;
   /**
@@ -306,9 +312,25 @@ export function buildToolRegistry(
       // budget.
       findIndividualAmountVnd: async (context) => context.amountVnd ?? null,
       // The member's persisted interests, read through the same store the
-      // profile API writes.
-      findInterests: async (userId) =>
-        profiles === undefined ? [] : profiles.findInterests(userId),
+      // profile API writes. `userId` here is already the alias-resolved
+      // target, and the repository filters by that member; the interface
+      // only ever exposes interests, never a name, email or hash.
+      //
+      // T-A2-F2: a composition without a profile store (the offline CLI,
+      // unit-test harnesses) has *unavailable* profile data, not a member
+      // with no interests. Throwing here reaches the tool's established
+      // `NO_DATA` boundary — the same answer as a repository failure —
+      // instead of falsely reporting `ok` with `interests: []`. A supplied
+      // repository returning no row still yields `[]` (ok), per its contract.
+      findInterests: async (userId) => {
+        if (profiles === undefined) {
+          throw new Error(
+            'Profile data is unavailable: no member profile repository was supplied to this composition.',
+          );
+        }
+
+        return profiles.findInterests(userId);
+      },
       // T-A2 / B-F4-001: the member's persisted check-ins, projected to
       // place IDs only. `userId` here is already the alias-resolved target
       // (the tool resolves `me`/`m1`… before calling), and the repository

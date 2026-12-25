@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { InMemoryCheckInRepository } from '../../check-ins/in-memory-check-in.repository.js';
+import { InMemoryMemberProfileRepository } from '../../profile/in-memory-member-profile.repository.js';
 import { InMemoryGroupStore } from '../../groups/in-memory-group.store.js';
 import { InMemoryPlaceRepository } from '../../places/repositories/in-memory/in-memory-place.repository.js';
 import { buildOpeningHours } from '../../places/domain/opening-hours.js';
@@ -168,6 +169,9 @@ async function harness(
       // T-A2-F1: a supplied (empty) repository is the successful-empty case;
       // omitting it is NO_DATA (see agent.composition.missing-checkins.spec.ts).
       checkIns: new InMemoryCheckInRepository(),
+      // T-A2-F2: a supplied (empty) profile repository is the successful-empty
+      // case; omitting it is NO_DATA (see agent.composition.missing-profiles.spec.ts).
+      profiles: new InMemoryMemberProfileRepository(),
     },
     options.individual === true ? null : created.id,
   );
