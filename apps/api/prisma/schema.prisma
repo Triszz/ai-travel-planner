@@ -760,7 +760,6 @@ model CandidateShortlist {
   group           Group?              @relation(fields: [groupId], references: [id], onDelete: SetNull)
   items           CandidateItem[]
   boundPlans      Plan[]
-  budgetAccount   BudgetAccount?      @relation("BudgetAccountShortlist")
   idempotencyKeys IdempotencyRecord[]
 
   @@index([ownerId, createdAt])
@@ -815,10 +814,10 @@ model BudgetAccount {
   updatedAt        DateTime @updatedAt
 
   run              PlanningRun         @relation("BudgetAccountRun", fields: [logicalRunId], references: [id], onDelete: Cascade, map: "BudgetAccount_logicalRunId_run_fkey")
-  shortlist        CandidateShortlist? @relation("BudgetAccountShortlist", fields: [logicalRunId], references: [runId], onDelete: Cascade, map: "BudgetAccount_logicalRunId_shortlist_fkey")
   reservations     BudgetReservation[]
   executionWindows ExecutionWindow[]
   attempts         ExecutionAttempt[]  @relation("ExecutionAttemptAccount")
+  operations       IdempotencyOperation[]
 }
 
 /// C2-A: one atomic tool-call reservation. A reservation is charged when
@@ -881,6 +880,7 @@ model ExecutionAttempt {
   workerId         String
   /// Persistence vocabulary only: STARTED, SUCCEEDED, FAILED, EXPIRED.
   status           String   @default("STARTED")
+  /// fencing token for the worker that owns this attempt
   idempotencyScope String?
   leaseExpiresAt   DateTime
   createdAt        DateTime @default(now())
@@ -895,6 +895,17 @@ model ExecutionAttempt {
 
 /// C2-A: durable idempotency primitive for future shortlist confirm/schedule
 /// endpoints. Does not reuse the existing in-memory Save idempotency store.
+model IdempotencyOperation {
+  logicalRunId  String
+  operationId   String
+  operationType String   @default("repair-round")
+  createdAt     DateTime @default(now())
+
+  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+
+  @@id([logicalRunId, operationId])
+  @@index([logicalRunId, operationType])
+}
 model IdempotencyRecord {
   /// JSON.stringify([ownerUserId, endpoint, idempotencyKey]).
   scope          String   @id
@@ -912,6 +923,8 @@ model IdempotencyRecord {
   /// Confirmed shortlist version or generated planId.
   resultRef      String?
   leaseExpiresAt DateTime
+  /// fencing token for the worker that owns this idempotency record
+  workerId       String?
   expiresAt      DateTime
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

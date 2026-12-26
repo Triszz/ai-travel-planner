@@ -228,6 +228,7 @@ export function toIdempotency(row: {
   responseBody: Prisma.JsonValue | null;
   resultRef: string | null;
   leaseExpiresAt: Date;
+  workerId: string | null;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -244,6 +245,7 @@ export function toIdempotency(row: {
     responseBody: row.responseBody,
     resultRef: row.resultRef,
     leaseExpiresAt: row.leaseExpiresAt,
+    workerId: row.workerId,
     expiresAt: row.expiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

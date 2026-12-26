@@ -6,11 +6,11 @@ import { CANDIDATE_ITEM_REPOSITORY } from './repositories/repository.tokens.js';
 import { CANDIDATE_SHORTLIST_REPOSITORY } from './repositories/repository.tokens.js';
 import { IDEMPOTENCY_REPOSITORY } from './repositories/repository.tokens.js';
 import type {
-  BudgetPersistenceRepository,
   CandidateItemRepository,
   CandidateShortlistRepository,
-  IdempotencyRepository,
 } from './repositories/repository.interfaces.js';
+import type { BudgetPersistenceRepository } from './repositories/budget-ledger.port.js';
+import type { IdempotencyRepository } from './repositories/idempotency.port.js';
 import { PrismaBudgetPersistenceRepository } from './repositories/prisma/prisma-budget.persistence.js';
 import { PrismaIdempotencyRepository } from './repositories/prisma/prisma-idempotency.repository.js';
 import {

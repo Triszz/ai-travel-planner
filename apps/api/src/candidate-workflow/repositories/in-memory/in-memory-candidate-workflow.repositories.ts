@@ -1,4 +1,7 @@
 import {
+  BUDGET_LIMITS,
+  InvalidLedgerRequestError,
+  BudgetLimitError,
   IdempotencyFingerprintConflictError,
   ShortlistVersionConflictError,
   WorkerFenceError,
@@ -16,7 +19,9 @@ import {
   type NewCandidateItem,
   type NewCandidateShortlist,
   type NewIdempotencyRecord,
+  type BudgetSnapshot,
   type RepairRoundRequest,
+  type RepairRoundResult,
   type ReservationFinalization,
   type ReservationRequest,
   type ReservationResult,
@@ -24,11 +29,11 @@ import {
   type ShortlistStateUpdate,
 } from '../../persistence.types.js';
 import type {
-  BudgetPersistenceRepository,
   CandidateItemRepository,
   CandidateShortlistRepository,
-  IdempotencyRepository,
 } from '../repository.interfaces.js';
+import type { BudgetPersistenceRepository } from '../budget-ledger.port.js';
+import type { IdempotencyRepository } from '../idempotency.port.js';
 import { idempotencyScope } from '../prisma/prisma-mappers.js';
 
 /// In-memory states mirroring the unique constraints of the PostgreSQL schema.
@@ -41,6 +46,7 @@ export interface CandidateWorkflowMemoryStore {
   windows: Map<string, ExecutionWindowRecord>;
   attempts: Map<string, ExecutionAttemptRecord>;
   idempotency: Map<string, IdempotencyRecord>;
+  operations: Map<string, { logicalRunId: string; operationId: string }>;
 }
 
 export function createCandidateWorkflowMemoryStore(): CandidateWorkflowMemoryStore {
@@ -52,6 +58,7 @@ export function createCandidateWorkflowMemoryStore(): CandidateWorkflowMemorySto
     windows: new Map(),
     attempts: new Map(),
     idempotency: new Map(),
+    operations: new Map(),
   };
 }
 
@@ -240,14 +247,36 @@ export class InMemoryCandidateItemRepository implements CandidateItemRepository 
   }
 }
 
+function assertDomain(input: {
+  stage: string;
+  attempt: number;
+  reservedMs?: number;
+}) {
+  if (!['COLLECTION', 'SCHEDULE'].includes(input.stage)) {
+    throw new InvalidLedgerRequestError(`unknown stage ${input.stage}`);
+  }
+  if (!Number.isInteger(input.attempt) || input.attempt < 0) {
+    throw new InvalidLedgerRequestError(
+      'attempt must be a non-negative integer',
+    );
+  }
+  if (
+    input.reservedMs !== undefined &&
+    (!Number.isInteger(input.reservedMs) ||
+      input.reservedMs <= 0 ||
+      input.reservedMs > BUDGET_LIMITS.MAX_ACTIVE_MS)
+  ) {
+    throw new InvalidLedgerRequestError('reservedMs out of range');
+  }
+}
+
 export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRepository {
   constructor(private readonly store: CandidateWorkflowMemoryStore) {}
 
   async getOrCreateAccount(logicalRunId: string): Promise<BudgetAccountRecord> {
-    let row = this.store.accounts.get(logicalRunId);
-    if (!row) {
+    if (!this.store.accounts.has(logicalRunId)) {
       const now = new Date();
-      row = {
+      this.store.accounts.set(logicalRunId, {
         logicalRunId,
         toolCallsUsed: 0,
         repairRoundsUsed: 0,
@@ -257,10 +286,9 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         status: 'ACTIVE',
         createdAt: now,
         updatedAt: now,
-      };
-      this.store.accounts.set(logicalRunId, clone(row));
+      });
     }
-    return clone(row);
+    return clone(this.store.accounts.get(logicalRunId)!);
   }
 
   async lockAccount(
@@ -271,10 +299,97 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     return row ? clone(row) : null;
   }
 
+  async inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T> {
+    return work(this.store);
+  }
+
+  async recoverExpiredLeases(
+    input: ExpiredLeaseRecovery,
+  ): Promise<BudgetAccountRecord> {
+    const account = await this.getOrCreateAccount(input.logicalRunId);
+    let charge = 0;
+    for (const w of this.store.windows.values()) {
+      if (
+        w.logicalRunId === input.logicalRunId &&
+        w.status === 'OPEN' &&
+        w.leaseExpiresAt <= input.now
+      ) {
+        w.status = 'EXPIRED';
+        charge += w.reservedMs;
+      }
+    }
+    for (const r of this.store.reservations.values()) {
+      if (
+        r.logicalRunId === input.logicalRunId &&
+        r.status === 'RESERVED' &&
+        r.leaseExpiresAt <= input.now
+      ) {
+        r.status = 'FINALIZED';
+        r.outcome = 'interrupted';
+      }
+    }
+    for (const a of this.store.attempts.values()) {
+      if (
+        a.logicalRunId === input.logicalRunId &&
+        a.status === 'STARTED' &&
+        a.leaseExpiresAt <= input.now
+      ) {
+        a.status = 'EXPIRED';
+      }
+    }
+    if (charge > 0) {
+      account.activeMsUsed += charge;
+      account.updatedAt = new Date();
+      this.store.accounts.set(account.logicalRunId, clone(account));
+    }
+    return clone(account);
+  }
+
+  async snapshot(logicalRunId: string): Promise<BudgetSnapshot | null> {
+    if (!this.store.accounts.has(logicalRunId)) return null;
+    const account = await this.recoverExpiredLeases({
+      logicalRunId,
+      now: new Date(),
+    });
+    const reservedToolCalls = [...this.store.reservations.values()].filter(
+      (r) => r.logicalRunId === logicalRunId && r.status === 'RESERVED',
+    ).length;
+    const reservedActiveMs = [...this.store.windows.values()]
+      .filter((w) => w.logicalRunId === logicalRunId && w.status === 'OPEN')
+      .reduce((sum, w) => sum + w.reservedMs, 0);
+    return {
+      account,
+      reservedToolCalls,
+      reservedActiveMs,
+      remainingToolCalls: Math.max(
+        0,
+        BUDGET_LIMITS.MAX_TOOL_CALLS -
+          account.toolCallsUsed -
+          reservedToolCalls,
+      ),
+      remainingRepairRounds: Math.max(
+        0,
+        BUDGET_LIMITS.MAX_REPAIR_ROUNDS - account.repairRoundsUsed,
+      ),
+      remainingActiveMs: Math.max(
+        0,
+        BUDGET_LIMITS.MAX_ACTIVE_MS - account.activeMsUsed - reservedActiveMs,
+      ),
+    };
+  }
+
   async reserveToolCall(
     request: ReservationRequest,
   ): Promise<ReservationResult> {
-    const account = await this.getOrCreateAccount(request.logicalRunId);
+    assertDomain(request);
+    if (request.seq !== undefined && request.seq < 1)
+      throw new InvalidLedgerRequestError('seq must be positive');
+    if (request.leaseExpiresAt.getTime() <= Date.now())
+      throw new InvalidLedgerRequestError('lease must be in the future');
+    const account = await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now: new Date(),
+    });
     const attempt = [...this.store.attempts.values()].find(
       (a) =>
         a.logicalRunId === request.logicalRunId &&
@@ -284,30 +399,48 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     if (
       !attempt ||
       attempt.workerId !== request.workerId ||
+      attempt.status !== 'STARTED' ||
       attempt.leaseExpiresAt <= new Date()
     ) {
       throw new WorkerFenceError('Reservation worker is not the current owner');
     }
-    const seq = request.windowSeq ?? account.nextToolSeq;
-    const duplicate = [...this.store.reservations.values()].some(
-      (r) =>
-        r.logicalRunId === request.logicalRunId &&
-        r.stage === request.stage &&
-        r.attempt === request.attempt &&
-        r.seq === seq,
-    );
-    if (duplicate) {
+    const reservedCalls = [...this.store.reservations.values()].filter(
+      (r) => r.logicalRunId === request.logicalRunId && r.status === 'RESERVED',
+    ).length;
+    if (account.toolCallsUsed + reservedCalls >= BUDGET_LIMITS.MAX_TOOL_CALLS) {
+      throw new BudgetLimitError(
+        'tool-calls',
+        'Tool-call budget exhausted (12)',
+      );
+    }
+    const reservedMs = [...this.store.windows.values()]
+      .filter(
+        (w) => w.logicalRunId === request.logicalRunId && w.status === 'OPEN',
+      )
+      .reduce((sum, w) => sum + w.reservedMs, 0);
+    if (
+      account.activeMsUsed + reservedMs + request.reservedMs >
+      BUDGET_LIMITS.MAX_ACTIVE_MS
+    ) {
+      throw new BudgetLimitError(
+        'active-ms',
+        'Active execution budget exhausted (90000 ms)',
+      );
+    }
+    const seq = request.seq ?? account.nextToolSeq;
+    const windowSeq = request.windowSeq ?? account.nextWindowSeq;
+    if (
+      [...this.store.reservations.values()].some(
+        (r) =>
+          r.logicalRunId === request.logicalRunId &&
+          r.stage === request.stage &&
+          r.attempt === request.attempt &&
+          r.seq === seq,
+      )
+    ) {
       throw new WorkerFenceError('Duplicate logical reservation identity');
     }
     const now = new Date();
-    const updatedAccount: BudgetAccountRecord = {
-      ...account,
-      toolCallsUsed: account.toolCallsUsed + 1,
-      activeMsUsed: account.activeMsUsed + request.reservedMs,
-      nextToolSeq: account.nextToolSeq + 1,
-      nextWindowSeq: account.nextWindowSeq + 1,
-      updatedAt: now,
-    };
     const reservation: BudgetReservationRecord = {
       reservationId: crypto.randomUUID(),
       logicalRunId: request.logicalRunId,
@@ -326,13 +459,19 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
       logicalRunId: request.logicalRunId,
       stage: request.stage,
       attempt: request.attempt,
-      seq: request.windowSeq ?? account.nextWindowSeq,
+      seq: windowSeq,
       workerId: request.workerId,
       reservedMs: request.reservedMs,
       actualMs: null,
       status: 'OPEN',
       leaseExpiresAt: request.leaseExpiresAt,
       createdAt: now,
+      updatedAt: now,
+    };
+    const updatedAccount: BudgetAccountRecord = {
+      ...account,
+      nextToolSeq: account.nextToolSeq + 1,
+      nextWindowSeq: account.nextWindowSeq + 1,
       updatedAt: now,
     };
     this.store.accounts.set(updatedAccount.logicalRunId, clone(updatedAccount));
@@ -348,41 +487,30 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
   async finalizeReservation(
     input: ReservationFinalization,
   ): Promise<BudgetReservationRecord> {
+    await this.recoverExpiredLeases({
+      logicalRunId: input.logicalRunId,
+      now: new Date(),
+    });
     const reservation = this.store.reservations.get(input.reservationId);
+    if (!reservation || reservation.workerId !== input.workerId) {
+      throw new WorkerFenceError(
+        'Reservation worker does not match fencing token',
+      );
+    }
+    const attempt = [...this.store.attempts.values()].find(
+      (a) =>
+        a.logicalRunId === reservation.logicalRunId &&
+        a.stage === reservation.stage &&
+        a.attempt === reservation.attempt,
+    );
     if (
-      !reservation ||
-      reservation.workerId !== input.workerId ||
-      reservation.status !== 'RESERVED' ||
-      reservation.leaseExpiresAt <= new Date()
+      !attempt ||
+      attempt.workerId !== input.workerId ||
+      attempt.status !== 'STARTED' ||
+      attempt.leaseExpiresAt <= new Date()
     ) {
-      throw new WorkerFenceError('Stale worker cannot finalize reservation');
+      throw new WorkerFenceError('Fencing token superseded or expired');
     }
-    const latestAttempt = [...this.store.attempts.values()]
-      .filter(
-        (a) =>
-          a.logicalRunId === reservation.logicalRunId &&
-          a.stage === reservation.stage,
-      )
-      .sort((a, b) => b.attempt - a.attempt)[0];
-    if (
-      !latestAttempt ||
-      latestAttempt.workerId !== input.workerId ||
-      latestAttempt.attempt !== reservation.attempt
-    ) {
-      throw new WorkerFenceError('Fencing token superseded');
-    }
-    const reservedMs =
-      reservation.leaseExpiresAt.getTime() - reservation.createdAt.getTime();
-    if (input.actualMs > reservedMs) {
-      throw new WorkerFenceError('Actual active time exceeds reserved window');
-    }
-    const updated: BudgetReservationRecord = {
-      ...reservation,
-      status: 'FINALIZED',
-      outcome: input.outcome,
-      updatedAt: new Date(),
-    };
-    this.store.reservations.set(updated.reservationId, clone(updated));
     const window = [...this.store.windows.values()].find(
       (w) =>
         w.logicalRunId === reservation.logicalRunId &&
@@ -392,34 +520,94 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         w.workerId === input.workerId &&
         w.status === 'OPEN',
     );
-    if (window) {
-      window.status = 'CLOSED';
-      window.actualMs = input.actualMs;
+    if (reservation.status === 'FINALIZED') {
+      if (
+        reservation.outcome === input.outcome &&
+        window === undefined &&
+        [...this.store.windows.values()].some(
+          (w) =>
+            w.logicalRunId === reservation.logicalRunId &&
+            w.stage === reservation.stage &&
+            w.attempt === reservation.attempt &&
+            w.seq === reservation.seq &&
+            w.status === 'CLOSED' &&
+            w.actualMs === input.actualMs,
+        )
+      ) {
+        return clone(reservation);
+      }
+      throw new WorkerFenceError(
+        'Conflicting finalization of a settled reservation',
+      );
     }
+    if (reservation.status !== 'RESERVED' || !window) {
+      throw new WorkerFenceError('Reservation or window is no longer open');
+    }
+    if (input.actualMs > window.reservedMs) {
+      throw new WorkerFenceError('actualMs exceeds reserved window');
+    }
+    reservation.status = 'FINALIZED';
+    reservation.outcome = input.outcome;
+    reservation.updatedAt = new Date();
+    window.status = 'CLOSED';
+    window.actualMs = input.actualMs;
     const account = this.store.accounts.get(input.logicalRunId);
     if (account) {
-      account.activeMsUsed += input.actualMs - reservedMs;
+      account.activeMsUsed += input.actualMs;
+      account.updatedAt = new Date();
     }
-    return clone(updated);
+    return clone(reservation);
   }
 
   async incrementRepairRound(
     input: RepairRoundRequest,
-  ): Promise<BudgetAccountRecord> {
-    const account = this.store.accounts.get(input.logicalRunId);
-    if (!account) throw new WorkerFenceError('Budget account missing');
-    const attempt = [...this.store.attempts.values()].find(
-      (a) =>
-        a.logicalRunId === input.logicalRunId &&
-        a.stage === input.stage &&
-        a.attempt === input.attempt,
-    );
-    if (!attempt || attempt.workerId !== input.workerId) {
-      throw new WorkerFenceError('Fencing token superseded');
+  ): Promise<RepairRoundResult> {
+    const account = await this.recoverExpiredLeases({
+      logicalRunId: input.logicalRunId,
+      now: new Date(),
+    });
+    if (input.operationId !== undefined) {
+      const key = `${input.logicalRunId}:${input.operationId}`;
+      if (this.store.operations.has(key)) {
+        return { status: 'duplicate', account: clone(account) };
+      }
+    }
+    if (
+      input.stage !== undefined ||
+      input.attempt !== undefined ||
+      input.workerId !== undefined
+    ) {
+      const attempt = [...this.store.attempts.values()].find(
+        (a) =>
+          a.logicalRunId === input.logicalRunId &&
+          a.stage === (input.stage ?? 'COLLECTION') &&
+          a.attempt === (input.attempt ?? 0),
+      );
+      if (
+        !attempt ||
+        attempt.workerId !== input.workerId ||
+        attempt.status !== 'STARTED' ||
+        attempt.leaseExpiresAt <= new Date()
+      ) {
+        return {
+          status: 'invalid-ownership-or-state',
+          account: clone(account),
+        };
+      }
+    }
+    if (account.repairRoundsUsed >= BUDGET_LIMITS.MAX_REPAIR_ROUNDS) {
+      return { status: 'limit-reached', account: clone(account) };
     }
     account.repairRoundsUsed += 1;
     account.updatedAt = new Date();
-    return clone(account);
+    if (input.operationId !== undefined) {
+      this.store.operations.set(`${input.logicalRunId}:${input.operationId}`, {
+        logicalRunId: input.logicalRunId,
+        operationId: input.operationId,
+      });
+    }
+    this.store.accounts.set(account.logicalRunId, clone(account));
+    return { status: 'accepted', account: clone(account) };
   }
 
   async createAttempt(input: {
@@ -430,6 +618,7 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     idempotencyScope?: string | null;
     leaseExpiresAt: Date;
   }): Promise<ExecutionAttemptRecord> {
+    assertDomain(input);
     if (
       [...this.store.attempts.values()].some(
         (a) =>
@@ -456,68 +645,21 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     this.store.attempts.set(row.id, clone(row));
     return clone(row);
   }
-
-  async recoverExpiredLeases(input: ExpiredLeaseRecovery): Promise<{
-    reservations: BudgetReservationRecord[];
-    windows: ExecutionWindowRecord[];
-    attempts: ExecutionAttemptRecord[];
-  }> {
-    const reservations: BudgetReservationRecord[] = [];
-    for (const r of this.store.reservations.values()) {
-      if (
-        r.logicalRunId === input.logicalRunId &&
-        r.status === 'RESERVED' &&
-        r.leaseExpiresAt <= input.now &&
-        r.workerId === input.workerId
-      ) {
-        r.status = 'EXPIRED';
-        r.outcome = 'interrupted';
-        reservations.push(clone(r));
-      }
-    }
-    const windows: ExecutionWindowRecord[] = [];
-    for (const w of this.store.windows.values()) {
-      if (
-        w.logicalRunId === input.logicalRunId &&
-        w.status === 'OPEN' &&
-        w.leaseExpiresAt <= input.now &&
-        w.workerId === input.workerId
-      ) {
-        w.status = 'EXPIRED';
-        windows.push(clone(w));
-      }
-    }
-    const attempts: ExecutionAttemptRecord[] = [];
-    for (const a of this.store.attempts.values()) {
-      if (
-        a.logicalRunId === input.logicalRunId &&
-        a.status === 'STARTED' &&
-        a.leaseExpiresAt <= input.now &&
-        a.workerId === input.workerId &&
-        a.idempotencyScope === input.recoveryWorkerId
-      ) {
-        a.status = 'EXPIRED';
-        attempts.push(clone(a));
-      }
-    }
-    const account = this.store.accounts.get(input.logicalRunId);
-    if (account) {
-      account.activeMsUsed += windows.reduce((sum, w) => sum + w.reservedMs, 0);
-    }
-    return { reservations, windows, attempts };
-  }
 }
-
 export class InMemoryIdempotencyRepository implements IdempotencyRepository {
   constructor(private readonly store: CandidateWorkflowMemoryStore) {}
 
-  async claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord | null> {
+  async claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord> {
     const scope = idempotencyScope(
       input.ownerId,
       input.endpoint,
       input.idempotencyKey,
     );
-    if (this.store.idempotency.has(scope)) return null;
+    const existing = this.store.idempotency.get(scope);
+    if (existing) {
+      const found = await this.assertFingerprint(scope, input.fingerprint);
+      return found;
+    }
     const now = new Date();
     const row: IdempotencyRecord = {
       scope,
@@ -531,6 +673,7 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
       responseBody: null,
       resultRef: null,
       leaseExpiresAt: input.leaseExpiresAt,
+      workerId: input.workerId,
       expiresAt: input.expiresAt,
       createdAt: now,
       updatedAt: now,
@@ -538,7 +681,6 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     this.store.idempotency.set(scope, clone(row));
     return clone(row);
   }
-
   async findByScope(scope: string): Promise<IdempotencyRecord | null> {
     const row = this.store.idempotency.get(scope);
     return row ? clone(row) : null;
@@ -567,6 +709,23 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     const row = this.store.idempotency.get(input.scope);
     if (!row)
       throw new Error(`Idempotency record does not exist: ${input.scope}`);
+    if (row.workerId !== input.workerId) {
+      throw new WorkerFenceError('Idempotency worker token does not match');
+    }
+    if (row.status === 'completed') {
+      if (
+        row.responseStatus === input.responseStatus &&
+        JSON.stringify(row.responseBody) ===
+          JSON.stringify(input.responseBody) &&
+        row.resultRef === (input.resultRef ?? null)
+      ) {
+        return clone(row);
+      }
+      throw new WorkerFenceError('Conflicting completion of a settled record');
+    }
+    if (row.status !== 'in-progress' || row.leaseExpiresAt <= new Date()) {
+      throw new WorkerFenceError('Idempotency lease expired before completion');
+    }
     const updated: IdempotencyRecord = {
       ...row,
       status: 'completed',
@@ -579,10 +738,10 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     this.store.idempotency.set(input.scope, clone(updated));
     return clone(updated);
   }
-
   async reclaimExpiredLease(
     scope: string,
     newLeaseExpiresAt: Date,
+    workerId: string,
   ): Promise<IdempotencyRecord | null> {
     const row = this.store.idempotency.get(scope);
     if (!row || row.status === 'completed' || row.leaseExpiresAt > new Date()) {
@@ -591,6 +750,7 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     const updated: IdempotencyRecord = {
       ...row,
       status: 'in-progress',
+      workerId,
       leaseExpiresAt: newLeaseExpiresAt,
       updatedAt: new Date(),
     };

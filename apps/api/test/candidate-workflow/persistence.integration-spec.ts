@@ -91,6 +91,9 @@ describe.skipIf(prisma === null)(
     }
 
     async function cleanup() {
+      await client().budgetAccount.deleteMany({
+        where: { logicalRunId: { startsWith: 'c2a-run-' } },
+      });
       await client().idempotencyRecord.deleteMany({
         where: { ownerId: { startsWith: 'c2a-user-' } },
       });
@@ -104,6 +107,15 @@ describe.skipIf(prisma === null)(
         await client().plan.deleteMany({ where: { id: { in: ids } } });
       }
       if (createdRunIds.length > 0) {
+        await client().idempotencyOperation.deleteMany({
+          where: { logicalRunId: { in: createdRunIds } },
+        });
+        await client().candidateShortlist.deleteMany({
+          where: { runId: { in: createdRunIds } },
+        });
+        await client().budgetAccount.deleteMany({
+          where: { logicalRunId: { in: createdRunIds } },
+        });
         await client().planningRun.deleteMany({
           where: { id: { in: createdRunIds.splice(0) } },
         });
@@ -118,7 +130,6 @@ describe.skipIf(prisma === null)(
         secondClient = null;
       }
     }
-
     beforeAll(async () => {
       // Confirm the migration is recorded and all seven tables exist.
       const applied = await client().$queryRaw<
@@ -139,8 +150,11 @@ describe.skipIf(prisma === null)(
       expect(tables).toHaveLength(7);
     });
 
-    afterAll(async () => {
+    afterEach(async () => {
       await cleanup();
+    });
+
+    afterAll(async () => {
       await client().$disconnect();
     });
 
@@ -396,9 +410,8 @@ describe.skipIf(prisma === null)(
         groupId: null,
         status: 'COLLECTING',
       });
-      const account = await budget.getOrCreateAccount(runId);
-      expect(account.toolCallsUsed).toBe(0);
-      const lease = new Date(Date.now() + 600_000);
+      await budget.getOrCreateAccount(runId);
+      const lease = new Date(Date.now() + 86_400_000);
       await budget.createAttempt({
         logicalRunId: runId,
         stage: 'COLLECTION',
@@ -407,7 +420,7 @@ describe.skipIf(prisma === null)(
         leaseExpiresAt: lease,
       });
       const other = second()();
-
+      const budgetB = new PrismaBudgetPersistenceRepository(second());
       const request = {
         logicalRunId: runId,
         stage: 'COLLECTION',
@@ -416,32 +429,24 @@ describe.skipIf(prisma === null)(
         leaseExpiresAt: lease,
         reservedMs: 9_000,
       };
-
-      // A holds BudgetAccount FOR UPDATE while B blocks on the same account.
-      // Both calls run on the same client through $transaction; Prisma's
-      // interactive transaction queue serializes them on the account row.
-      let bFinished = false;
-      const firstWork = budget.reserveToolCall(request, client());
-      const secondWork = (async () => {
-        const result = await budget.reserveToolCall(request, client());
-        bFinished = true;
-        return result;
-      })();
+      // Independent PostgreSQL backends contend on the same BudgetAccount row.
       const [firstResult, secondResult] = await Promise.all([
-        firstWork,
-        secondWork,
+        budget.reserveToolCall(request),
+        budgetB.reserveToolCall(request),
       ]);
-      expect(bFinished).toBe(true);
       expect(firstResult.reservation.seq).not.toBe(
         secondResult.reservation.seq,
       );
       const finalAccount = await budget.lockAccount(client(), runId);
-      expect(finalAccount?.toolCallsUsed).toBe(2);
-      expect(finalAccount?.activeMsUsed).toBe(18_000);
+      expect(finalAccount?.toolCallsUsed).toBe(0);
       expect(finalAccount?.nextToolSeq).toBe(3);
+      expect(finalAccount?.nextWindowSeq).toBe(3);
+      const snapshot = await budget.snapshot(runId);
+      expect(snapshot?.reservedToolCalls).toBe(2);
+      expect(snapshot?.reservedActiveMs).toBe(18_000);
 
       await expect(
-        budget.reserveToolCall({ ...request, windowSeq: 1 }),
+        budget.reserveToolCall({ ...request, seq: 1, windowSeq: 1 }),
       ).rejects.toBeInstanceOf(WorkerFenceError);
       expect(
         await client().budgetReservation.count({
@@ -451,7 +456,6 @@ describe.skipIf(prisma === null)(
       await other.$disconnect();
       await client().candidateShortlist.deleteMany({ where: { runId } });
     });
-
     it('12. prevents a stale worker from finalizing a newer fencing token', async () => {
       const ownerId = await createUser();
       const runId = await createRun(ownerId);
@@ -478,6 +482,15 @@ describe.skipIf(prisma === null)(
         leaseExpiresAt: lease,
         reservedMs: 9_000,
       });
+      const settled = await budget.finalizeReservation({
+        logicalRunId: runId,
+        reservationId: reserved.reservation.reservationId,
+        workerId: 'worker-A',
+        outcome: 'ok',
+        actualMs: 1_000,
+      });
+      expect(settled.status).toBe('FINALIZED');
+      expect((await budget.snapshot(runId))?.account.activeMsUsed).toBe(1_000);
       await budget.createAttempt({
         logicalRunId: runId,
         stage: 'COLLECTION',
@@ -485,22 +498,24 @@ describe.skipIf(prisma === null)(
         workerId: 'worker-B',
         leaseExpiresAt: lease,
       });
-      // Stale worker-A cannot settle while worker-B holds the newer token.
+      // Stale worker-A cannot finalize a reservation under the newer token.
+      const next = await budget.reserveToolCall({
+        logicalRunId: runId,
+        stage: 'COLLECTION',
+        attempt: 1,
+        workerId: 'worker-B',
+        leaseExpiresAt: lease,
+        reservedMs: 9_000,
+      });
       await expect(
         budget.finalizeReservation({
           logicalRunId: runId,
-          reservationId: reserved.reservation.reservationId,
+          reservationId: next.reservation.reservationId,
           workerId: 'worker-A',
           outcome: 'ok',
           actualMs: 1_000,
         }),
       ).rejects.toBeInstanceOf(WorkerFenceError);
-      const row = await client().budgetReservation.findUnique({
-        where: { reservationId: reserved.reservation.reservationId },
-      });
-      expect(row?.status).toBe('RESERVED');
-      // Current worker-B also cannot finalize a reservation created under a
-      // different fencing token (reservations are bound to their workerId).
       await expect(
         budget.finalizeReservation({
           logicalRunId: runId,
@@ -510,36 +525,15 @@ describe.skipIf(prisma === null)(
           actualMs: 1_000,
         }),
       ).rejects.toBeInstanceOf(WorkerFenceError);
-      // Cleanly settle via a reservation owned by the current fencing token.
-      const fresh = await budget.reserveToolCall({
-        logicalRunId: runId,
-        stage: 'COLLECTION',
-        attempt: 1,
-        workerId: 'worker-B',
-        leaseExpiresAt: lease,
-        reservedMs: 9_000,
-      });
-      await client().executionAttempt.update({
-        where: {
-          logicalRunId_stage_attempt: {
-            logicalRunId: runId,
-            stage: 'COLLECTION',
-            attempt: 0,
-          },
-        },
-        data: { status: 'EXPIRED' },
-      });
-      const finalized = await budget.finalizeReservation({
-        logicalRunId: runId,
-        reservationId: fresh.reservation.reservationId,
-        workerId: 'worker-B',
-        outcome: 'ok',
-        actualMs: 1_000,
-      });
-      expect(finalized.status).toBe('FINALIZED');
+      expect(
+        (
+          await client().budgetReservation.findUnique({
+            where: { reservationId: next.reservation.reservationId },
+          })
+        )?.status,
+      ).toBe('RESERVED');
       await client().candidateShortlist.deleteMany({ where: { runId } });
     });
-
     it('13-14. enforces one durable IdempotencyRecord per scope and detects fingerprint conflicts', async () => {
       const ownerId = await createUser();
       const runId = await createRun(ownerId);
@@ -560,28 +554,32 @@ describe.skipIf(prisma === null)(
         endpoint,
         idempotencyKey: key,
         runId,
+        workerId: 'worker-A',
         fingerprint: { runId, version: 2 },
         leaseExpiresAt: lease,
         expiresAt: expires,
       };
       const other = second()();
       const idemB = new PrismaIdempotencyRepository(second());
-      const results = await Promise.allSettled([
-        idempotency.claim(input),
-        idemB.claim(input),
-      ]);
-      expect(
-        results.filter((r) => r.status === 'fulfilled' && r.value !== null),
-      ).toHaveLength(1);
-      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+      const first = await idempotency.claim(input);
+      const claimedByB = await idemB.claim({ ...input, workerId: 'worker-B' });
+      expect(first.scope).toBe(scope);
+      expect(claimedByB.scope).toBe(scope);
+      expect(first.workerId).toBe('worker-A');
+      expect(claimedByB.workerId).toBe('worker-A');
+      await expect(idempotency.claim(input)).resolves.toMatchObject({ scope });
+      await expect(
+        idemB.claim({ ...input, fingerprint: { runId, version: 4 } }),
+      ).rejects.toThrow(/fingerprint conflict/i);
       expect(await client().idempotencyRecord.count({ where: { scope } })).toBe(
         1,
       );
       await expect(
-        idempotency.assertFingerprint(scope, { runId, version: 3 }),
+        idempotency.assertFingerprint(scope, { runId, version: 4 }),
       ).rejects.toThrow(/fingerprint conflict/i);
       const completed = await idempotency.complete({
         scope,
+        workerId: 'worker-A',
         responseStatus: 200,
         responseBody: { status: 'CONFIRMED' },
         resultRef: '2',
@@ -620,31 +618,30 @@ describe.skipIf(prisma === null)(
         leaseExpiresAt: expired,
         reservedMs: 9_000,
       });
+      // Simulate a crashed worker: reservation/window lease expired while
+      // its fencing attempt still has a live lease.
+      await client().executionWindow.updateMany({
+        where: { logicalRunId: runId, status: 'OPEN' },
+        data: { leaseExpiresAt: expired },
+      });
+      await client().budgetReservation.updateMany({
+        where: { logicalRunId: runId, status: 'RESERVED' },
+        data: { leaseExpiresAt: expired },
+      });
       // The reservation/window lease has expired while the attempt still
       // holds a live fencing token: a crash/interrupt between dispatch and
       // finalization is exactly what conservative recovery must settle.
-      await client().executionAttempt.update({
-        where: {
-          logicalRunId_stage_attempt: {
-            logicalRunId: runId,
-            stage: 'COLLECTION',
-            attempt: 0,
-          },
-        },
-        data: { idempotencyScope: 'recovery-worker' },
-      });
       const recovered = await budget.recoverExpiredLeases({
         logicalRunId: runId,
         now: new Date(Date.now() + 2_000),
-        workerId: 'stale-worker',
-        recoveryWorkerId: 'recovery-worker',
-        leaseExpiresAt: expired,
       });
-      expect(recovered.reservations).toHaveLength(1);
-      expect(recovered.windows).toHaveLength(1);
-      const account = await budget.lockAccount(client(), runId);
-      // Initially charged 9_000 on reservation; full-window charge adds 9_000.
-      expect(account?.activeMsUsed).toBe(18_000);
+      // Charged once on recovery: full 9_000 ms for the expired OPEN window.
+      expect(recovered.activeMsUsed).toBe(9_000);
+      const row = await client().budgetReservation.findUnique({
+        where: { reservationId: reserved.reservation.reservationId },
+      });
+      expect(row?.status).toBe('FINALIZED');
+      expect(row?.outcome).toBe('interrupted');
       await expect(
         budget.finalizeReservation({
           logicalRunId: runId,
@@ -656,7 +653,6 @@ describe.skipIf(prisma === null)(
       ).rejects.toBeInstanceOf(WorkerFenceError);
       await client().candidateShortlist.deleteMany({ where: { runId } });
     });
-
     it('16. leaves no persistent C2-A fixture data behind', async () => {
       const counts = await client().$queryRaw<
         Array<{
