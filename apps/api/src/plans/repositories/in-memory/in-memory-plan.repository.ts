@@ -35,7 +35,12 @@ export class InMemoryPlanRepository implements PlanRepository {
     }
 
     // Both rows or neither, matching the PostgreSQL transaction.
-    this.store.plans.set(plan.id, structuredClone(plan));
+    // C2-A: shortlistRunId is immutable after creation, matching the bound path.
+    const stored: Plan = {
+      ...structuredClone(plan),
+      shortlistRunId: plan.shortlistRunId ?? null,
+    };
+    this.store.plans.set(plan.id, stored);
     this.store.revisions.set(revision.id, structuredClone(revision));
   }
 
@@ -44,7 +49,12 @@ export class InMemoryPlanRepository implements PlanRepository {
       throw new Error(`Plan does not exist: ${plan.id}`);
     }
 
-    this.store.plans.set(plan.id, structuredClone(plan));
+    // C2-A: shortlistRunId is immutable after creation, matching the bound path.
+    const stored: Plan = {
+      ...structuredClone(plan),
+      shortlistRunId: plan.shortlistRunId ?? null,
+    };
+    this.store.plans.set(plan.id, stored);
 
     return structuredClone(plan);
   }

@@ -1,0 +1,287 @@
+import type { Prisma } from '../../../generated/prisma/client.js';
+import {
+  IdempotencyFingerprintConflictError,
+  ShortlistVersionConflictError,
+  WorkerFenceError,
+  type BudgetAccountRecord,
+  type BudgetReservationRecord,
+  type CandidateItemRecord,
+  type CandidateShortlistRecord,
+  type CandidateShortlistWithItems,
+  type ExpiredLeaseRecovery,
+  type ExecutionAttemptRecord,
+  type ExecutionWindowRecord,
+  type IdempotencyCompletion,
+  type IdempotencyRecord,
+  type NewCandidateItem,
+  type NewCandidateShortlist,
+  type NewIdempotencyRecord,
+  type RepairRoundRequest,
+  type ReservationFinalization,
+  type ReservationRequest,
+  type ReservationResult,
+  type ShortlistConfirmation,
+  type ShortlistStateUpdate,
+  type CandidateItemUpdate,
+} from '../../persistence.types.js';
+
+/// Prisma 7 transaction client. A PrismaClient also satisfies this shape for
+/// callers that already hold a transaction or want a single-statement call.
+export type DbClient = Prisma.TransactionClient;
+
+const UNIQUE_VIOLATION = 'P2002';
+
+export function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === UNIQUE_VIOLATION
+  );
+}
+
+export function idempotencyScope(
+  ownerId: string,
+  endpoint: string,
+  idempotencyKey: string,
+): string {
+  return JSON.stringify([ownerId, endpoint, idempotencyKey]);
+}
+
+export function toShortlist(row: {
+  id: string;
+  runId: string;
+  ownerId: string;
+  groupId: string | null;
+  status: string;
+  stage: string | null;
+  attempt: number;
+  version: number;
+  confirmedAt: Date | null;
+  confirmedBy: string | null;
+  expiresAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): CandidateShortlistRecord {
+  return {
+    id: row.id,
+    runId: row.runId,
+    ownerId: row.ownerId,
+    groupId: row.groupId,
+    status: row.status,
+    stage: row.stage,
+    attempt: row.attempt,
+    version: row.version,
+    confirmedAt: row.confirmedAt,
+    confirmedBy: row.confirmedBy,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toItem(row: {
+  candidateId: string;
+  shortlistId: string;
+  placeId: string;
+  ordinal: number;
+  scores: Prisma.JsonValue;
+  reasoning: Prisma.JsonValue;
+  selection: boolean;
+  pinned: boolean;
+  provenance: Prisma.JsonValue;
+  createdAt: Date;
+  updatedAt: Date;
+}): CandidateItemRecord {
+  return {
+    candidateId: row.candidateId,
+    shortlistId: row.shortlistId,
+    placeId: row.placeId,
+    ordinal: row.ordinal,
+    scores: row.scores,
+    reasoning: row.reasoning,
+    selection: row.selection,
+    pinned: row.pinned,
+    provenance: row.provenance,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toAccount(row: {
+  logicalRunId: string;
+  toolCallsUsed: number;
+  repairRoundsUsed: number;
+  activeMsUsed: number;
+  nextToolSeq: number;
+  nextWindowSeq: number;
+  status: string;
+  createdAt: Date;
+  updatedAt: Date;
+}): BudgetAccountRecord {
+  return {
+    logicalRunId: row.logicalRunId,
+    toolCallsUsed: row.toolCallsUsed,
+    repairRoundsUsed: row.repairRoundsUsed,
+    activeMsUsed: row.activeMsUsed,
+    nextToolSeq: row.nextToolSeq,
+    nextWindowSeq: row.nextWindowSeq,
+    status: row.status,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toReservation(row: {
+  reservationId: string;
+  logicalRunId: string;
+  stage: string;
+  attempt: number;
+  seq: number;
+  workerId: string;
+  status: string;
+  outcome: string | null;
+  leaseExpiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}): BudgetReservationRecord {
+  return {
+    reservationId: row.reservationId,
+    logicalRunId: row.logicalRunId,
+    stage: row.stage,
+    attempt: row.attempt,
+    seq: row.seq,
+    workerId: row.workerId,
+    status: row.status,
+    outcome: row.outcome,
+    leaseExpiresAt: row.leaseExpiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toWindow(row: {
+  id: string;
+  logicalRunId: string;
+  stage: string;
+  attempt: number;
+  seq: number;
+  workerId: string;
+  reservedMs: number;
+  actualMs: number | null;
+  status: string;
+  leaseExpiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}): ExecutionWindowRecord {
+  return {
+    id: row.id,
+    logicalRunId: row.logicalRunId,
+    stage: row.stage,
+    attempt: row.attempt,
+    seq: row.seq,
+    workerId: row.workerId,
+    reservedMs: row.reservedMs,
+    actualMs: row.actualMs,
+    status: row.status,
+    leaseExpiresAt: row.leaseExpiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toAttempt(row: {
+  id: string;
+  logicalRunId: string;
+  stage: string;
+  attempt: number;
+  workerId: string;
+  status: string;
+  idempotencyScope: string | null;
+  leaseExpiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}): ExecutionAttemptRecord {
+  return {
+    id: row.id,
+    logicalRunId: row.logicalRunId,
+    stage: row.stage,
+    attempt: row.attempt,
+    workerId: row.workerId,
+    status: row.status,
+    idempotencyScope: row.idempotencyScope,
+    leaseExpiresAt: row.leaseExpiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toIdempotency(row: {
+  scope: string;
+  ownerId: string;
+  endpoint: string;
+  idempotencyKey: string;
+  runId: string | null;
+  fingerprint: Prisma.JsonValue;
+  status: string;
+  responseStatus: number | null;
+  responseBody: Prisma.JsonValue | null;
+  resultRef: string | null;
+  leaseExpiresAt: Date;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}): IdempotencyRecord {
+  return {
+    scope: row.scope,
+    ownerId: row.ownerId,
+    endpoint: row.endpoint,
+    idempotencyKey: row.idempotencyKey,
+    runId: row.runId,
+    fingerprint: row.fingerprint,
+    status: row.status,
+    responseStatus: row.responseStatus,
+    responseBody: row.responseBody,
+    resultRef: row.resultRef,
+    leaseExpiresAt: row.leaseExpiresAt,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function asJson(value: unknown): Prisma.InputJsonValue {
+  return value as Prisma.InputJsonValue;
+}
+
+export function sameJson(left: Prisma.JsonValue, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+export function asDbClient(client?: unknown): DbClient {
+  if (client === undefined) {
+    throw new Error('A Prisma transaction client is required');
+  }
+  return client as DbClient;
+}
+
+export type {
+  CandidateItemUpdate,
+  CandidateShortlistWithItems,
+  ExpiredLeaseRecovery,
+  IdempotencyCompletion,
+  NewCandidateItem,
+  NewCandidateShortlist,
+  NewIdempotencyRecord,
+  RepairRoundRequest,
+  ReservationFinalization,
+  ReservationRequest,
+  ReservationResult,
+  ShortlistConfirmation,
+  ShortlistStateUpdate,
+};
+export {
+  IdempotencyFingerprintConflictError,
+  ShortlistVersionConflictError,
+  WorkerFenceError,
+};

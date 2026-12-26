@@ -62,6 +62,8 @@ model Place {
   problemReports ProblemReport[]
   checkIns       CheckIn[]
   reviews        PlaceReview[]
+  /// C2-A: shortlist candidates checked against the shared Place dataset.
+  candidateItems CandidateItem[]
 
   @@index([category])
   @@index([district])
@@ -279,6 +281,9 @@ model User {
   companionReportsMade CompanionReport[] @relation("CompanionReporter")
   /// Companion reports filed against this account.
   companionReportsReceived CompanionReport[] @relation("CompanionReported")
+  /// C2-A: shortlists owned by this account and idempotency records it created.
+  candidateShortlists  CandidateShortlist[]
+  idempotencyRecords   IdempotencyRecord[]
 }
 
 /// Travel Companions opt-in (PA#5 S10).
@@ -431,6 +436,13 @@ model PlanningRun {
 
   owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
+  /// C2-A: zero or one shortlist, budget account and execution attempts per
+  /// logical run. Legacy runs without these rows stay valid; nothing here
+  /// alters the server-owned ownership facts above.
+  shortlist         CandidateShortlist?
+  budgetAccount     BudgetAccount?      @relation("BudgetAccountRun")
+  executionAttempts ExecutionAttempt[]  @relation("ExecutionAttemptRun")
+
   @@index([ownerId, createdAt])
 }
 
@@ -463,6 +475,8 @@ model Group {
   invites GroupInvite[]
   plans       Plan[]
   publications Publication[]
+  /// C2-A: shortlists associated with this group.
+  candidateShortlists CandidateShortlist[]
 }
 
 /// A user's membership of a group. Leaving a group sets `status` to
@@ -532,11 +546,18 @@ model Plan {
   /// `agent` or `manual`: the mode the request was opened in, stored beside
   /// the request id so Save never has to trust a client-supplied value.
   mode            String?
+  /// C2-A: nullable binding to the server-owned PlanningRun of the shortlist
+  /// workflow. Null for all legacy and Manual-mode plans. Immutable after
+  /// creation; the H1 confirmation gate lives in a later task.
+  shortlistRunId  String?
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
   owner         User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   group         Group?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  /// C2-A: references the shortlist's unique runId, leaving PlanningRun and
+  /// ProblemReport untouched.
+  shortlistBinding CandidateShortlist? @relation(fields: [shortlistRunId], references: [runId], onDelete: SetNull)
   revisions     PlanRevision[] @relation("PlanRevisions")
   currentRevision PlanRevision? @relation("CurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
   /// Explicit read/edit grants on this draft. Default is none: M5-B Option B
@@ -546,6 +567,7 @@ model Plan {
 
   @@index([ownerId])
   @@index([groupId])
+  @@index([shortlistRunId])
   // One planning request can back at most one plan. PostgreSQL allows many
   // NULLs, so every unmeasured (legacy) plan keeps working.
   @@unique([requestId])
@@ -700,4 +722,203 @@ model ObservabilityEvaluation {
   recordedAt      DateTime @default(now())
 
   @@index([evaluatedAt])
+}
+
+/// C2-A: one persisted shortlist of grounded candidates for one
+/// server-owned PlanningRun. Persistence only: no state-machine
+/// orchestration, TTL policy or pin semantics are enforced by the schema.
+model CandidateShortlist {
+  /// Stable shortlist id, server-minted UUID.
+  id          String    @id @default(uuid())
+  /// One shortlist per logical PlanningRun (T-A8 run identity).
+  runId       String    @unique
+  /// Copied from the PlanningRun at creation; consistency is guaranteed
+  /// transactionally by the repository, not by a client-supplied value.
+  ownerId     String
+  /// Optional group association, consistent with the PlanningRun.
+  groupId     String?
+  /// Persistence vocabulary only: COLLECTING, READY, CONFIRMED,
+  /// SCHEDULE_GENERATING, COLLECTION_FAILED, SCHEDULE_FAILED,
+  /// SCHEDULE_GENERATED, EXPIRED. Validated in the service layer.
+  status      String
+  /// COLLECTION or SCHEDULE; validated in the service layer.
+  stage       String?
+  /// Monotonic per-stage attempt counter.
+  attempt     Int       @default(0)
+  /// Optimistic version for strong If-Match on shortlist edits.
+  version     Int       @default(1)
+  /// Confirmation metadata; server-owned, never client-supplied.
+  confirmedAt DateTime?
+  confirmedBy String?
+  /// Optional expiry timestamp. No TTL policy or scheduler is implemented.
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  run             PlanningRun         @relation(fields: [runId], references: [id], onDelete: Cascade)
+  owner           User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  group           Group?              @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  items           CandidateItem[]
+  boundPlans      Plan[]
+  budgetAccount   BudgetAccount?      @relation("BudgetAccountShortlist")
+  idempotencyKeys IdempotencyRecord[]
+
+  @@index([ownerId, createdAt])
+  @@index([status, expiresAt])
+}
+
+/// C2-A: one stable candidate row per shortlist and Place.
+/// `pinned` is a persisted boolean only; no semantic enforcement exists.
+model CandidateItem {
+  /// Stable UUID candidate identity, never positional identity.
+  candidateId String   @id @default(uuid())
+  shortlistId String
+  placeId     String
+  /// Stable ordinal within the shortlist, immutable once READY.
+  ordinal     Int
+  /// Model-proposed 0-10 integer scores per active member (flexible JSON).
+  scores      Json
+  /// Model-proposed reasoning per active member (flexible JSON).
+  reasoning   Json
+  /// True while the candidate remains selected; removed rows stay auditable.
+  selection   Boolean  @default(true)
+  /// Persisted pin intent only; NOT APPROVED as a schedule constraint.
+  pinned      Boolean  @default(false)
+  /// Tool provenance metadata (flexible JSON).
+  provenance  Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  shortlist CandidateShortlist @relation(fields: [shortlistId], references: [id], onDelete: Cascade)
+  place     Place              @relation(fields: [placeId], references: [id], onDelete: Restrict)
+
+  @@unique([shortlistId, placeId])
+  @@unique([shortlistId, ordinal])
+  @@index([shortlistId, selection])
+}
+
+/// C2-A: one shared budget account per logical PlanningRun. Counters and
+/// sequence numbers are relational columns because they are concurrency
+/// critical; no policy or enforcement is implemented by this schema.
+model BudgetAccount {
+  /// Same UUID as the server-owned PlanningRun.id (T-A8).
+  logicalRunId     String   @id
+  toolCallsUsed    Int      @default(0)
+  repairRoundsUsed Int      @default(0)
+  /// Cumulative conservatively charged active Agent execution time (ms).
+  activeMsUsed     Int      @default(0)
+  nextToolSeq      Int      @default(1)
+  nextWindowSeq    Int      @default(1)
+  /// Persistence vocabulary only: ACTIVE, EXHAUSTED, EXPIRED, FAILED.
+  status           String   @default("ACTIVE")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  run              PlanningRun         @relation("BudgetAccountRun", fields: [logicalRunId], references: [id], onDelete: Cascade, map: "BudgetAccount_logicalRunId_run_fkey")
+  shortlist        CandidateShortlist? @relation("BudgetAccountShortlist", fields: [logicalRunId], references: [runId], onDelete: Cascade, map: "BudgetAccount_logicalRunId_shortlist_fkey")
+  reservations     BudgetReservation[]
+  executionWindows ExecutionWindow[]
+  attempts         ExecutionAttempt[]  @relation("ExecutionAttemptAccount")
+}
+
+/// C2-A: one atomic tool-call reservation. A reservation is charged when
+/// created; finalization records its outcome and requires a matching workerId.
+model BudgetReservation {
+  reservationId  String   @id @default(uuid())
+  logicalRunId   String
+  stage          String
+  attempt        Int
+  seq            Int
+  /// Single authoritative tool-call sequence identity for one logical run.
+  workerId       String
+  /// RESERVED or FINALIZED (checked by the service/repository layer).
+  status         String   @default("RESERVED")
+  /// ok, error, timeout, malformed, interrupted, or null while reserved.
+  outcome        String?
+  leaseExpiresAt DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+
+  @@unique([logicalRunId, stage, attempt, seq])
+  @@index([logicalRunId, status, leaseExpiresAt])
+  @@index([logicalRunId, reservationId])
+}
+
+/// C2-A: one durable active-execution window. Conservatively charged in full
+/// when an orphan window's lease expires; settled with actual ms on clean exit.
+model ExecutionWindow {
+  id             String   @id @default(uuid())
+  logicalRunId   String
+  stage          String
+  attempt        Int
+  seq            Int
+  workerId       String
+  /// Maximum active milliseconds reserved for one Agent operation.
+  reservedMs     Int
+  /// Actual monotonic active milliseconds, set only on clean finalization.
+  actualMs       Int?
+  /// OPEN, CLOSED or EXPIRED (checked by the service/repository layer).
+  status         String   @default("OPEN")
+  leaseExpiresAt DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+
+  @@unique([logicalRunId, stage, attempt, seq])
+  @@index([logicalRunId, status, leaseExpiresAt])
+}
+
+/// C2-A: one stage execution attempt and its fencing token. A stale worker
+/// cannot finalize reservations or windows owned by a newer attempt.
+model ExecutionAttempt {
+  id               String   @id @default(uuid())
+  logicalRunId     String
+  stage            String
+  attempt          Int
+  workerId         String
+  /// Persistence vocabulary only: STARTED, SUCCEEDED, FAILED, EXPIRED.
+  status           String   @default("STARTED")
+  idempotencyScope String?
+  leaseExpiresAt   DateTime
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  run     PlanningRun   @relation("ExecutionAttemptRun", fields: [logicalRunId], references: [id], onDelete: Cascade, map: "ExecutionAttempt_logicalRunId_run_fkey")
+  account BudgetAccount @relation("ExecutionAttemptAccount", fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade, map: "ExecutionAttempt_logicalRunId_account_fkey")
+
+  @@unique([logicalRunId, stage, attempt])
+  @@index([logicalRunId, status, leaseExpiresAt])
+}
+
+/// C2-A: durable idempotency primitive for future shortlist confirm/schedule
+/// endpoints. Does not reuse the existing in-memory Save idempotency store.
+model IdempotencyRecord {
+  /// JSON.stringify([ownerUserId, endpoint, idempotencyKey]).
+  scope          String   @id
+  ownerId        String
+  endpoint       String
+  idempotencyKey String
+  runId          String?
+  /// JSON of the request's stable identifying fields.
+  fingerprint    Json
+  /// in-progress, completed or failed-retryable (checked by the service layer).
+  status         String   @default("in-progress")
+  responseStatus Int?
+  /// Persisted response body for replay after timeout or restart.
+  responseBody   Json?
+  /// Confirmed shortlist version or generated planId.
+  resultRef      String?
+  leaseExpiresAt DateTime
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  owner     User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  shortlist CandidateShortlist? @relation(fields: [runId], references: [runId], onDelete: SetNull)
+
+  @@index([ownerId, expiresAt])
+  @@index([status, leaseExpiresAt])
 }

@@ -46,6 +46,7 @@ interface PlanRow {
   startingPoint: string | null;
   requestId: string | null;
   mode: string | null;
+  shortlistRunId: string | null;
 }
 
 /**
@@ -120,6 +121,9 @@ function toPlan(row: PlanRow): Plan | null {
     // Same rule for the lifecycle identity: absent means "not measured".
     ...(row.requestId === null ? {} : { requestId: row.requestId }),
     ...(mode === null ? {} : { mode }),
+    ...(row.shortlistRunId === null
+      ? {}
+      : { shortlistRunId: row.shortlistRunId }),
   };
 }
 
@@ -178,6 +182,7 @@ export class PrismaPlanRepository implements PlanRepository {
           startingPoint: plan.trip?.startingPoint ?? null,
           requestId: plan.requestId ?? null,
           mode: plan.mode ?? null,
+          shortlistRunId: plan.shortlistRunId ?? null,
         },
       });
 
