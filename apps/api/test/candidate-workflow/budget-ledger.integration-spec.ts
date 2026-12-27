@@ -1056,13 +1056,18 @@ describe.skipIf(prisma === null)(
       for (const key of Object.keys(row)) {
         expect(Number(row[key]), key).toBe(0);
       }
-      const legacy = await client().$queryRaw<
-        Array<{ runs: bigint; plans: bigint }>
+      // This suite asserts its own cleanup invariant (zero residual c2b-*
+      // fixtures plus zero ledger rows). It must not depend on ambient
+      // PlanningRun/Plan rows in the target database.
+      const ledger = await client().$queryRaw<
+        Array<{ accounts: bigint; reservations: bigint; windows: bigint }>
       >`
-        SELECT (SELECT count(*) FROM "PlanningRun") AS runs,
-               (SELECT count(*) FROM "Plan") AS plans`;
-      expect(Number(legacy[0]!.runs)).toBeGreaterThan(0);
-      expect(Number(legacy[0]!.plans)).toBeGreaterThan(0);
+        SELECT (SELECT count(*) FROM "BudgetAccount") AS accounts,
+               (SELECT count(*) FROM "BudgetReservation") AS reservations,
+               (SELECT count(*) FROM "ExecutionWindow") AS windows`;
+      expect(Number(ledger[0]!.accounts)).toBe(0);
+      expect(Number(ledger[0]!.reservations)).toBe(0);
+      expect(Number(ledger[0]!.windows)).toBe(0);
     });
   },
 );

@@ -57,6 +57,9 @@ describe.skipIf(prisma === null)(
     const createdUserIds: string[] = [];
     const createdRunIds: string[] = [];
     const createdPlanIds: string[] = [];
+    const createdGroupIds: string[] = [];
+    const createdPlaceIds: string[] = [];
+    const createdReportIds: string[] = [];
     const createdScopeKeys: string[] = [];
     let secondClient: PrismaClient | null = null;
 
@@ -66,6 +69,34 @@ describe.skipIf(prisma === null)(
       }
       return () => secondClient!;
     };
+
+    /// Every required legacy/dataset record is created by the test itself
+    /// with a unique `c2a-` prefix, so the suite never depends on ambient rows.
+    async function createPlace(): Promise<string> {
+      const id = `c2a-place-${randomUUID()}`;
+      await client().place.create({
+        data: {
+          id,
+          name: 'C2-A Test Place',
+          category: 'park',
+          categoryVi: 'công viên',
+          district: 'District 1',
+          address: 'Test Street',
+          lat: 10.82,
+          lon: 106.63,
+          coordPrecision: 'exact',
+          description: 'Synthetic test fixture',
+          indoorOutdoor: 'outdoor',
+          ticketPriceVnd: 0,
+          priceLevel: 0,
+          typicalDurationMin: 60,
+          interests: [],
+          sources: [],
+        },
+      });
+      createdPlaceIds.push(id);
+      return id;
+    }
 
     async function createUser(): Promise<string> {
       const id = `c2a-user-${randomUUID()}`;
@@ -98,13 +129,29 @@ describe.skipIf(prisma === null)(
         where: { ownerId: { startsWith: 'c2a-user-' } },
       });
       createdScopeKeys.length = 0;
+      if (createdReportIds.length > 0) {
+        await client().problemReport.deleteMany({
+          where: { id: { in: createdReportIds.splice(0) } },
+        });
+      }
       if (createdPlanIds.length > 0) {
         const ids = createdPlanIds.splice(0);
+        await client().publication.deleteMany({
+          where: { planId: { in: ids } },
+        });
         await client().plan.updateMany({
           where: { id: { in: ids } },
           data: { currentRevisionId: null },
         });
+        await client().planRevision.deleteMany({
+          where: { planId: { in: ids } },
+        });
         await client().plan.deleteMany({ where: { id: { in: ids } } });
+      }
+      if (createdGroupIds.length > 0) {
+        await client().group.deleteMany({
+          where: { id: { in: createdGroupIds.splice(0) } },
+        });
       }
       if (createdRunIds.length > 0) {
         await client().idempotencyOperation.deleteMany({
@@ -118,6 +165,11 @@ describe.skipIf(prisma === null)(
         });
         await client().planningRun.deleteMany({
           where: { id: { in: createdRunIds.splice(0) } },
+        });
+      }
+      if (createdPlaceIds.length > 0) {
+        await client().place.deleteMany({
+          where: { id: { in: createdPlaceIds.splice(0) } },
         });
       }
       if (createdUserIds.length > 0) {
@@ -160,6 +212,7 @@ describe.skipIf(prisma === null)(
 
     it('1-5. keeps legacy PlanningRun, Plan, PlanRevision, Publication and ProblemReport intact', async () => {
       const ownerId = await createUser();
+      const placeId = await createPlace();
       const runId = await createRun(ownerId);
       const legacyRun = await client().planningRun.findUnique({
         where: { id: runId },
@@ -167,6 +220,67 @@ describe.skipIf(prisma === null)(
       expect(legacyRun?.ownerId).toBe(ownerId);
       expect(legacyRun?.groupId).toBeNull();
       expect(await shortlists.findByRunId(runId)).toBeNull();
+
+      const groupId = `c2a-group-${randomUUID()}`;
+      createdGroupIds.push(groupId);
+      const legacyPlanId = `c2a-legacy-plan-${randomUUID()}`;
+      const legacyRevId = `c2a-legacy-rev-${randomUUID()}`;
+      const legacyPubId = `c2a-legacy-pub-${randomUUID()}`;
+      createdPlanIds.push(legacyPlanId);
+      await client().group.create({
+        data: {
+          id: groupId,
+          name: 'C2-A Legacy Group',
+          totalBudgetVnd: 1_000_000,
+          ownerId,
+        },
+      });
+      await client().plan.create({
+        data: {
+          id: legacyPlanId,
+          ownerId,
+          groupId,
+          currentRevisionNumber: 1,
+          status: 'draft',
+        },
+      });
+      await client().planRevision.create({
+        data: {
+          id: legacyRevId,
+          planId: legacyPlanId,
+          revisionNumber: 1,
+          content: { days: [] },
+          etag: 'c2a-legacy-etag',
+        },
+      });
+      await client().plan.update({
+        where: { id: legacyPlanId },
+        data: { currentRevisionId: legacyRevId },
+      });
+      await client().publication.create({
+        data: {
+          id: legacyPubId,
+          planId: legacyPlanId,
+          groupId,
+          revisionId: legacyRevId,
+          publishedBy: ownerId,
+          snapshot: { days: [] },
+          responseBody: { ok: true },
+        },
+      });
+      const reportId = `c2a-report-${randomUUID()}`;
+      createdReportIds.push(reportId);
+      await client().problemReport.create({
+        data: {
+          id: reportId,
+          reporterId: ownerId,
+          placeId,
+          category: 'closed',
+          detail: 'Synthetic legacy problem report fixture',
+          runId,
+          dedupeKey: `${ownerId}:${placeId}:closed:${runId}`,
+        },
+      });
 
       const existingPlans = await client().plan.findMany({ take: 2 });
       expect(existingPlans.length).toBeGreaterThan(0);
@@ -188,11 +302,12 @@ describe.skipIf(prisma === null)(
       const planId = `c2a-plan-${randomUUID()}`;
       const revId = `c2a-rev-${randomUUID()}`;
       const pubId = `c2a-pub-${randomUUID()}`;
-      const groupId = `c2a-group-${randomUUID()}`;
+      const groupId2 = `c2a-group-${randomUUID()}`;
       createdPlanIds.push(planId);
+      createdGroupIds.push(groupId2);
       await client().group.create({
         data: {
-          id: groupId,
+          id: groupId2,
           name: 'C2-A Group',
           totalBudgetVnd: 1_000_000,
           ownerId,
@@ -203,7 +318,7 @@ describe.skipIf(prisma === null)(
           data: {
             id: planId,
             ownerId,
-            groupId,
+            groupId: groupId2,
             currentRevisionNumber: 1,
             status: 'draft',
           },
@@ -225,7 +340,7 @@ describe.skipIf(prisma === null)(
           data: {
             id: pubId,
             planId,
-            groupId,
+            groupId: groupId2,
             revisionId: revId,
             publishedBy: ownerId,
             snapshot: { days: [] },
@@ -245,7 +360,7 @@ describe.skipIf(prisma === null)(
           data: { currentRevisionId: null },
         });
         await client().plan.deleteMany({ where: { id: planId } });
-        await client().group.delete({ where: { id: groupId } });
+        await client().group.delete({ where: { id: groupId2 } });
       }
     });
 
@@ -289,6 +404,7 @@ describe.skipIf(prisma === null)(
     it('7-8. enforces duplicate place, ordinal and stable candidate identity', async () => {
       const ownerId = await createUser();
       const runId = await createRun(ownerId);
+      const placeId = await createPlace();
       const created = await shortlists.create({
         runId,
         ownerId,
@@ -300,7 +416,7 @@ describe.skipIf(prisma === null)(
         {
           candidateId,
           shortlistId: created.id,
-          placeId: 'p001',
+          placeId,
           ordinal: 0,
           scores: { [ownerId]: 9 },
           reasoning: { [ownerId]: 'first' },
@@ -314,7 +430,7 @@ describe.skipIf(prisma === null)(
         items.createMany([
           {
             shortlistId: created.id,
-            placeId: 'p001',
+            placeId,
             ordinal: 1,
             scores: {},
             reasoning: {},
@@ -326,7 +442,7 @@ describe.skipIf(prisma === null)(
         items.createMany([
           {
             shortlistId: created.id,
-            placeId: 'p002',
+            placeId: await createPlace(),
             ordinal: 0,
             scores: {},
             reasoning: {},
@@ -486,7 +602,7 @@ describe.skipIf(prisma === null)(
         logicalRunId: runId,
         reservationId: reserved.reservation.reservationId,
         workerId: 'worker-A',
-        outcome: 'ok',
+        outcome: 'success',
         actualMs: 1_000,
       });
       expect(settled.status).toBe('FINALIZED');
@@ -512,7 +628,7 @@ describe.skipIf(prisma === null)(
           logicalRunId: runId,
           reservationId: next.reservation.reservationId,
           workerId: 'worker-A',
-          outcome: 'ok',
+          outcome: 'success',
           actualMs: 1_000,
         }),
       ).rejects.toBeInstanceOf(WorkerFenceError);
@@ -521,7 +637,7 @@ describe.skipIf(prisma === null)(
           logicalRunId: runId,
           reservationId: reserved.reservation.reservationId,
           workerId: 'worker-B',
-          outcome: 'ok',
+          outcome: 'success',
           actualMs: 1_000,
         }),
       ).rejects.toBeInstanceOf(WorkerFenceError);
@@ -601,7 +717,7 @@ describe.skipIf(prisma === null)(
         status: 'COLLECTING',
       });
       await budget.getOrCreateAccount(runId);
-      const expired = new Date(Date.now() - 1_000);
+      const expired = new Date(Date.now() - 60_000);
       const live = new Date(Date.now() + 600_000);
       await budget.createAttempt({
         logicalRunId: runId,
@@ -615,7 +731,6 @@ describe.skipIf(prisma === null)(
         stage: 'COLLECTION',
         attempt: 0,
         workerId: 'stale-worker',
-        leaseExpiresAt: expired,
         reservedMs: 9_000,
       });
       // Simulate a crashed worker: reservation/window lease expired while
@@ -647,7 +762,7 @@ describe.skipIf(prisma === null)(
           logicalRunId: runId,
           reservationId: reserved.reservation.reservationId,
           workerId: 'stale-worker',
-          outcome: 'ok',
+          outcome: 'success',
           actualMs: 1_000,
         }),
       ).rejects.toBeInstanceOf(WorkerFenceError);

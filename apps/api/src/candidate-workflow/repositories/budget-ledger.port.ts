@@ -2,8 +2,19 @@ import type {
   BudgetAccountRecord,
   BudgetReservationRecord,
   BudgetSnapshot,
-  ExpiredLeaseRecovery,
   ExecutionAttemptRecord,
+  ExecutionWindowFinalization,
+  ExecutionWindowRecord,
+  ExecutionWindowRequest,
+  ExecutionWindowResult,
+  ExpiredLeaseRecovery,
+  IdempotencyOperationRecord,
+  LeaseRenewalRequest,
+  LeaseRenewalResult,
+  OperationClaimRequest,
+  OperationDispatchRequest,
+  OperationResult,
+  OperationSettlementRequest,
   RepairRoundRequest,
   RepairRoundResult,
   ReservationFinalization,
@@ -11,10 +22,15 @@ import type {
   ReservationResult,
 } from '../persistence.types.js';
 
-/// C2-B budget-ledger port. The single implementation is
-/// PrismaBudgetPersistenceRepository; this interface exists so unit tests can
-/// exercise the domain arithmetic with a locked in-memory double, while all
-/// concurrency evidence comes from PostgreSQL.
+/// C2-B / Gate A (T-A19) budget-ledger port.
+///
+/// Universal lock order for every composed ledger transaction:
+///   BudgetAccount FOR UPDATE -> ExecutionAttempt -> IdempotencyOperation
+///   -> BudgetReservation -> ExecutionWindow -> IdempotencyRecord.
+///
+/// PostgreSQL NOW() is the sole authority for persisted lease creation,
+/// renewal, expiry and recovery. Process monotonic time is used only by the
+/// adapter to measure local elapsed execution time.
 export interface BudgetPersistenceRepository {
   getOrCreateAccount(logicalRunId: string): Promise<BudgetAccountRecord>;
   lockAccount(
@@ -31,6 +47,25 @@ export interface BudgetPersistenceRepository {
     input: ExpiredLeaseRecovery,
     client?: unknown,
   ): Promise<BudgetAccountRecord>;
+  /// Renew all live resources of one worker under the account lock (D3).
+  renewLeases(
+    request: LeaseRenewalRequest,
+    client?: unknown,
+  ): Promise<LeaseRenewalResult>;
+  /// Atomically claim a deterministic operation identity (D7). Never commits
+  /// a CLAIMED row: the transaction finishes in DISPATCH_AUTHORIZED or SETTLED.
+  claimOperation(
+    request: OperationClaimRequest,
+    client?: unknown,
+  ): Promise<OperationResult>;
+  markDispatchStarted(
+    request: OperationDispatchRequest,
+    client?: unknown,
+  ): Promise<OperationResult>;
+  settleOperation(
+    request: OperationSettlementRequest,
+    client?: unknown,
+  ): Promise<OperationResult>;
   reserveToolCall(
     request: ReservationRequest,
     client?: unknown,
@@ -39,6 +74,15 @@ export interface BudgetPersistenceRepository {
     input: ReservationFinalization,
     client?: unknown,
   ): Promise<BudgetReservationRecord>;
+  /// Reserve an active execution window for a MODEL operation (0 tool calls).
+  reserveExecutionWindow(
+    request: ExecutionWindowRequest,
+    client?: unknown,
+  ): Promise<ExecutionWindowResult>;
+  finalizeExecutionWindow(
+    input: ExecutionWindowFinalization,
+    client?: unknown,
+  ): Promise<ExecutionWindowRecord>;
   incrementRepairRound(
     input: RepairRoundRequest,
     client?: unknown,
@@ -57,3 +101,5 @@ export interface BudgetPersistenceRepository {
   /// Run all mutations inside a single transaction and roll back on throw.
   inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T>;
 }
+
+export type { IdempotencyOperationRecord };

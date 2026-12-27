@@ -1,25 +1,41 @@
+import { createHash } from 'node:crypto';
+
 import {
   BUDGET_LIMITS,
-  InvalidLedgerRequestError,
+  LEDGER_LEASE,
+  OPERATION_STATUSES,
+  OPERATION_TYPES,
+  RESOURCE_KINDS,
   BudgetLimitError,
   IdempotencyFingerprintConflictError,
+  InvalidLedgerRequestError,
   ShortlistVersionConflictError,
   WorkerFenceError,
   type BudgetAccountRecord,
   type BudgetReservationRecord,
+  type BudgetSnapshot,
   type CandidateItemRecord,
   type CandidateItemUpdate,
   type CandidateShortlistRecord,
   type CandidateShortlistWithItems,
-  type ExpiredLeaseRecovery,
   type ExecutionAttemptRecord,
+  type ExecutionWindowFinalization,
   type ExecutionWindowRecord,
+  type ExecutionWindowRequest,
+  type ExecutionWindowResult,
+  type ExpiredLeaseRecovery,
   type IdempotencyCompletion,
+  type IdempotencyOperationRecord,
   type IdempotencyRecord,
+  type LeaseRenewalRequest,
+  type LeaseRenewalResult,
   type NewCandidateItem,
   type NewCandidateShortlist,
   type NewIdempotencyRecord,
-  type BudgetSnapshot,
+  type OperationClaimRequest,
+  type OperationDispatchRequest,
+  type OperationResult,
+  type OperationSettlementRequest,
   type RepairRoundRequest,
   type RepairRoundResult,
   type ReservationFinalization,
@@ -36,6 +52,22 @@ import type { BudgetPersistenceRepository } from '../budget-ledger.port.js';
 import type { IdempotencyRepository } from '../idempotency.port.js';
 import { idempotencyScope } from '../prisma/prisma-mappers.js';
 
+/// D4 ratified settlement outcomes (mirrors PrismaBudgetPersistenceRepository).
+const VALID_OUTCOMES = [
+  'success',
+  'failure',
+  'timeout',
+  'invalid-arguments',
+  'interrupted',
+  'cancelled',
+] as const;
+
+function assertOutcome(outcome: string): void {
+  if (!VALID_OUTCOMES.includes(outcome as (typeof VALID_OUTCOMES)[number])) {
+    throw new InvalidLedgerRequestError(`unknown outcome ${outcome}`);
+  }
+}
+
 /// In-memory states mirroring the unique constraints of the PostgreSQL schema.
 /// Used by unit tests only; PostgreSQL concurrency is proven in integration tests.
 export interface CandidateWorkflowMemoryStore {
@@ -46,7 +78,7 @@ export interface CandidateWorkflowMemoryStore {
   windows: Map<string, ExecutionWindowRecord>;
   attempts: Map<string, ExecutionAttemptRecord>;
   idempotency: Map<string, IdempotencyRecord>;
-  operations: Map<string, { logicalRunId: string; operationId: string }>;
+  operations: Map<string, IdempotencyOperationRecord>;
 }
 
 export function createCandidateWorkflowMemoryStore(): CandidateWorkflowMemoryStore {
@@ -306,41 +338,141 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
   async recoverExpiredLeases(
     input: ExpiredLeaseRecovery,
   ): Promise<BudgetAccountRecord> {
-    const account = await this.getOrCreateAccount(input.logicalRunId);
+    const now = input.now > new Date() ? input.now : new Date();
     let charge = 0;
+    let toolCalls = 0;
+    const liveWindows = [...this.store.windows.values()].some(
+      (w) =>
+        w.logicalRunId === input.logicalRunId &&
+        w.status === 'OPEN' &&
+        w.leaseExpiresAt > now,
+    );
+    const liveReservations = [...this.store.reservations.values()].some(
+      (r) =>
+        r.logicalRunId === input.logicalRunId &&
+        r.status === 'RESERVED' &&
+        r.leaseExpiresAt > now,
+    );
+    if (!liveWindows && !liveReservations) {
+      for (const a of this.store.attempts.values()) {
+        if (
+          a.logicalRunId === input.logicalRunId &&
+          a.status === 'STARTED' &&
+          a.leaseExpiresAt <= now
+        ) {
+          a.status = 'EXPIRED';
+        }
+      }
+    }
+    const windowCharge = new Set<string>();
     for (const w of this.store.windows.values()) {
       if (
         w.logicalRunId === input.logicalRunId &&
         w.status === 'OPEN' &&
-        w.leaseExpiresAt <= input.now
+        w.leaseExpiresAt <= now
       ) {
         w.status = 'EXPIRED';
-        charge += w.reservedMs;
+        if (!windowCharge.has(w.id)) {
+          charge += w.reservedMs;
+          windowCharge.add(w.id);
+        }
       }
     }
+    const expiredOpIds = new Set<string>();
     for (const r of this.store.reservations.values()) {
       if (
         r.logicalRunId === input.logicalRunId &&
         r.status === 'RESERVED' &&
-        r.leaseExpiresAt <= input.now
+        r.leaseExpiresAt <= now
       ) {
         r.status = 'FINALIZED';
         r.outcome = 'interrupted';
+        r.leaseExpiresAt = now;
+        toolCalls += 1;
+        if (r.operationId != null) {
+          expiredOpIds.add(r.operationId);
+          const linkedWindow = [...this.store.windows.values()].find(
+            (w) => w.reservationId === r.reservationId,
+          );
+          if (linkedWindow && linkedWindow.status === 'OPEN') {
+            charge += linkedWindow.reservedMs;
+          }
+        }
       }
     }
-    for (const a of this.store.attempts.values()) {
+    for (const op of this.store.operations.values()) {
       if (
-        a.logicalRunId === input.logicalRunId &&
-        a.status === 'STARTED' &&
-        a.leaseExpiresAt <= input.now
+        op.logicalRunId === input.logicalRunId &&
+        ['CLAIMED', 'DISPATCH_AUTHORIZED', 'DISPATCH_STARTED'].includes(
+          op.status,
+        ) &&
+        op.leaseExpiresAt !== null &&
+        op.leaseExpiresAt <= now
       ) {
-        a.status = 'EXPIRED';
+        op.status = 'RECOVERED';
+        op.settlementOutcome = 'interrupted';
+        op.recoveredAt = now;
+        op.updatedAt = now;
+        expiredOpIds.add(op.operationId);
       }
     }
-    if (charge > 0) {
+    if (expiredOpIds.size > 0) {
+      for (const w of this.store.windows.values()) {
+        if (
+          w.logicalRunId === input.logicalRunId &&
+          w.operationId != null &&
+          expiredOpIds.has(w.operationId) &&
+          w.status === 'OPEN'
+        ) {
+          w.status = 'EXPIRED';
+          if (!windowCharge.has(w.id)) {
+            charge += w.reservedMs;
+            windowCharge.add(w.id);
+          }
+        }
+      }
+      for (const r of this.store.reservations.values()) {
+        if (
+          r.logicalRunId === input.logicalRunId &&
+          r.operationId != null &&
+          expiredOpIds.has(r.operationId) &&
+          r.status === 'RESERVED'
+        ) {
+          r.status = 'FINALIZED';
+          r.outcome = 'interrupted';
+          r.leaseExpiresAt = now;
+          toolCalls += 1;
+        }
+      }
+    }
+    return this.commitRecovery(input.logicalRunId, charge, toolCalls, now);
+  }
+
+  private commitRecovery(
+    logicalRunId: string,
+    charge: number,
+    toolCalls: number,
+    now: Date,
+  ): BudgetAccountRecord {
+    let account = this.store.accounts.get(logicalRunId);
+    if (!account) {
+      account = {
+        logicalRunId,
+        toolCallsUsed: 0,
+        repairRoundsUsed: 0,
+        activeMsUsed: 0,
+        nextToolSeq: 1,
+        nextWindowSeq: 1,
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    if (charge > 0 || toolCalls > 0) {
       account.activeMsUsed += charge;
-      account.updatedAt = new Date();
-      this.store.accounts.set(account.logicalRunId, clone(account));
+      account.toolCallsUsed += toolCalls;
+      account.updatedAt = now;
+      this.store.accounts.set(logicalRunId, clone(account));
     }
     return clone(account);
   }
@@ -378,48 +510,66 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     };
   }
 
-  async reserveToolCall(
-    request: ReservationRequest,
-  ): Promise<ReservationResult> {
-    assertDomain(request);
-    if (request.seq !== undefined && request.seq < 1)
-      throw new InvalidLedgerRequestError('seq must be positive');
-    if (request.leaseExpiresAt.getTime() <= Date.now())
-      throw new InvalidLedgerRequestError('lease must be in the future');
-    const account = await this.recoverExpiredLeases({
-      logicalRunId: request.logicalRunId,
-      now: new Date(),
-    });
-    const attempt = [...this.store.attempts.values()].find(
+  private assertFingerprint(
+    fp: string | undefined,
+    field = 'payloadFingerprint',
+  ): void {
+    if (fp === undefined || !/^[0-9a-f]{64}$/.test(fp)) {
+      throw new InvalidLedgerRequestError(
+        `${field} must be a 64-character lowercase SHA-256 hex string`,
+      );
+    }
+  }
+
+  private activeAttempt(
+    logicalRunId: string,
+    now: Date,
+    stage: string,
+    attempt: number,
+    workerId: string,
+  ): ExecutionAttemptRecord {
+    const row = [...this.store.attempts.values()].find(
       (a) =>
-        a.logicalRunId === request.logicalRunId &&
-        a.stage === request.stage &&
-        a.attempt === request.attempt,
+        a.logicalRunId === logicalRunId &&
+        a.stage === stage &&
+        a.attempt === attempt,
     );
     if (
-      !attempt ||
-      attempt.workerId !== request.workerId ||
-      attempt.status !== 'STARTED' ||
-      attempt.leaseExpiresAt <= new Date()
+      !row ||
+      row.workerId !== workerId ||
+      row.status !== 'STARTED' ||
+      row.leaseExpiresAt <= now
     ) {
-      throw new WorkerFenceError('Reservation worker is not the current owner');
+      throw new WorkerFenceError(
+        'Worker is not the current owner of an active execution attempt',
+      );
     }
+    return row;
+  }
+
+  private headroom(
+    account: BudgetAccountRecord,
+    logicalRunId: string,
+    reservedMs: number,
+    extraToolCall: boolean,
+  ): void {
     const reservedCalls = [...this.store.reservations.values()].filter(
-      (r) => r.logicalRunId === request.logicalRunId && r.status === 'RESERVED',
+      (r) => r.logicalRunId === logicalRunId && r.status === 'RESERVED',
     ).length;
-    if (account.toolCallsUsed + reservedCalls >= BUDGET_LIMITS.MAX_TOOL_CALLS) {
+    if (
+      account.toolCallsUsed + reservedCalls + (extraToolCall ? 1 : 0) >
+      BUDGET_LIMITS.MAX_TOOL_CALLS
+    ) {
       throw new BudgetLimitError(
         'tool-calls',
         'Tool-call budget exhausted (12)',
       );
     }
-    const reservedMs = [...this.store.windows.values()]
-      .filter(
-        (w) => w.logicalRunId === request.logicalRunId && w.status === 'OPEN',
-      )
+    const heldMs = [...this.store.windows.values()]
+      .filter((w) => w.logicalRunId === logicalRunId && w.status === 'OPEN')
       .reduce((sum, w) => sum + w.reservedMs, 0);
     if (
-      account.activeMsUsed + reservedMs + request.reservedMs >
+      account.activeMsUsed + heldMs + reservedMs >
       BUDGET_LIMITS.MAX_ACTIVE_MS
     ) {
       throw new BudgetLimitError(
@@ -427,6 +577,351 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         'Active execution budget exhausted (90000 ms)',
       );
     }
+  }
+
+  private claimOperationInternal(
+    now: Date,
+    request: OperationClaimRequest,
+    expectedType: string,
+    expectedKind: string,
+  ): { operation: IdempotencyOperationRecord; replayed: boolean } {
+    this.assertFingerprint(request.payloadFingerprint);
+    if (!request.operationId || !request.workerId) {
+      throw new InvalidLedgerRequestError(
+        'operationId and workerId are required',
+      );
+    }
+    if (
+      request.operationType !== undefined &&
+      request.operationType !== expectedType
+    ) {
+      throw new InvalidLedgerRequestError('operationType mismatch');
+    }
+    this.activeAttempt(
+      request.logicalRunId,
+      now,
+      request.stage ?? 'COLLECTION',
+      request.attempt ?? 0,
+      request.workerId,
+    );
+    const key = `${request.logicalRunId}:${request.operationId}`;
+    const existing = this.store.operations.get(key);
+    if (existing) {
+      if (existing.legacyRow) {
+        throw new WorkerFenceError('Legacy operationId is never replayed');
+      }
+      if (
+        existing.payloadFingerprint !== request.payloadFingerprint ||
+        existing.operationType !== expectedType ||
+        existing.resourceKind !== expectedKind
+      ) {
+        throw new IdempotencyFingerprintConflictError(request.operationId);
+      }
+      if (
+        existing.status === OPERATION_STATUSES.UNCERTAIN ||
+        existing.status === OPERATION_STATUSES.RECOVERED
+      ) {
+        throw new WorkerFenceError(
+          'UNCERTAIN/RECOVERED operation cannot authorize dispatch',
+        );
+      }
+      return { operation: clone(existing), replayed: true };
+    }
+    const leaseExpiresAt = new Date(now.getTime() + LEDGER_LEASE.LEASE_MS);
+    const operation: IdempotencyOperationRecord = {
+      logicalRunId: request.logicalRunId,
+      operationId: request.operationId,
+      operationType: expectedType,
+      resourceKind: expectedKind,
+      payloadFingerprint: request.payloadFingerprint,
+      status: OPERATION_STATUSES.DISPATCH_AUTHORIZED,
+      leaseExpiresAt,
+      settlementOutcome: null,
+      actualMs: null,
+      settledAt: null,
+      recoveredAt: null,
+      legacyRow: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.operations.set(key, clone(operation));
+    return { operation: clone(operation), replayed: false };
+  }
+
+  async renewLeases(request: LeaseRenewalRequest): Promise<LeaseRenewalResult> {
+    if (!request.workerId) {
+      throw new InvalidLedgerRequestError('workerId is required');
+    }
+    const now = new Date();
+    await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    const attempt =
+      request.stage !== undefined && request.attempt !== undefined
+        ? this.activeAttempt(
+            request.logicalRunId,
+            now,
+            request.stage,
+            request.attempt,
+            request.workerId,
+          )
+        : [...this.store.attempts.values()]
+            .filter(
+              (a) =>
+                a.logicalRunId === request.logicalRunId &&
+                a.workerId === request.workerId &&
+                a.status === 'STARTED' &&
+                a.leaseExpiresAt > now,
+            )
+            .sort((a, b) => b.attempt - a.attempt)[0];
+    if (!attempt) {
+      throw new WorkerFenceError('No live execution attempt for worker');
+    }
+    const leaseExpiresAt =
+      request.leaseExpiresAt ?? new Date(now.getTime() + LEDGER_LEASE.LEASE_MS);
+    if (leaseExpiresAt <= now) {
+      throw new InvalidLedgerRequestError('lease must be in the future');
+    }
+    attempt.leaseExpiresAt = leaseExpiresAt;
+    let renewedWindows = 0;
+    for (const w of this.store.windows.values()) {
+      if (
+        w.logicalRunId === request.logicalRunId &&
+        w.workerId === request.workerId &&
+        w.status === 'OPEN' &&
+        w.leaseExpiresAt > now &&
+        (!request.operationIds ||
+          (w.operationId != null &&
+            request.operationIds.includes(w.operationId)))
+      ) {
+        w.leaseExpiresAt = leaseExpiresAt;
+        renewedWindows += 1;
+      }
+    }
+    let renewedReservations = 0;
+    for (const r of this.store.reservations.values()) {
+      if (
+        r.logicalRunId === request.logicalRunId &&
+        r.workerId === request.workerId &&
+        r.status === 'RESERVED' &&
+        r.leaseExpiresAt > now &&
+        (!request.operationIds ||
+          (r.operationId != null &&
+            request.operationIds.includes(r.operationId)))
+      ) {
+        r.leaseExpiresAt = leaseExpiresAt;
+        renewedReservations += 1;
+      }
+    }
+    let renewedOperations = 0;
+    for (const op of this.store.operations.values()) {
+      if (
+        op.logicalRunId === request.logicalRunId &&
+        ['DISPATCH_AUTHORIZED', 'DISPATCH_STARTED', 'UNCERTAIN'].includes(
+          op.status,
+        ) &&
+        op.leaseExpiresAt !== null &&
+        op.leaseExpiresAt > now &&
+        (!request.operationIds || request.operationIds.includes(op.operationId))
+      ) {
+        op.leaseExpiresAt = leaseExpiresAt;
+        op.updatedAt = now;
+        renewedOperations += 1;
+      }
+    }
+    return {
+      account: clone(this.store.accounts.get(request.logicalRunId)!),
+      attempt: clone(attempt),
+      renewedWindows,
+      renewedReservations,
+      renewedOperations,
+    };
+  }
+
+  async claimOperation(
+    request: OperationClaimRequest,
+  ): Promise<OperationResult> {
+    const now = new Date();
+    await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    const kind =
+      request.operationType === OPERATION_TYPES.MODEL_OPERATION
+        ? RESOURCE_KINDS.MODEL
+        : request.operationType === OPERATION_TYPES.TOOL_DISPATCH
+          ? RESOURCE_KINDS.TOOL
+          : RESOURCE_KINDS.REPAIR;
+    const claimed = this.claimOperationInternal(
+      now,
+      request,
+      request.operationType,
+      kind,
+    );
+    return {
+      operation: claimed.operation,
+      account: clone(this.store.accounts.get(request.logicalRunId)!),
+      replayed: claimed.replayed,
+    };
+  }
+
+  async markDispatchStarted(
+    request: OperationDispatchRequest,
+  ): Promise<OperationResult> {
+    const now = new Date();
+    await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    const key = `${request.logicalRunId}:${request.operationId}`;
+    const existing = this.store.operations.get(key);
+    if (!existing || existing.legacyRow) {
+      throw new WorkerFenceError('Operation does not exist or is legacy');
+    }
+    if (
+      request.payloadFingerprint !== undefined &&
+      existing.payloadFingerprint !== request.payloadFingerprint
+    ) {
+      throw new IdempotencyFingerprintConflictError(request.operationId);
+    }
+    if (existing.status === OPERATION_STATUSES.SETTLED) {
+      return {
+        operation: clone(existing),
+        account: clone(this.store.accounts.get(request.logicalRunId)!),
+        replayed: true,
+      };
+    }
+    if (existing.status !== OPERATION_STATUSES.DISPATCH_AUTHORIZED) {
+      throw new WorkerFenceError(
+        'Operation is not authorized for dispatch start',
+      );
+    }
+    existing.status = OPERATION_STATUSES.DISPATCH_STARTED;
+    existing.updatedAt = now;
+    return {
+      operation: clone(existing),
+      account: clone(this.store.accounts.get(request.logicalRunId)!),
+      replayed: false,
+    };
+  }
+
+  async settleOperation(
+    request: OperationSettlementRequest,
+  ): Promise<OperationResult> {
+    assertOutcome(request.outcome);
+    if (
+      !Number.isInteger(request.actualMs) ||
+      request.actualMs < 0 ||
+      request.actualMs > BUDGET_LIMITS.MAX_ACTIVE_MS
+    ) {
+      throw new InvalidLedgerRequestError('actualMs out of range');
+    }
+    const now = new Date();
+    await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    const key = `${request.logicalRunId}:${request.operationId}`;
+    const existing = this.store.operations.get(key);
+    if (!existing || existing.legacyRow) {
+      throw new WorkerFenceError('Operation does not exist or is legacy');
+    }
+    if (existing.payloadFingerprint !== request.payloadFingerprint) {
+      throw new IdempotencyFingerprintConflictError(request.operationId);
+    }
+    if (existing.status === OPERATION_STATUSES.SETTLED) {
+      return {
+        operation: clone(existing),
+        account: clone(this.store.accounts.get(request.logicalRunId)!),
+        replayed: true,
+      };
+    }
+    if (
+      existing.status === OPERATION_STATUSES.UNCERTAIN ||
+      existing.status === OPERATION_STATUSES.RECOVERED ||
+      existing.leaseExpiresAt === null ||
+      existing.leaseExpiresAt <= now
+    ) {
+      throw new WorkerFenceError('Operation lease expired or uncertain');
+    }
+    existing.status = OPERATION_STATUSES.SETTLED;
+    existing.settlementOutcome = request.outcome;
+    existing.actualMs = request.actualMs;
+    existing.settledAt = now;
+    existing.updatedAt = now;
+    return {
+      operation: clone(existing),
+      account: clone(this.store.accounts.get(request.logicalRunId)!),
+      replayed: false,
+    };
+  }
+
+  async reserveToolCall(
+    request: ReservationRequest,
+  ): Promise<ReservationResult> {
+    assertDomain(request);
+    if (request.seq !== undefined && request.seq < 1)
+      throw new InvalidLedgerRequestError('seq must be positive');
+    const now = new Date();
+    const account = await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    this.activeAttempt(
+      request.logicalRunId,
+      now,
+      request.stage,
+      request.attempt,
+      request.workerId,
+    );
+    const opId = request.operationId ?? `tool-${crypto.randomUUID()}`;
+    const fp =
+      request.payloadFingerprint ??
+      createHash('sha256')
+        .update(
+          JSON.stringify([
+            opId,
+            request.stage,
+            request.attempt,
+            request.workerId,
+          ]),
+        )
+        .digest('hex');
+    const claimed = this.claimOperationInternal(
+      now,
+      {
+        logicalRunId: request.logicalRunId,
+        operationId: opId,
+        operationType: OPERATION_TYPES.TOOL_DISPATCH,
+        payloadFingerprint: fp,
+        workerId: request.workerId,
+        stage: request.stage,
+        attempt: request.attempt,
+      },
+      OPERATION_TYPES.TOOL_DISPATCH,
+      RESOURCE_KINDS.TOOL,
+    );
+    if (claimed.replayed) {
+      const reservation = [...this.store.reservations.values()].find(
+        (r) =>
+          r.logicalRunId === request.logicalRunId && r.operationId === opId,
+      );
+      const window = [...this.store.windows.values()].find(
+        (w) =>
+          w.logicalRunId === request.logicalRunId && w.operationId === opId,
+      );
+      if (!reservation || !window) {
+        throw new WorkerFenceError('Replayed tool operation has no resources');
+      }
+      return {
+        account: clone(account),
+        reservation: clone(reservation),
+        window: clone(window),
+        operation: claimed.operation,
+      };
+    }
+    this.headroom(account, request.logicalRunId, request.reservedMs, true);
     const seq = request.seq ?? account.nextToolSeq;
     const windowSeq = request.windowSeq ?? account.nextWindowSeq;
     if (
@@ -440,7 +935,10 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     ) {
       throw new WorkerFenceError('Duplicate logical reservation identity');
     }
-    const now = new Date();
+    const leaseExpiresAt =
+      request.leaseExpiresAt ?? new Date(now.getTime() + LEDGER_LEASE.LEASE_MS);
+    if (leaseExpiresAt <= now)
+      throw new InvalidLedgerRequestError('lease must be in the future');
     const reservation: BudgetReservationRecord = {
       reservationId: crypto.randomUUID(),
       logicalRunId: request.logicalRunId,
@@ -450,9 +948,12 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
       workerId: request.workerId,
       status: 'RESERVED',
       outcome: null,
-      leaseExpiresAt: request.leaseExpiresAt,
+      leaseExpiresAt,
       createdAt: now,
       updatedAt: now,
+      operationId: opId,
+      legacyRow: false,
+      resourceKind: RESOURCE_KINDS.TOOL,
     };
     const window: ExecutionWindowRecord = {
       id: crypto.randomUUID(),
@@ -464,9 +965,13 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
       reservedMs: request.reservedMs,
       actualMs: null,
       status: 'OPEN',
-      leaseExpiresAt: request.leaseExpiresAt,
+      leaseExpiresAt,
       createdAt: now,
       updatedAt: now,
+      operationId: opId,
+      reservationId: reservation.reservationId,
+      legacyRow: false,
+      resourceKind: RESOURCE_KINDS.TOOL,
     };
     const updatedAccount: BudgetAccountRecord = {
       ...account,
@@ -481,15 +986,18 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
       account: clone(updatedAccount),
       reservation: clone(reservation),
       window: clone(window),
+      operation: claimed.operation,
     };
   }
 
   async finalizeReservation(
     input: ReservationFinalization,
   ): Promise<BudgetReservationRecord> {
+    assertOutcome(input.outcome);
+    const now = new Date();
     await this.recoverExpiredLeases({
       logicalRunId: input.logicalRunId,
-      now: new Date(),
+      now,
     });
     const reservation = this.store.reservations.get(input.reservationId);
     if (!reservation || reservation.workerId !== input.workerId) {
@@ -497,42 +1005,24 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         'Reservation worker does not match fencing token',
       );
     }
-    const attempt = [...this.store.attempts.values()].find(
-      (a) =>
-        a.logicalRunId === reservation.logicalRunId &&
-        a.stage === reservation.stage &&
-        a.attempt === reservation.attempt,
+    this.activeAttempt(
+      reservation.logicalRunId,
+      now,
+      reservation.stage,
+      reservation.attempt,
+      input.workerId,
     );
-    if (
-      !attempt ||
-      attempt.workerId !== input.workerId ||
-      attempt.status !== 'STARTED' ||
-      attempt.leaseExpiresAt <= new Date()
-    ) {
-      throw new WorkerFenceError('Fencing token superseded or expired');
-    }
     const window = [...this.store.windows.values()].find(
       (w) =>
-        w.logicalRunId === reservation.logicalRunId &&
-        w.stage === reservation.stage &&
-        w.attempt === reservation.attempt &&
-        w.seq === reservation.seq &&
-        w.workerId === input.workerId &&
-        w.status === 'OPEN',
+        w.reservationId === reservation.reservationId &&
+        w.workerId === input.workerId,
     );
     if (reservation.status === 'FINALIZED') {
       if (
         reservation.outcome === input.outcome &&
-        window === undefined &&
-        [...this.store.windows.values()].some(
-          (w) =>
-            w.logicalRunId === reservation.logicalRunId &&
-            w.stage === reservation.stage &&
-            w.attempt === reservation.attempt &&
-            w.seq === reservation.seq &&
-            w.status === 'CLOSED' &&
-            w.actualMs === input.actualMs,
-        )
+        window !== undefined &&
+        window.status === 'CLOSED' &&
+        window.actualMs === input.actualMs
       ) {
         return clone(reservation);
       }
@@ -540,36 +1030,238 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         'Conflicting finalization of a settled reservation',
       );
     }
-    if (reservation.status !== 'RESERVED' || !window) {
+    if (
+      reservation.status !== 'RESERVED' ||
+      !window ||
+      window.status !== 'OPEN' ||
+      window.leaseExpiresAt <= now
+    ) {
       throw new WorkerFenceError('Reservation or window is no longer open');
     }
     if (input.actualMs > window.reservedMs) {
-      throw new WorkerFenceError('actualMs exceeds reserved window');
+      throw new InvalidLedgerRequestError(
+        'actualMs exceeds reserved window; obtain another reservation',
+      );
     }
     reservation.status = 'FINALIZED';
     reservation.outcome = input.outcome;
-    reservation.updatedAt = new Date();
+    reservation.updatedAt = now;
     window.status = 'CLOSED';
     window.actualMs = input.actualMs;
-    const account = this.store.accounts.get(input.logicalRunId);
-    if (account) {
-      account.activeMsUsed += input.actualMs;
-      account.updatedAt = new Date();
+    window.updatedAt = now;
+    const account = this.store.accounts.get(input.logicalRunId)!;
+    account.toolCallsUsed += 1;
+    account.activeMsUsed += input.actualMs;
+    account.updatedAt = now;
+    if (reservation.operationId != null) {
+      const op = this.store.operations.get(
+        `${reservation.logicalRunId}:${reservation.operationId}`,
+      );
+      if (
+        op &&
+        ['CLAIMED', 'DISPATCH_AUTHORIZED', 'DISPATCH_STARTED'].includes(
+          op.status,
+        )
+      ) {
+        op.status = OPERATION_STATUSES.SETTLED;
+        op.settlementOutcome = input.outcome;
+        op.actualMs = input.actualMs;
+        op.settledAt = now;
+        op.updatedAt = now;
+      }
     }
     return clone(reservation);
+  }
+
+  async reserveExecutionWindow(
+    request: ExecutionWindowRequest,
+  ): Promise<ExecutionWindowResult> {
+    assertDomain(request);
+    this.assertFingerprint(request.payloadFingerprint);
+    const now = new Date();
+    const account = await this.recoverExpiredLeases({
+      logicalRunId: request.logicalRunId,
+      now,
+    });
+    this.activeAttempt(
+      request.logicalRunId,
+      now,
+      request.stage,
+      request.attempt,
+      request.workerId,
+    );
+    const claimed = this.claimOperationInternal(
+      now,
+      {
+        logicalRunId: request.logicalRunId,
+        operationId: request.operationId,
+        operationType: OPERATION_TYPES.MODEL_OPERATION,
+        payloadFingerprint: request.payloadFingerprint,
+        workerId: request.workerId,
+        stage: request.stage,
+        attempt: request.attempt,
+      },
+      OPERATION_TYPES.MODEL_OPERATION,
+      RESOURCE_KINDS.MODEL,
+    );
+    if (claimed.replayed) {
+      const window = [...this.store.windows.values()].find(
+        (w) =>
+          w.logicalRunId === request.logicalRunId &&
+          w.operationId === request.operationId,
+      );
+      if (!window)
+        throw new WorkerFenceError('Replayed model operation has no window');
+      return {
+        account: clone(account),
+        window: clone(window),
+        operation: claimed.operation,
+      };
+    }
+    this.headroom(account, request.logicalRunId, request.reservedMs, false);
+    const leaseExpiresAt =
+      request.leaseExpiresAt ?? new Date(now.getTime() + LEDGER_LEASE.LEASE_MS);
+    if (leaseExpiresAt <= now)
+      throw new InvalidLedgerRequestError('lease must be in the future');
+    const window: ExecutionWindowRecord = {
+      id: crypto.randomUUID(),
+      logicalRunId: request.logicalRunId,
+      stage: request.stage,
+      attempt: request.attempt,
+      seq: account.nextWindowSeq,
+      workerId: request.workerId,
+      reservedMs: request.reservedMs,
+      actualMs: null,
+      status: 'OPEN',
+      leaseExpiresAt,
+      createdAt: now,
+      updatedAt: now,
+      operationId: request.operationId,
+      reservationId: null,
+      legacyRow: false,
+      resourceKind: RESOURCE_KINDS.MODEL,
+    };
+    const updatedAccount: BudgetAccountRecord = {
+      ...account,
+      nextWindowSeq: account.nextWindowSeq + 1,
+      updatedAt: now,
+    };
+    this.store.accounts.set(updatedAccount.logicalRunId, clone(updatedAccount));
+    this.store.windows.set(window.id, clone(window));
+    return {
+      account: clone(updatedAccount),
+      window: clone(window),
+      operation: claimed.operation,
+    };
+  }
+
+  async finalizeExecutionWindow(
+    input: ExecutionWindowFinalization,
+  ): Promise<ExecutionWindowRecord> {
+    assertOutcome(input.outcome);
+    const now = new Date();
+    await this.recoverExpiredLeases({ logicalRunId: input.logicalRunId, now });
+    const window = this.store.windows.get(input.windowId);
+    if (
+      !window ||
+      window.workerId !== input.workerId ||
+      window.resourceKind !== RESOURCE_KINDS.MODEL
+    ) {
+      throw new WorkerFenceError(
+        'Model window worker does not match fencing token',
+      );
+    }
+    this.activeAttempt(
+      window.logicalRunId,
+      now,
+      window.stage,
+      window.attempt,
+      input.workerId,
+    );
+    if (window.status === 'CLOSED') {
+      if (window.actualMs === input.actualMs) return clone(window);
+      throw new WorkerFenceError(
+        'Conflicting finalization of a settled window',
+      );
+    }
+    if (window.status !== 'OPEN' || window.leaseExpiresAt <= now) {
+      throw new WorkerFenceError('No live OPEN model execution window');
+    }
+    if (input.actualMs > window.reservedMs) {
+      throw new InvalidLedgerRequestError('actualMs exceeds reserved window');
+    }
+    window.status = 'CLOSED';
+    window.actualMs = input.actualMs;
+    window.updatedAt = now;
+    const account = this.store.accounts.get(input.logicalRunId)!;
+    account.activeMsUsed += input.actualMs;
+    account.updatedAt = now;
+    if (window.operationId != null) {
+      const op = this.store.operations.get(
+        `${window.logicalRunId}:${window.operationId}`,
+      );
+      if (
+        op &&
+        ['CLAIMED', 'DISPATCH_AUTHORIZED', 'DISPATCH_STARTED'].includes(
+          op.status,
+        )
+      ) {
+        op.status = OPERATION_STATUSES.SETTLED;
+        op.settlementOutcome = input.outcome;
+        op.actualMs = input.actualMs;
+        op.settledAt = now;
+        op.updatedAt = now;
+      }
+    }
+    return clone(window);
   }
 
   async incrementRepairRound(
     input: RepairRoundRequest,
   ): Promise<RepairRoundResult> {
+    const now = new Date();
     const account = await this.recoverExpiredLeases({
       logicalRunId: input.logicalRunId,
-      now: new Date(),
+      now,
     });
+    const resolvedFp =
+      input.payloadFingerprint ??
+      createHash('sha256')
+        .update(
+          JSON.stringify([
+            input.operationId,
+            input.stage ?? null,
+            input.attempt ?? null,
+            input.workerId ?? null,
+          ]),
+        )
+        .digest('hex');
+    this.assertFingerprint(resolvedFp);
     if (input.operationId !== undefined) {
       const key = `${input.logicalRunId}:${input.operationId}`;
-      if (this.store.operations.has(key)) {
-        return { status: 'duplicate', account: clone(account) };
+      const existing = this.store.operations.get(key);
+      if (existing) {
+        if (existing.legacyRow) {
+          throw new WorkerFenceError('Legacy operationId is never replayed');
+        }
+        if (existing.payloadFingerprint !== resolvedFp) {
+          throw new IdempotencyFingerprintConflictError(input.operationId);
+        }
+        if (
+          existing.status === OPERATION_STATUSES.UNCERTAIN ||
+          existing.status === OPERATION_STATUSES.RECOVERED
+        ) {
+          return {
+            status: 'uncertain-operation',
+            account: clone(account),
+            operation: clone(existing),
+          };
+        }
+        return {
+          status: 'duplicate',
+          account: clone(account),
+          operation: clone(existing),
+        };
       }
     }
     if (
@@ -587,7 +1279,7 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
         !attempt ||
         attempt.workerId !== input.workerId ||
         attempt.status !== 'STARTED' ||
-        attempt.leaseExpiresAt <= new Date()
+        attempt.leaseExpiresAt <= now
       ) {
         return {
           status: 'invalid-ownership-or-state',
@@ -599,15 +1291,32 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
       return { status: 'limit-reached', account: clone(account) };
     }
     account.repairRoundsUsed += 1;
-    account.updatedAt = new Date();
+    account.updatedAt = now;
+    let operation: IdempotencyOperationRecord | undefined;
     if (input.operationId !== undefined) {
-      this.store.operations.set(`${input.logicalRunId}:${input.operationId}`, {
+      operation = {
         logicalRunId: input.logicalRunId,
         operationId: input.operationId,
-      });
+        operationType: OPERATION_TYPES.REPAIR_ROUND,
+        resourceKind: RESOURCE_KINDS.REPAIR,
+        payloadFingerprint: resolvedFp,
+        status: OPERATION_STATUSES.SETTLED,
+        leaseExpiresAt: null,
+        settlementOutcome: 'success',
+        actualMs: null,
+        settledAt: now,
+        recoveredAt: null,
+        legacyRow: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.store.operations.set(
+        `${input.logicalRunId}:${input.operationId}`,
+        clone(operation),
+      );
     }
     this.store.accounts.set(account.logicalRunId, clone(account));
-    return { status: 'accepted', account: clone(account) };
+    return { status: 'accepted', account: clone(account), operation };
   }
 
   async createAttempt(input: {
@@ -619,6 +1328,30 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     leaseExpiresAt: Date;
   }): Promise<ExecutionAttemptRecord> {
     assertDomain(input);
+    const now = new Date();
+    await this.recoverExpiredLeases({
+      logicalRunId: input.logicalRunId,
+      now,
+    });
+    const liveWindows = [...this.store.windows.values()].some(
+      (w) =>
+        w.logicalRunId === input.logicalRunId &&
+        w.stage === input.stage &&
+        w.status === 'OPEN' &&
+        w.leaseExpiresAt > now,
+    );
+    const liveReservations = [...this.store.reservations.values()].some(
+      (r) =>
+        r.logicalRunId === input.logicalRunId &&
+        r.stage === input.stage &&
+        r.status === 'RESERVED' &&
+        r.leaseExpiresAt > now,
+    );
+    if (liveWindows || liveReservations) {
+      throw new WorkerFenceError(
+        'Cannot take over attempt while live ledger resources remain',
+      );
+    }
     if (
       [...this.store.attempts.values()].some(
         (a) =>
@@ -629,7 +1362,6 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
     ) {
       throw new WorkerFenceError('Duplicate execution attempt identity');
     }
-    const now = new Date();
     const row: ExecutionAttemptRecord = {
       id: crypto.randomUUID(),
       logicalRunId: input.logicalRunId,

@@ -813,15 +813,15 @@ model BudgetAccount {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  run              PlanningRun         @relation("BudgetAccountRun", fields: [logicalRunId], references: [id], onDelete: Cascade, map: "BudgetAccount_logicalRunId_run_fkey")
+  run              PlanningRun            @relation("BudgetAccountRun", fields: [logicalRunId], references: [id], onDelete: Cascade, map: "BudgetAccount_logicalRunId_run_fkey")
   reservations     BudgetReservation[]
   executionWindows ExecutionWindow[]
-  attempts         ExecutionAttempt[]  @relation("ExecutionAttemptAccount")
+  attempts         ExecutionAttempt[]     @relation("ExecutionAttemptAccount")
   operations       IdempotencyOperation[]
 }
 
-/// C2-A: one atomic tool-call reservation. A reservation is charged when
-/// created; finalization records its outcome and requires a matching workerId.
+/// Gate A (T-A19): one atomic tool-call reservation, linked to its operation
+/// and to exactly one ExecutionWindow via reservationId.
 model BudgetReservation {
   reservationId  String   @id @default(uuid())
   logicalRunId   String
@@ -830,23 +830,31 @@ model BudgetReservation {
   seq            Int
   /// Single authoritative tool-call sequence identity for one logical run.
   workerId       String
-  /// RESERVED or FINALIZED (checked by the service/repository layer).
+  /// RESERVED or FINALIZED.
   status         String   @default("RESERVED")
-  /// ok, error, timeout, malformed, interrupted, or null while reserved.
   outcome        String?
   leaseExpiresAt DateTime
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+  /// Application-contract operation identity (never a SHA-256 fingerprint).
+  operationId    String?
+  legacyRow      Boolean  @default(false)
+  resourceKind   String   @default("TOOL")
 
-  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  account   BudgetAccount         @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  operation IdempotencyOperation? @relation("OperationReservation", fields: [logicalRunId, operationId, resourceKind], references: [logicalRunId, operationId, resourceKind], onDelete: Restrict, onUpdate: Restrict, map: "BudgetReservation_operation_fkey")
+  toolWindows ExecutionWindow[] @relation("ToolWindowLink")
 
   @@unique([logicalRunId, stage, attempt, seq])
+  @@unique([logicalRunId, operationId])
+  @@unique([logicalRunId, operationId, resourceKind])
+  @@unique([logicalRunId, operationId, reservationId])
   @@index([logicalRunId, status, leaseExpiresAt])
   @@index([logicalRunId, reservationId])
 }
 
-/// C2-A: one durable active-execution window. Conservatively charged in full
-/// when an orphan window's lease expires; settled with actual ms on clean exit.
+/// Gate A (T-A19): one durable active-execution window. Tool windows link 1:1
+/// to their BudgetReservation; model windows carry reservationId = NULL.
 model ExecutionWindow {
   id             String   @id @default(uuid())
   logicalRunId   String
@@ -858,15 +866,22 @@ model ExecutionWindow {
   reservedMs     Int
   /// Actual monotonic active milliseconds, set only on clean finalization.
   actualMs       Int?
-  /// OPEN, CLOSED or EXPIRED (checked by the service/repository layer).
+  /// OPEN, CLOSED or EXPIRED.
   status         String   @default("OPEN")
   leaseExpiresAt DateTime
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+  operationId    String?
+  reservationId  String?  @unique
+  legacyRow      Boolean  @default(false)
+  resourceKind   String   @default("TOOL")
 
-  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  account     BudgetAccount         @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  operation   IdempotencyOperation? @relation("OperationWindow", fields: [logicalRunId, operationId, resourceKind], references: [logicalRunId, operationId, resourceKind], onDelete: Restrict, onUpdate: Restrict, map: "ExecutionWindow_operation_fkey")
+  reservation BudgetReservation? @relation("ToolWindowLink", fields: [logicalRunId, operationId, reservationId], references: [logicalRunId, operationId, reservationId], onDelete: Restrict, onUpdate: Restrict, map: "ExecutionWindow_tool_link_fkey")
 
   @@unique([logicalRunId, stage, attempt, seq])
+  @@unique([logicalRunId, operationId])
   @@index([logicalRunId, status, leaseExpiresAt])
 }
 
@@ -893,18 +908,35 @@ model ExecutionAttempt {
   @@index([logicalRunId, status, leaseExpiresAt])
 }
 
-/// C2-A: durable idempotency primitive for future shortlist confirm/schedule
-/// endpoints. Does not reuse the existing in-memory Save idempotency store.
+/// Gate A (T-A19): strict durable operation ledger. A committed row is never
+/// in CLAIMED; CLAIMED is transient inside the atomic authorization tx.
 model IdempotencyOperation {
-  logicalRunId  String
-  operationId   String
-  operationType String   @default("repair-round")
-  createdAt     DateTime @default(now())
+  logicalRunId       String
+  operationId        String
+  /// repair-round, tool-dispatch, model-operation.
+  operationType      String   @default("repair-round")
+  resourceKind       String   @default("REPAIR")
+  /// SHA-256 hex (64 lowercase chars); application operationId is separate.
+  payloadFingerprint String?
+  /// DISPATCH_AUTHORIZED, DISPATCH_STARTED, SETTLED, UNCERTAIN, RECOVERED.
+  status             String   @default("CLAIMED")
+  leaseExpiresAt     DateTime?
+  settlementOutcome  String?
+  actualMs           Int?
+  settledAt          DateTime?
+  recoveredAt        DateTime?
+  legacyRow          Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @default(now())
 
-  account BudgetAccount @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  account      BudgetAccount       @relation(fields: [logicalRunId], references: [logicalRunId], onDelete: Cascade)
+  reservations BudgetReservation[] @relation("OperationReservation")
+  windows      ExecutionWindow[]   @relation("OperationWindow")
 
   @@id([logicalRunId, operationId])
+  @@unique([logicalRunId, operationId, resourceKind])
   @@index([logicalRunId, operationType])
+  @@index([status, leaseExpiresAt])
 }
 model IdempotencyRecord {
   /// JSON.stringify([ownerUserId, endpoint, idempotencyKey]).

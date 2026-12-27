@@ -12,6 +12,7 @@ import {
   type ExecutionAttemptRecord,
   type ExecutionWindowRecord,
   type IdempotencyCompletion,
+  type IdempotencyOperationRecord,
   type IdempotencyRecord,
   type NewCandidateItem,
   type NewCandidateShortlist,
@@ -132,6 +133,40 @@ export function toAccount(row: {
   };
 }
 
+export function toOperation(row: {
+  logicalRunId: string;
+  operationId: string;
+  operationType: string;
+  resourceKind: string;
+  payloadFingerprint: string | null;
+  status: string;
+  leaseExpiresAt: Date | null;
+  settlementOutcome: string | null;
+  actualMs: number | null;
+  settledAt: Date | null;
+  recoveredAt: Date | null;
+  legacyRow: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}): IdempotencyOperationRecord {
+  return {
+    logicalRunId: row.logicalRunId,
+    operationId: row.operationId,
+    operationType: row.operationType,
+    resourceKind: row.resourceKind,
+    payloadFingerprint: row.payloadFingerprint,
+    status: row.status,
+    leaseExpiresAt: row.leaseExpiresAt,
+    settlementOutcome: row.settlementOutcome,
+    actualMs: row.actualMs,
+    settledAt: row.settledAt,
+    recoveredAt: row.recoveredAt,
+    legacyRow: row.legacyRow,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 export function toReservation(row: {
   reservationId: string;
   logicalRunId: string;
@@ -144,6 +179,9 @@ export function toReservation(row: {
   leaseExpiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
+  operationId?: string | null;
+  legacyRow?: boolean;
+  resourceKind?: string;
 }): BudgetReservationRecord {
   return {
     reservationId: row.reservationId,
@@ -157,6 +195,11 @@ export function toReservation(row: {
     leaseExpiresAt: row.leaseExpiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    ...(row.operationId !== undefined ? { operationId: row.operationId } : {}),
+    ...(row.legacyRow !== undefined ? { legacyRow: row.legacyRow } : {}),
+    ...(row.resourceKind !== undefined
+      ? { resourceKind: row.resourceKind }
+      : {}),
   };
 }
 
@@ -173,6 +216,10 @@ export function toWindow(row: {
   leaseExpiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
+  operationId?: string | null;
+  reservationId?: string | null;
+  legacyRow?: boolean;
+  resourceKind?: string;
 }): ExecutionWindowRecord {
   return {
     id: row.id,
@@ -187,6 +234,14 @@ export function toWindow(row: {
     leaseExpiresAt: row.leaseExpiresAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    ...(row.operationId !== undefined ? { operationId: row.operationId } : {}),
+    ...(row.reservationId !== undefined
+      ? { reservationId: row.reservationId }
+      : {}),
+    ...(row.legacyRow !== undefined ? { legacyRow: row.legacyRow } : {}),
+    ...(row.resourceKind !== undefined
+      ? { resourceKind: row.resourceKind }
+      : {}),
   };
 }
 
