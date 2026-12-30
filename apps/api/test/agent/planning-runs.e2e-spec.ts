@@ -24,6 +24,11 @@ import { testPlace } from '../support/rule-sources.js';
 
 const DATE = '2026-12-14';
 
+let keySeq = 0;
+
+/** A distinct deterministic key for each independent logical operation. */
+const nextKey = (): string => `e2e-planning-${++keySeq}`;
+
 const validDraft = JSON.stringify({
   days: [
     {
@@ -98,6 +103,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-01: an unauthenticated request is rejected', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .send(intent);
 
     expect(response.status).toBe(401);
@@ -106,6 +112,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-02: a valid request returns a private draft, never a false completion', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -122,6 +129,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-03: the session user reaches the tool context, not a body field', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, userId: 'someone-else' });
 
@@ -134,6 +142,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(withoutPrompt);
 
@@ -144,6 +153,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-05: an invalid date is rejected', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, date: '2026-02-30' });
 
@@ -154,6 +164,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-06: a group the caller does not belong to is a 404', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, groupId: '00000000-0000-4000-8000-000000000000' });
 
@@ -164,6 +175,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-07: the seven-tool registry is complete and the model sees exactly them', async () => {
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -181,6 +193,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -191,6 +204,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-09: no provider secret appears in the response', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -205,6 +219,7 @@ describe('POST /api/v1/planning-runs', () => {
     // Nothing is persisted, so there is no retrieval route for anyone.
     const first = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -222,6 +237,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send(intent);
 
@@ -262,6 +278,7 @@ describe('POST /api/v1/planning-runs', () => {
 
       const response = await request(created.app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', auth.bearer)
         .send(intent);
 
@@ -328,6 +345,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({
         ...intent,
@@ -364,6 +382,7 @@ describe('POST /api/v1/planning-runs', () => {
     ]) {
       const response = await request(app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', caller.bearer)
         .send({ ...intent, groupId: group.id, ...field });
 
@@ -388,6 +407,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', stranger.bearer)
       .send({ ...intent, groupId: group.id });
 
@@ -409,6 +429,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', member.bearer)
       .send({ ...intent, groupId: group.id });
 
@@ -489,6 +510,7 @@ describe('POST /api/v1/planning-runs', () => {
 
       await request(withPlaces.app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', caller.bearer)
         .send({
           ...intent,
@@ -521,6 +543,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({ ...intent, hoursFrom: '10:30', hoursTo: '16:45' });
 
@@ -539,6 +562,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send(intent);
 
@@ -561,6 +585,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({ ...intent, groupId: group.id });
 
