@@ -42,6 +42,7 @@ import {
 import type { GeminiClientPort } from '../port/gemini-model-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { createReferenceDataLoader } from './reference-data.js';
+import { defaultReferenceDataDir } from './reference-data-path.js';
 import type { AgentReferenceData } from './reference-data.js';
 import { createFileRunLogSink } from './run-log.sink.js';
 import type { TelemetrySink } from '../../observability/sink.js';
@@ -77,11 +78,6 @@ export const AGENT_WORKER_ID = Symbol('AGENT_WORKER_ID');
  */
 export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
 
-/** The repository root, four levels above `apps/api/src/agent/http`. */
-function defaultDataDir(): string {
-  return process.env.DATA_DIR ?? join(process.cwd(), '..', '..', 'data');
-}
-
 @Module({
   imports: [
     AuthModule,
@@ -102,7 +98,7 @@ function defaultDataDir(): string {
       // the process runs, and every consumer must see the same data.
       provide: AGENT_REFERENCE_DATA,
       useFactory: (): (() => Promise<AgentReferenceData>) =>
-        createReferenceDataLoader(defaultDataDir()),
+        createReferenceDataLoader(defaultReferenceDataDir()),
     },
     {
       // Built on first use, not at import time: a missing key must not stop

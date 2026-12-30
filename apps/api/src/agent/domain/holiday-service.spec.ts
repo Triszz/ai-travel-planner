@@ -8,6 +8,7 @@ import { buildWeather, forecastDay } from './weather.js';
 import { holidayContextLine } from './holiday-context.js';
 import { getWeatherTool } from '../tools/get-weather.tool.js';
 import { createReferenceDataLoader } from '../http/reference-data.js';
+import { defaultReferenceDataDir } from '../http/reference-data-path.js';
 
 /**
  * T-A4 (Phase B): service-level verification of the established holiday
@@ -277,7 +278,7 @@ describe('holiday contract on the tracked frozen file (T-A4)', () => {
   it('H-01b/H-02b/H-03b: data/weather.json publishes 2026-12-14..2026-12-22, all holiday:null in Asia/Ho_Chi_Minh', async () => {
     // Read the actual tracked file through the real loader (no network,
     // no fixture substitution) and pin its established shape.
-    const dataDir = join(process.cwd(), '..', '..', 'data');
+    const dataDir = defaultReferenceDataDir();
     const { weather } = await createReferenceDataLoader(dataDir)();
 
     if (!weather) {

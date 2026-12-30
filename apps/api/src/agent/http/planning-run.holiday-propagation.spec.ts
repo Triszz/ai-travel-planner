@@ -12,6 +12,7 @@ import type { PlanningRunInput } from './planning-run.request.js';
 import type { AgentReferenceData } from './reference-data.js';
 import { PlanningRunService } from './planning-run.service.js';
 import { createReferenceDataLoader } from './reference-data.js';
+import { defaultReferenceDataDir } from './reference-data-path.js';
 import { getWeatherTool } from '../tools/get-weather.tool.js';
 
 /**
@@ -152,10 +153,7 @@ describe('H-06 holiday propagation to Agent planning context (T-A4)', () => {
     // tracked data/ directory (all holiday:null there) and at no fixture:
     // the tool and the prompt line are both derived from the same loaded
     // value, so for every published date they must agree on holiday-ness.
-    const load = createReferenceDataLoader(
-      // apps/api is the cwd under vitest; data/ is two levels up.
-      `${process.cwd()}\\..\\..\\data`,
-    );
+    const load = createReferenceDataLoader(defaultReferenceDataDir());
     const { weather: loaded } = await load();
     if (!loaded) {
       throw new Error('tracked weather.json must load through the factory');
