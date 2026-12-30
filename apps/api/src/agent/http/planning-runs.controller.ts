@@ -10,7 +10,10 @@ import {
   parsePlanningRunBody,
   PlanningRunRequestError,
 } from './planning-run.request.js';
-import { PlanningRunService } from './planning-run.service.js';
+import {
+  IDEMPOTENCY_KEY_PATTERN,
+  PlanningRunService,
+} from './planning-run.service.js';
 
 /**
  * `POST /api/v1/planning-runs`: starts one private agent run.
@@ -40,6 +43,22 @@ export class PlanningRunsController {
       throw error;
     }
 
-    return this.service.run(userId, input);
+    const idempotencyKey = request.headers['idempotency-key'];
+
+    if (
+      typeof idempotencyKey !== 'string' ||
+      !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)
+    ) {
+      throw new ProblemDetailsException({
+        status: 400,
+        type: 'invalid-idempotency-key',
+        code: 'INVALID_IDEMPOTENCY_KEY',
+        title: 'Bad Request',
+        detail:
+          'Idempotency-Key must contain 1 to 128 printable ASCII characters.',
+      });
+    }
+
+    return this.service.run(userId, input, { idempotencyKey });
   }
 }

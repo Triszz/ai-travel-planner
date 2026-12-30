@@ -70,6 +70,43 @@ const VALID_OUTCOMES = [
 export class PrismaBudgetPersistenceRepository implements BudgetPersistenceRepository {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
+  /**
+   * Monotonic `COLLECTION` attempt allocation for a claimed logical run.
+   *
+   * Runs under the universal `BudgetAccount` row lock and recovers expired
+   * leases first. A live attempt owned by another worker refuses takeover so
+   * concurrent retries cannot both acquire valid ownership; after expiry or
+   * failure, the next retry receives `max(attempt) + 1` on the same account.
+   */
+  async nextCollectionAttempt(input: {
+    logicalRunId: string;
+    workerId: string;
+    now?: Date;
+  }): Promise<number> {
+    return this.runLocked(input.logicalRunId, undefined, async (tx, now) => {
+      await this.recoverExpiredLeasesInternal(tx, input.logicalRunId, now);
+      const rows = await tx.executionAttempt.findMany({
+        where: { logicalRunId: input.logicalRunId, stage: 'COLLECTION' },
+        select: {
+          attempt: true,
+          workerId: true,
+          status: true,
+          leaseExpiresAt: true,
+        },
+      });
+      const effectiveNow = input.now ?? now;
+      const stillLive = rows.find(
+        (row) => row.status === 'STARTED' && row.leaseExpiresAt > effectiveNow,
+      );
+      if (stillLive !== undefined && stillLive.workerId !== input.workerId) {
+        throw new WorkerFenceError(
+          'Cannot allocate a new attempt while a live worker owns the run',
+        );
+      }
+      return rows.reduce((max, row) => Math.max(max, row.attempt), 0) + 1;
+    });
+  }
+
   private assertDomain(input: {
     stage: string;
     attempt: number;

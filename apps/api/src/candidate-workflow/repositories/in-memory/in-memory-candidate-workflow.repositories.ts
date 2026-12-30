@@ -305,6 +305,28 @@ function assertDomain(input: {
 export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRepository {
   constructor(private readonly store: CandidateWorkflowMemoryStore) {}
 
+  async nextCollectionAttempt(input: {
+    logicalRunId: string;
+    workerId: string;
+    now?: Date;
+  }): Promise<number> {
+    const now = input.now ?? new Date();
+    await this.recoverExpiredLeases({ logicalRunId: input.logicalRunId, now });
+    const rows = [...this.store.attempts.values()].filter(
+      (row) =>
+        row.logicalRunId === input.logicalRunId && row.stage === 'COLLECTION',
+    );
+    const live = rows.find(
+      (row) => row.status === 'STARTED' && row.leaseExpiresAt > now,
+    );
+    if (live !== undefined && live.workerId !== input.workerId) {
+      throw new WorkerFenceError(
+        'Cannot allocate a new attempt while a live worker owns the run',
+      );
+    }
+    return rows.reduce((max, row) => Math.max(max, row.attempt), 0) + 1;
+  }
+
   async getOrCreateAccount(logicalRunId: string): Promise<BudgetAccountRecord> {
     if (!this.store.accounts.has(logicalRunId)) {
       const now = new Date();

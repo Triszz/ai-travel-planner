@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Module } from '@nestjs/common';
 import { join } from 'node:path';
 
@@ -49,12 +51,24 @@ import {
   TelemetryModule,
 } from '../../observability/telemetry.module.js';
 import { buildAgentLoop } from './agent.composition.js';
+import type { AgentLoop } from '../loop/agent-loop.js';
 import { PlanningRunService } from './planning-run.service.js';
 import { PlanningRunsController } from './planning-runs.controller.js';
+import { IDEMPOTENCY_REPOSITORY } from '../../candidate-workflow/repositories/repository.tokens.js';
+import type { IdempotencyRepository } from '../../candidate-workflow/repositories/idempotency.port.js';
+import { BUDGET_PERSISTENCE_REPOSITORY } from '../../candidate-workflow/repositories/repository.tokens.js';
+import type { BudgetPersistenceRepository } from '../../candidate-workflow/repositories/budget-ledger.port.js';
+import { CandidateWorkflowModule } from '../../candidate-workflow/candidate-workflow.module.js';
 
 export const AGENT_MODEL = Symbol('AGENT_MODEL');
 export const AGENT_LOOP_FOR = Symbol('AGENT_LOOP_FOR');
 export const GEMINI_CLIENT = Symbol('GEMINI_CLIENT');
+/**
+ * The one server-owned worker identity source for durable execution attempts.
+ *
+ * A fresh id is minted for every stage attempt, never accepted from a request.
+ */
+export const AGENT_WORKER_ID = Symbol('AGENT_WORKER_ID');
 /**
  * The one reference-data loader of the process.
  *
@@ -79,6 +93,7 @@ function defaultDataDir(): string {
     CheckInsModule,
     PlanningRunsModule,
     TelemetryModule,
+    CandidateWorkflowModule,
   ],
   controllers: [PlanningRunsController],
   providers: [
@@ -147,6 +162,10 @@ function defaultDataDir(): string {
       inject: [GEMINI_CLIENT],
     },
     {
+      provide: AGENT_WORKER_ID,
+      useFactory: (): (() => string) => randomUUID,
+    },
+    {
       provide: AGENT_LOOP_FOR,
       useFactory: (
         places: PlaceRepository,
@@ -157,6 +176,8 @@ function defaultDataDir(): string {
         profiles: MemberProfileRepository,
         checkIns: CheckInRepository,
         referenceData: () => Promise<AgentReferenceData>,
+        budgetRepository: BudgetPersistenceRepository,
+        nextWorkerId: () => string,
       ) => {
         const runLogPath =
           process.env.AGENT_RUN_LOG_PATH ??
@@ -175,6 +196,13 @@ function defaultDataDir(): string {
             readonly userId: string;
             readonly groupId: string | null;
           },
+          execution?: {
+            readonly stage: 'COLLECTION' | 'SCHEDULE';
+            readonly attempt: number;
+            readonly workerId?: string;
+            readonly collection?: boolean;
+            readonly activeAliases?: readonly string[];
+          },
         ) =>
           buildAgentLoop(
             {
@@ -192,6 +220,7 @@ function defaultDataDir(): string {
               ...(identity === undefined ? {} : { runLogIdentity: identity }),
               onRunLogged,
               telemetry: createTelemetryRecorder({ sink: telemetrySink }),
+              production: { budgetRepository, nextWorkerId, execution },
             },
           );
       },
@@ -204,6 +233,8 @@ function defaultDataDir(): string {
         MEMBER_PROFILE_REPOSITORY,
         CHECK_IN_REPOSITORY,
         AGENT_REFERENCE_DATA,
+        BUDGET_PERSISTENCE_REPOSITORY,
+        AGENT_WORKER_ID,
       ],
     },
     {
@@ -218,15 +249,40 @@ function defaultDataDir(): string {
             readonly userId: string;
             readonly groupId: string | null;
           },
-        ) => ReturnType<typeof buildAgentLoop>,
+          execution?: {
+            readonly stage: 'COLLECTION' | 'SCHEDULE';
+            readonly attempt: number;
+            readonly workerId?: string;
+            readonly collection?: boolean;
+            readonly activeAliases?: readonly string[];
+          },
+        ) => AgentLoop | Promise<AgentLoop>,
         runs: PlanningRunRepository,
         referenceData: () => Promise<AgentReferenceData>,
-      ) => new PlanningRunService({ groups, loopFor, runs, referenceData }),
+        budgetRepository: BudgetPersistenceRepository,
+        idempotency: IdempotencyRepository,
+        nextWorkerId: () => string,
+        telemetrySink: TelemetrySink,
+      ) =>
+        new PlanningRunService({
+          groups,
+          loopFor,
+          runs,
+          referenceData,
+          budgetRepository,
+          idempotency,
+          nextWorkerId,
+          telemetry: createTelemetryRecorder({ sink: telemetrySink }),
+        }),
       inject: [
         GROUP_STORE,
         AGENT_LOOP_FOR,
         PLANNING_RUN_REPOSITORY,
         AGENT_REFERENCE_DATA,
+        BUDGET_PERSISTENCE_REPOSITORY,
+        IDEMPOTENCY_REPOSITORY,
+        AGENT_WORKER_ID,
+        TELEMETRY_SINK,
       ],
     },
   ],

@@ -1,7 +1,27 @@
+import type {
+  BudgetLedger,
+  BudgetOperationOutcome,
+  BudgetSnapshotView,
+  BudgetToolLease,
+  BudgetWindowLease,
+} from './budget-ledger.js';
+import {
+  BUDGET_LIMITS,
+  BudgetLimitError,
+  WorkerFenceError,
+} from '../../candidate-workflow/persistence.types.js';
+import type { SevenToolName } from '../tools/registry.js';
+import type { StageScopedToolDispatch } from '../collection/collection-tools.js';
+import type { CollectionValidationResult } from '../collection/collection-response.js';
+import type {
+  EvidenceToolName,
+  ToolEvidenceSource,
+} from '../collection/provenance.js';
 import {
   parseSchedule,
   InvalidScheduleError,
 } from '../../plans/domain/schedule.js';
+import { COLLECTION_ERROR_CODES } from '../collection/collection-response.js';
 import type { ToolContext, ToolResult } from '../tools/tool.js';
 import type { DispatchObservation, ToolRegistry } from '../tools/registry.js';
 import type { RunLogEntry } from './run-log.js';
@@ -52,7 +72,24 @@ export const AGENT_LIMITS = {
 } as const;
 
 export type AgentLimit =
-  'REPAIR_ROUNDS' | 'TOOL_CALLS' | 'TIMEOUT' | 'SPEND_CAP' | null;
+  | 'REPAIR_ROUNDS'
+  | 'TOOL_CALLS'
+  | 'TIMEOUT'
+  | 'SPEND_CAP'
+  | 'WORKER_FENCED'
+  | 'LEDGER_REJECTED'
+  | null;
+
+/**
+ * Explicit typed outcome of a durable-ledger refusal.
+ *
+ * `limit` is one of the ratified D8a `event.ts` `LIMITS` values; telemetry
+ * and logging stay observational and never decide the run's outcome.
+ */
+export interface LedgerRefusal {
+  readonly limit: AgentLimit;
+  readonly reason: string;
+}
 
 /**
  * When the loop tells the model how many calls it still has.
@@ -178,6 +215,32 @@ export interface AgentLoopOptions {
    * touching the real budget.
    */
   readonly spendLedger?: SpendLedger;
+  /**
+   * Durable logical-run budget. When present, it is the sole authority for
+   * tool calls, repair rounds and active duration; legacy limits are bypassed.
+   * When absent, the legacy `AGENT_LIMITS` path is preserved verbatim.
+   */
+  readonly budgetLedger?: BudgetLedger;
+  /** Authoritative stage-entry budget snapshot (ledger mode). */
+  readonly initialBudget?: BudgetSnapshotView;
+  /** Monotonic remaining active duration (ms) for ledger mode. */
+  readonly remainingDurationMs?: () => number;
+  /**
+   * Additive collection-stage policy. When absent, `AgentLoop` behaves exactly
+   * as before. Collection tools are exposed to the model, disallowed tool
+   * names are rejected before dispatch, and the response is validated by the
+   * injected collection response validator instead of `parseSchedule`.
+   */
+  readonly collection?: {
+    readonly systemPrompt: string;
+    readonly allowedToolNames: readonly SevenToolName[];
+    readonly dispatch: StageScopedToolDispatch;
+    readonly validateResponse: (
+      content: string,
+    ) => Promise<CollectionValidationResult>;
+    /** Observes successful collection tool results for typed provenance. */
+    readonly observeToolResult?: (source: ToolEvidenceSource) => void;
+  };
   /** Identity written to the run log. Defaults keep a direct caller quiet. */
   readonly runLogIdentity?: {
     readonly runId: string;
@@ -267,9 +330,16 @@ export class AgentLoop {
   private readonly onToolCall: ((call: ObservedToolCall) => void) | undefined;
   private readonly telemetry: TelemetryRecorder | undefined;
   private readonly spendLedger: SpendLedger;
+  private readonly budgetLedger: BudgetLedger | undefined;
+  private settledRefusal: LedgerRefusal | null = null;
+  private readonly initialBudget: BudgetSnapshotView | undefined;
+  private readonly remainingDurationMs: (() => number) | undefined;
   private readonly runLogIdentity: NonNullable<
     AgentLoopOptions['runLogIdentity']
   >;
+  private readonly collection: AgentLoopOptions['collection'];
+  /** Last collection error code, for repair diagnostics only; never a budget. */
+  private collectionErrorCode: string | null = null;
 
   constructor(options: AgentLoopOptions) {
     this.model = options.model;
@@ -280,6 +350,15 @@ export class AgentLoop {
     this.onToolCall = options.onToolCall;
     this.telemetry = options.telemetry;
     this.spendLedger = options.spendLedger ?? processSpendLedger();
+    this.budgetLedger = options.budgetLedger;
+    this.initialBudget =
+      options.initialBudget ?? options.budgetLedger?.initialBudget;
+    this.remainingDurationMs =
+      options.remainingDurationMs ??
+      (options.budgetLedger?.remainingDurationMs
+        ? () => options.budgetLedger!.remainingDurationMs()
+        : undefined);
+    this.collection = options.collection;
     this.runLogIdentity = options.runLogIdentity ?? {
       runId: '',
       requestId: '',
@@ -444,6 +523,19 @@ export class AgentLoop {
     return (SEVEN_TOOL_NAMES as readonly string[]).includes(name)
       ? name
       : 'UNKNOWN_TOOL';
+  }
+
+  /** Narrow a dispatched collection tool name to the typed evidence tool set. */
+  private isEvidenceToolName(name: string): EvidenceToolName | null {
+    switch (name) {
+      case 'search_places':
+      case 'get_menu':
+      case 'get_profile':
+      case 'get_weather':
+        return name;
+      default:
+        return null;
+    }
   }
 
   /**
@@ -621,10 +713,15 @@ export class AgentLoop {
       return;
     }
 
+    const collectionCode = this.collectionErrorCode;
+
     this.emitSpan('validator.rejected', {
       durationMs,
       attributes: {
-        ruleCodes: AgentLoop.ruleCodesOf(violations),
+        ruleCodes:
+          collectionCode === null
+            ? AgentLoop.ruleCodesOf(violations)
+            : collectionCode,
         violationCount: violations.length,
       },
     });
@@ -636,6 +733,7 @@ export class AgentLoop {
     repairRound: number,
     violations: readonly string[],
     durationMs: number,
+    collectionCode: string | null = null,
   ): void {
     if (!this.telemetry) {
       return;
@@ -646,7 +744,10 @@ export class AgentLoop {
         durationMs,
         attributes: {
           repairRound,
-          ruleCodes: AgentLoop.ruleCodesOf(violations),
+          ruleCodes:
+            collectionCode === null
+              ? AgentLoop.ruleCodesOf(violations)
+              : collectionCode,
           violationCount: violations.length,
         },
       });
@@ -660,7 +761,742 @@ export class AgentLoop {
     });
   }
 
+  /**
+   * Maps a durable-ledger exception to a ratified `event.ts` limit category.
+   * Non-ledger errors are not swallowed: they map to `LEDGER_REJECTED`.
+   */
+  private ledgerRefusal(error: unknown): LedgerRefusal {
+    if (error instanceof WorkerFenceError) {
+      return { limit: 'WORKER_FENCED', reason: error.message };
+    }
+
+    if (error instanceof BudgetLimitError) {
+      return {
+        limit: error.limit === 'active-ms' ? 'TIMEOUT' : 'TOOL_CALLS',
+        reason: error.message,
+      };
+    }
+
+    return {
+      limit: 'LEDGER_REJECTED',
+      reason: error instanceof Error ? error.message : 'Ledger rejection',
+    };
+  }
+
+  /**
+   * Ledger mode: the injected `BudgetLedger` (backed by the C2-B
+   * `BudgetPersistenceRepository`) is the sole authority for tool calls,
+   * repair rounds and active execution duration. `withinDeadline` still races
+   * the real provider/tool promises using the injected clock; its result is
+   * settled into the durable ledger, never used as a second budget authority.
+   */
+  private async runLedger(
+    userRequest: string,
+    context: ToolContext,
+    ledger: BudgetLedger,
+  ): Promise<AgentRunResult> {
+    const startedAt = this.now();
+    const messages: ModelMessage[] = [{ role: 'user', content: userRequest }];
+    const collection = this.collection;
+    const tools =
+      collection === undefined
+        ? toolDefinitions(this.registry)
+        : toolDefinitions(this.registry).filter((tool) =>
+            (collection.allowedToolNames as readonly string[]).includes(
+              tool.name,
+            ),
+          );
+    const dispatchTool = () =>
+      collection === undefined ? this.registry : collection.dispatch;
+    const toolCalls: { name: string; ok: boolean }[] = [];
+    let repaired = 0;
+
+    const warnings: string[] = [];
+    const usage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      pricedCalls: 0,
+      unpricedCalls: 0,
+    };
+    const runController = new AbortController();
+
+    this.emitSpan('run.started');
+
+    let draft: Record<string, unknown> | null = null;
+    const refusalOf = (): LedgerRefusal | null => this.settledRefusal;
+
+    const logged = (result: Omit<AgentRunResult, 'usage'>): AgentRunResult => {
+      runController.abort();
+
+      const durationMs = Math.max(0, this.now() - startedAt);
+      const full: AgentRunResult = {
+        ...result,
+        usage: { ...usage, costMicros: this.runCostMicros(usage) },
+      };
+
+      this.recordTerminal(full, durationMs);
+
+      try {
+        this.onRunLogged?.(
+          buildRunLogEntry(
+            {
+              runId: this.runLogIdentity.runId,
+              requestId: this.runLogIdentity.requestId,
+              userId: this.runLogIdentity.userId,
+              groupId: this.runLogIdentity.groupId,
+              model: this.model.id,
+              status: full.status,
+              limitReached: full.limitReached,
+              toolCalls: full.toolCalls,
+              repairRounds: full.repairRounds,
+              durationMs,
+            },
+            {
+              knownTools: SEVEN_TOOL_NAMES,
+              maxToolCalls: BUDGET_LIMITS.MAX_TOOL_CALLS,
+            },
+          ),
+        );
+      } catch {
+        // The log is evidence, never a reason for a run to fail.
+      }
+
+      return full;
+    };
+
+    const finish = (limitReached: AgentLimit): AgentRunResult => {
+      if (limitReached !== null) {
+        warnings.push(
+          `Limit reached: ${limitReached}. The plan may be incomplete and is not validated.`,
+        );
+      }
+
+      return logged({
+        status:
+          limitReached === null
+            ? 'completed'
+            : draft === null
+              ? 'failed'
+              : 'incomplete',
+        draft,
+        warnings,
+        limitReached,
+        toolCalls,
+        repairRounds: repaired,
+      });
+    };
+
+    const stopForRefusal = (error: unknown): AgentRunResult => {
+      const refusal = this.ledgerRefusal(error);
+
+      this.settledRefusal = refusal;
+      warnings.push(`Durable ledger stopped the run: ${refusal.limit}.`);
+
+      return logged({
+        status: draft === null ? 'failed' : 'incomplete',
+        draft,
+        warnings,
+        limitReached: refusal.limit,
+        toolCalls,
+        repairRounds: repaired,
+      });
+    };
+
+    const stopWithLimit = (limitReached: AgentLimit): AgentRunResult => {
+      this.settledRefusal = {
+        limit: limitReached,
+        reason: limitReached ?? 'none',
+      };
+      warnings.push(`Durable ledger stopped the run: ${limitReached}.`);
+
+      return logged({
+        status: draft === null ? 'failed' : 'incomplete',
+        draft,
+        warnings,
+        limitReached,
+        toolCalls,
+        repairRounds: repaired,
+      });
+    };
+
+    const remainingActiveMs = (): number =>
+      Math.max(0, this.remainingDurationMs?.() ?? Number.MAX_SAFE_INTEGER);
+
+    const operationWindowMs = async (): Promise<number> =>
+      Math.max(
+        1,
+        Math.min(
+          BUDGET_LIMITS.OPERATION_WINDOW_MS,
+          remainingActiveMs(),
+          (await ledger.snapshot()).remainingActiveMs,
+        ),
+      );
+
+    const settledActualMs = (started: number, reservedMs: number): number =>
+      Math.max(0, Math.min(Math.round(this.now() - started), reservedMs));
+
+    const consumedActiveMs = async (): Promise<number> => {
+      const snap = await ledger.snapshot();
+      return (
+        BUDGET_LIMITS.MAX_ACTIVE_MS -
+        snap.remainingActiveMs -
+        snap.reservedActiveMs
+      );
+    };
+
+    const settleWindow = async (
+      windowId: string,
+      outcome: BudgetOperationOutcome,
+      started: number,
+      reservedMs: number,
+    ): Promise<boolean> => {
+      const remainingBefore = (await ledger.snapshot()).remainingActiveMs;
+      const actual = settledActualMs(started, reservedMs);
+      try {
+        await ledger.finalizeExecutionWindow({
+          windowId,
+          outcome,
+          actualMs: Math.min(actual, remainingBefore),
+        });
+        return true;
+      } catch (error) {
+        stopForRefusal(error);
+        return false;
+      }
+    };
+
+    for (;;) {
+      if (
+        remainingActiveMs() <= 0 ||
+        (await consumedActiveMs()) >= BUDGET_LIMITS.MAX_ACTIVE_MS
+      ) {
+        return finish('TIMEOUT');
+      }
+
+      let window: BudgetWindowLease;
+
+      try {
+        window = await ledger.reserveExecutionWindow({
+          reservedMs: await operationWindowMs(),
+        });
+      } catch (error) {
+        return stopForRefusal(error);
+      }
+
+      if (window.limit !== null) {
+        return finish(window.limit);
+      }
+
+      const spendReservation = reserveForModelCall(
+        this.spendLedger,
+        this.model.id,
+        this.estimatePromptTokens(messages, tools),
+      );
+
+      if (!spendReservation.granted) {
+        if (!(await settleWindow(window.windowId, 'failure', this.now(), 0))) {
+          return stopWithLimit(refusalOf()?.limit ?? 'LEDGER_REJECTED');
+        }
+
+        return finish('SPEND_CAP');
+      }
+
+      const modelStartedAt = this.now();
+      const modelMark = this.telemetry?.mark();
+
+      this.emitSpan('model.call.started', {
+        attributes: { model: this.model.id },
+      });
+
+      const response = await this.withinDeadline(
+        this.model.complete({
+          system:
+            collection === undefined
+              ? SYSTEM_PROMPT.replace(
+                  `${AGENT_LIMITS.toolCalls} tool calls`,
+                  `${BUDGET_LIMITS.MAX_TOOL_CALLS} tool calls`,
+                )
+              : collection.systemPrompt,
+          messages: [...messages],
+          tools,
+          timeoutMs: Math.min(remainingActiveMs(), window.reservedMs),
+          signal: runController.signal,
+        }),
+        this.now() +
+          Math.min(
+            remainingActiveMs(),
+            (await ledger.snapshot()).remainingActiveMs,
+            window.reservedMs,
+          ),
+        runController,
+      );
+
+      const modelDurationMs =
+        modelMark === undefined ? 0 : (this.telemetry?.since(modelMark) ?? 0);
+
+      if (
+        response === TIMED_OUT ||
+        remainingActiveMs() <= 0 ||
+        (await consumedActiveMs()) >= BUDGET_LIMITS.MAX_ACTIVE_MS
+      ) {
+        if (
+          !(await settleWindow(
+            window.windowId,
+            'timeout',
+            modelStartedAt,
+            window.reservedMs,
+          ))
+        ) {
+          return stopWithLimit(refusalOf()?.limit ?? 'LEDGER_REJECTED');
+        }
+        this.settleModelCall(spendReservation.reservationId, undefined, usage);
+        this.recordModelCall('timed_out', modelDurationMs);
+
+        return finish('TIMEOUT');
+      }
+
+      if (response.kind === 'cancelled') {
+        if (
+          !(await settleWindow(
+            window.windowId,
+            'timeout',
+            modelStartedAt,
+            window.reservedMs,
+          ))
+        ) {
+          return stopWithLimit(refusalOf()?.limit ?? 'LEDGER_REJECTED');
+        }
+        this.settleModelCall(spendReservation.reservationId, undefined, usage);
+        this.recordModelCall('timed_out', modelDurationMs);
+
+        return finish('TIMEOUT');
+      }
+
+      if (response.kind === 'error') {
+        if (
+          !(await settleWindow(
+            window.windowId,
+            'failure',
+            modelStartedAt,
+            window.reservedMs,
+          ))
+        ) {
+          return stopWithLimit(refusalOf()?.limit ?? 'LEDGER_REJECTED');
+        }
+        this.settleModelCall(spendReservation.reservationId, undefined, usage);
+        this.recordModelCall('failed', modelDurationMs);
+        warnings.push(`The model provider failed: ${response.message}`);
+
+        return logged({
+          status: draft === null ? 'failed' : 'incomplete',
+          draft,
+          warnings,
+          limitReached: refusalOf()?.limit ?? null,
+          toolCalls,
+          repairRounds: repaired,
+        });
+      }
+
+      if (
+        !(await settleWindow(
+          window.windowId,
+          'success',
+          modelStartedAt,
+          window.reservedMs,
+        ))
+      ) {
+        return stopWithLimit(refusalOf()?.limit ?? 'LEDGER_REJECTED');
+      }
+      this.settleModelCall(
+        spendReservation.reservationId,
+        'usage' in response ? response.usage : undefined,
+        usage,
+      );
+      this.recordModelCall(
+        'succeeded',
+        modelDurationMs,
+        'usage' in response ? response.usage : undefined,
+      );
+
+      if (response.kind === 'tool-calls') {
+        const ids = response.calls.map((call) => call.id);
+
+        if (new Set(ids).size !== ids.length) {
+          warnings.push(
+            'The model sent duplicate tool-call ids; the batch was rejected.',
+          );
+
+          return logged({
+            status: draft === null ? 'failed' : 'incomplete',
+            draft,
+            warnings,
+            limitReached: refusalOf()?.limit ?? null,
+            toolCalls,
+            repairRounds: repaired,
+          });
+        }
+
+        messages.push({
+          role: 'assistant',
+          content: '',
+          toolCalls: response.calls.map((call) => ({
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            ...(call.signature === undefined
+              ? {}
+              : { signature: call.signature }),
+          })),
+        });
+
+        for (const call of response.calls) {
+          if (
+            remainingActiveMs() <= 0 ||
+            (await consumedActiveMs()) > BUDGET_LIMITS.MAX_ACTIVE_MS
+          ) {
+            return finish('TIMEOUT');
+          }
+
+          // Read the authoritative durable remaining allowance before every
+          // dispatch. The 13th call is rejected before any handler runs.
+          if ((await ledger.snapshot()).remainingToolCalls <= 0) {
+            return stopWithLimit('TOOL_CALLS');
+          }
+
+          let lease: BudgetToolLease;
+
+          try {
+            lease = await ledger.reserveToolCall({
+              reservedMs: await operationWindowMs(),
+            });
+          } catch (error) {
+            return stopForRefusal(error);
+          }
+
+          if (lease.limit !== null) {
+            return finish(lease.limit);
+          }
+
+          const seq = lease.seq;
+          const toolStartedAt = this.now();
+          const toolMark = this.telemetry?.mark();
+          let dispatchObservation: DispatchObservation | null = null;
+
+          this.emitSpan('tool.call.started', {
+            attributes: { tool: this.knownToolName(call.name) },
+          });
+
+          const dispatched = await this.withinDeadline(
+            dispatchTool().dispatch(call.name, call.arguments, context, (o) => {
+              dispatchObservation = o;
+            }),
+            this.now() +
+              Math.min(
+                remainingActiveMs(),
+                (await ledger.snapshot()).remainingActiveMs,
+                lease.reservedMs,
+              ),
+            runController,
+          );
+
+          const toolDurationMs =
+            toolMark === undefined ? 0 : (this.telemetry?.since(toolMark) ?? 0);
+          const actualMs = settledActualMs(toolStartedAt, lease.reservedMs);
+
+          try {
+            if (dispatched === TIMED_OUT) {
+              await ledger.finalizeReservation({
+                reservationId: lease.reservationId,
+                outcome: 'timeout',
+                actualMs: Math.min(
+                  actualMs,
+                  (await ledger.snapshot()).remainingActiveMs,
+                ),
+              });
+              toolCalls.push(Object.freeze({ name: call.name, ok: false }));
+              this.recordToolCall(
+                dispatchObservation,
+                'timed_out',
+                toolDurationMs,
+              );
+              this.observe({
+                seq,
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+                ok: false,
+                code: null,
+                outcome: 'timeout',
+              });
+
+              return finish('TIMEOUT');
+            }
+
+            const result: ToolResult<unknown> = dispatched;
+
+            try {
+              await ledger.finalizeReservation({
+                reservationId: lease.reservationId,
+                outcome: result.ok ? 'success' : 'failure',
+                actualMs: Math.min(
+                  actualMs,
+                  (await ledger.snapshot()).remainingActiveMs,
+                ),
+              });
+              toolCalls.push(Object.freeze({ name: call.name, ok: result.ok }));
+              this.recordToolCall(
+                dispatchObservation,
+                result.ok ? 'succeeded' : 'failed',
+                toolDurationMs,
+              );
+              this.observe({
+                seq,
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+                ok: result.ok,
+                code: result.ok ? null : result.code,
+                outcome: result.ok ? 'ok' : 'error',
+              });
+
+              if (
+                remainingActiveMs() <= 0 ||
+                (await consumedActiveMs()) >= BUDGET_LIMITS.MAX_ACTIVE_MS
+              ) {
+                return finish('TIMEOUT');
+              }
+
+              messages.push({
+                role: 'tool',
+                content: JSON.stringify(result),
+                toolCallId: call.id,
+                toolName: call.name,
+              });
+
+              // Only a successful dispatch from the collection allowlist can
+              // become typed tool evidence; the model can never supply one.
+              if (result.ok && collection !== undefined) {
+                const evidenceTool = this.isEvidenceToolName(call.name);
+
+                if (evidenceTool !== null) {
+                  collection.observeToolResult?.({
+                    logicalRunId: ledger.logicalRunId,
+                    stage: ledger.stage,
+                    attempt: ledger.attempt,
+                    tool: evidenceTool,
+                    callId: call.id,
+                    data: result.data,
+                  } satisfies ToolEvidenceSource);
+                }
+              }
+            } catch (error) {
+              return stopForRefusal(error);
+            }
+          } catch (error) {
+            return stopForRefusal(error);
+          }
+        }
+
+        const remaining = (await ledger.snapshot()).remainingToolCalls;
+
+        if (remaining > 0 && remaining <= TOOL_BUDGET_NUDGE_AT) {
+          messages.push({
+            role: 'user',
+            content: `You have ${remaining} tool call${remaining === 1 ? '' : 's'} left. Return your best JSON plan now, unless one specific call is still essential.`,
+          });
+        }
+
+        continue;
+      }
+
+      let violations: string[] = [];
+      let schemaValid = false;
+
+      if (collection === undefined) {
+        const candidate = extractJson(response.content);
+
+        if (typeof candidate === 'object' && candidate !== null) {
+          try {
+            parseSchedule(candidate);
+            schemaValid = true;
+          } catch (error) {
+            if (!(error instanceof InvalidScheduleError)) {
+              throw error;
+            }
+          }
+        }
+
+        if (schemaValid) {
+          draft = candidate as Record<string, unknown>;
+
+          try {
+            const validatorStartedAt = this.telemetry?.mark();
+            const validated = await this.withinDeadline(
+              this.validateDraft.validate(draft, context),
+              this.now() +
+                Math.min(
+                  remainingActiveMs(),
+                  (await ledger.snapshot()).remainingActiveMs,
+                  await operationWindowMs(),
+                ),
+              runController,
+            );
+
+            if (validated === TIMED_OUT) {
+              return finish('TIMEOUT');
+            }
+
+            violations = validated;
+            this.recordValidator(
+              violations,
+              validatorStartedAt === undefined
+                ? 0
+                : (this.telemetry?.since(validatorStartedAt) ?? 0),
+            );
+          } catch {
+            violations = ['VALIDATOR: the plan validator failed'];
+            this.recordValidator(violations, 0);
+          }
+        } else {
+          violations = ['SCHEMA: the plan is not a valid schedule'];
+        }
+      } else {
+        this.collectionErrorCode = null;
+
+        try {
+          const validatorStartedAt = this.telemetry?.mark();
+          const validated = await this.withinDeadline(
+            collection.validateResponse(response.content),
+            this.now() +
+              Math.min(
+                remainingActiveMs(),
+                (await ledger.snapshot()).remainingActiveMs,
+                await operationWindowMs(),
+              ),
+            runController,
+          );
+
+          if (validated === TIMED_OUT) {
+            return finish('TIMEOUT');
+          }
+
+          violations = [...validated.violations];
+          this.collectionErrorCode = validated.code ?? null;
+          schemaValid = violations.length === 0;
+
+          if (schemaValid) {
+            draft = validated.result ?? null;
+          }
+
+          this.recordValidator(
+            violations,
+            validatorStartedAt === undefined
+              ? 0
+              : (this.telemetry?.since(validatorStartedAt) ?? 0),
+          );
+        } catch {
+          violations = ['VALIDATOR: the collection validator failed'];
+          this.collectionErrorCode = COLLECTION_ERROR_CODES.SCHEMA_INVALID;
+          this.recordValidator(violations, 0);
+        }
+
+        if (violations.length > 0) {
+          this.emitSpan('validator.rejected', {
+            errorCode: this.collectionErrorCode ?? 'VALIDATOR',
+          });
+        }
+      }
+
+      if (violations.length === 0 && schemaValid) {
+        return finish(null);
+      }
+
+      if (
+        remainingActiveMs() <= 0 ||
+        (await consumedActiveMs()) >= BUDGET_LIMITS.MAX_ACTIVE_MS
+      ) {
+        return finish('TIMEOUT');
+      }
+
+      const repairOperationId = `repair-${ledger.logicalRunId}-${ledger.stage}-${ledger.attempt}-${repaired + 1}`;
+      let repairStatus;
+
+      try {
+        repairStatus = await ledger.incrementRepairRound({
+          operationId: repairOperationId,
+        });
+      } catch (error) {
+        return stopForRefusal(error);
+      }
+
+      if (
+        repairStatus !== 'accepted' &&
+        repairStatus !== 'duplicate' &&
+        repairStatus !== 'limit-reached'
+      ) {
+        return stopForRefusal(
+          repairStatus === 'invalid-ownership-or-state'
+            ? new WorkerFenceError('Invalid worker ownership for repair round')
+            : new Error(`Ledger refused repair round: ${repairStatus}`),
+        );
+      }
+
+      if (repairStatus === 'limit-reached') {
+        warnings.push(
+          `Still not valid: ${violations
+            .slice(0, MAX_REPORTED_VIOLATIONS)
+            .join(
+              '; ',
+            )}${violations.length > MAX_REPORTED_VIOLATIONS ? ` (+${violations.length - MAX_REPORTED_VIOLATIONS} more)` : ''}`,
+        );
+        this.recordRepair(
+          'exhausted',
+          repaired,
+          violations,
+          0,
+          this.collectionErrorCode,
+        );
+
+        return finish('REPAIR_ROUNDS');
+      }
+
+      repaired += 1;
+
+      const repairStartedAt = this.telemetry?.mark();
+
+      messages.push({
+        role: 'user',
+        content:
+          collection === undefined
+            ? `Repair round ${repaired}: ${violations.join('; ')}. Reply with the corrected JSON plan.`
+            : `Repair round ${repaired}: ${violations.join('; ')}. Reply with the corrected JSON collection object only.`,
+      });
+
+      this.recordRepair(
+        'requested',
+        repaired,
+        violations,
+        repairStartedAt === undefined
+          ? 0
+          : (this.telemetry?.since(repairStartedAt) ?? 0),
+      );
+    }
+  }
+
   async run(
+    userRequest: string,
+    context: ToolContext,
+  ): Promise<AgentRunResult> {
+    this.settledRefusal = null;
+    this.collectionErrorCode = null;
+
+    return this.budgetLedger === undefined
+      ? this.executeLegacy(userRequest, context)
+      : this.runLedger(userRequest, context, this.budgetLedger);
+  }
+
+  private async executeLegacy(
     userRequest: string,
     context: ToolContext,
   ): Promise<AgentRunResult> {

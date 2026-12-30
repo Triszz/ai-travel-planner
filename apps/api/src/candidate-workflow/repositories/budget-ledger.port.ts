@@ -98,6 +98,13 @@ export interface BudgetPersistenceRepository {
     },
     client?: unknown,
   ): Promise<ExecutionAttemptRecord>;
+  /// Atomically allocate the next monotonic `COLLECTION` attempt for a claimed
+  /// logical run, refusing takeover while another worker holds a live attempt.
+  nextCollectionAttempt(input: {
+    logicalRunId: string;
+    workerId: string;
+    now?: Date;
+  }): Promise<number>;
   /// Run all mutations inside a single transaction and roll back on throw.
   inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T>;
 }

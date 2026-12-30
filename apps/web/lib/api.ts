@@ -553,6 +553,20 @@ export async function register(
 }
 
 /**
+ * Creates the `Idempotency-Key` for one new logical planning operation.
+ *
+ * The value is a UUID v4 (36 printable ASCII characters, within the backend's
+ * 1..128 range). The form creates it on submit and passes it through the server
+ * action, so every HTTP attempt of that one operation reuses the same key while
+ * a new submit gets a distinct key. It is never derived from request content
+ * and never names a `logicalRunId`: the server alone binds the key to one
+ * logical run and allocates its attempts.
+ */
+export function newPlanningIdempotencyKey(): string {
+  return globalThis.crypto.randomUUID();
+}
+
+/**
  * `POST /planning-runs`: starts one agent run and returns its private draft.
  *
  * The body carries only the user's words and a date. The group is sent as an
@@ -563,7 +577,7 @@ export async function register(
  * seconds, so the fetch is aborted a few seconds later. The abort is reported
  * as `RequestTimeoutError`, never as an `ApiError`: there is no HTTP answer,
  * and the run may well have completed on the server. The caller must not
- * resubmit it.
+ * resubmit it with a different key.
  */
 export async function runAgent(
   token: string,
@@ -575,6 +589,7 @@ export async function runAgent(
     hoursTo: string;
     startingPoint: string;
   },
+  idempotencyKey: string,
 ): Promise<PlanningRunResult> {
   const timeoutSeconds =
     PLANNING_TIMEOUT_SECONDS + PLANNING_FETCH_GRACE_SECONDS;
@@ -587,7 +602,10 @@ export async function runAgent(
       `${getApiUrl()}/api/v1/planning-runs`,
       authorized(token, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify(input),
         signal,
       }),

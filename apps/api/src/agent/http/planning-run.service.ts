@@ -3,6 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 
 import { ProblemDetailsException } from '../../common/http/problem-details.exception.js';
+import type { BudgetPersistenceRepository } from '../../candidate-workflow/repositories/budget-ledger.port.js';
+import type { IdempotencyRepository } from '../../candidate-workflow/repositories/idempotency.port.js';
+import { idempotencyScope } from '../../candidate-workflow/repositories/prisma/prisma-mappers.js';
+import {
+  IdempotencyFingerprintConflictError,
+  LEDGER_LEASE,
+  WorkerFenceError,
+} from '../../candidate-workflow/persistence.types.js';
+import type { TelemetryRecorder } from '../../observability/recorder.js';
 import type { GroupStore } from '../../groups/group.store.js';
 import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
 import {
@@ -45,10 +54,33 @@ export interface PlanningRunView {
   readonly toolCalls: number;
   readonly repairRounds: number;
   readonly validated: boolean;
+  /** True when the response is a replay of a completed logical run. */
+  readonly replayed?: boolean;
 }
+
+/**
+ * HTTP identity of a planning-request retry.
+ *
+ * `Idempotency-Key` follows the existing `IdempotencyRecord` scope
+ * `JSON.stringify([ownerUserId, endpoint, key])` used by the frozen candidate
+ * workflow contract (§5). It is not a `logicalRunId`: the server alone decides
+ * the run id, and the persisted claim is what binds retries to it.
+ */
+export const PLANNING_RUN_IDEMPOTENCY_ENDPOINT = 'POST /api/v1/planning-runs';
+export const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,128}$/;
 
 export interface PlanningRunDependencies {
   readonly groups: GroupStore;
+  /**
+   * The production idempotency repository that owns the server-side binding
+   * from an authenticated `(owner, endpoint, Idempotency-Key)` claim to one
+   * logical `PlanningRun` identity across retries and process restarts.
+   * Absent only for direct unit callers that inject their own `loopFor`; the
+   * HTTP composition always provides the Prisma-backed repository.
+   */
+  readonly idempotency?: IdempotencyRepository;
+  /** The HTTP endpoint name used in the idempotency scope. */
+  readonly idempotencyEndpoint?: string;
   /**
    * The agent's local reference data (weather, travel matrix).
    *
@@ -65,7 +97,26 @@ export interface PlanningRunDependencies {
       readonly userId: string;
       readonly groupId: string | null;
     },
-  ) => AgentLoop;
+    execution?: {
+      readonly stage: 'COLLECTION' | 'SCHEDULE';
+      readonly attempt: number;
+      readonly workerId?: string;
+      readonly collection?: boolean;
+      readonly activeAliases?: readonly string[];
+    },
+  ) => AgentLoop | Promise<AgentLoop>;
+  /**
+   * The production durable ledger repository. Absent only for direct unit
+   * callers that inject their own `loopFor`; the HTTP composition always
+   * provides the Prisma-backed repository.
+   */
+  readonly budgetRepository?: BudgetPersistenceRepository;
+  /** Server-owned worker id minting, one per stage attempt. */
+  readonly nextWorkerId?: () => string;
+  /** Optional injected wall clock for deterministic lease expiry in tests. */
+  readonly now?: () => number;
+  /** Telemetry for pre-run / initialization outcomes. */
+  readonly telemetry?: TelemetryRecorder;
   /**
    * Records who started the run.
    *
@@ -74,6 +125,26 @@ export interface PlanningRunDependencies {
    * the caller. This is that record.
    */
   readonly runs: PlanningRunRepository;
+}
+
+function idempotencyProblem(
+  status: number,
+  type: string,
+  code: string,
+  detail: string,
+): ProblemDetailsException {
+  return new ProblemDetailsException({
+    status,
+    type,
+    code,
+    title:
+      status === 409
+        ? 'Conflict'
+        : status === 503
+          ? 'Service Unavailable'
+          : 'Bad Request',
+    detail,
+  });
 }
 
 /**
@@ -154,6 +225,25 @@ export function resolveDraftMembers(
   return { ...draft, days: draft.days.map(resolveDay) };
 }
 
+interface ExecutionSpanOptions {
+  readonly telemetry: TelemetryRecorder;
+  readonly runId: string;
+  readonly requestId: string;
+  readonly errorCode: string;
+}
+
+/**
+ * Emits one approved telemetry event for an outcome that occurs before or
+ * outside `AgentLoop.runLedger`. No new event name or persisted field is used.
+ */
+function emitExecutionOutcome(options: ExecutionSpanOptions): void {
+  options.telemetry.emit('run.failed', {
+    runId: options.runId,
+    requestId: options.requestId,
+    errorCode: options.errorCode,
+  });
+}
+
 export class PlanningRunService {
   private readonly contextBuilder: TrustedRequestContextBuilder;
   private readonly logger = new Logger(PlanningRunService.name);
@@ -162,13 +252,190 @@ export class PlanningRunService {
     this.contextBuilder = new TrustedRequestContextBuilder(deps.groups);
   }
 
-  async run(userId: string, input: PlanningRunInput): Promise<PlanningRunView> {
+  async run(
+    userId: string,
+    input: PlanningRunInput,
+    options: {
+      /** Authenticated `Idempotency-Key` header; never a `logicalRunId`. */
+      readonly idempotencyKey?: string;
+    } = {},
+  ): Promise<PlanningRunView> {
     // The one place that decides the run's group: membership is read from the
     // store, and the caller's identity from the session, never from the body.
     const trusted = await this.contextBuilder.build(userId, input);
 
-    const runId = randomUUID();
-    const requestId = runId;
+    const key = options.idempotencyKey;
+    const idempotency = this.deps.idempotency;
+    const endpoint =
+      this.deps.idempotencyEndpoint ?? PLANNING_RUN_IDEMPOTENCY_ENDPOINT;
+
+    if (key !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(key)) {
+      throw idempotencyProblem(
+        400,
+        'invalid-idempotency-key',
+        'INVALID_IDEMPOTENCY_KEY',
+        'Idempotency-Key must contain 1 to 128 printable ASCII characters.',
+      );
+    }
+
+    let runId: string;
+    let requestId: string;
+    let attempt: number;
+    let workerId = this.deps.nextWorkerId?.() ?? randomUUID();
+    let scope: string | undefined;
+    let now = new Date();
+    if (typeof this.deps.now === 'function') {
+      now = new Date(this.deps.now());
+    }
+
+    if (idempotency !== undefined && key !== undefined) {
+      // The claim is the server-owned retry binding: the key is scoped to the
+      // authenticated user and endpoint, and its `runId` is the single logical
+      // run identity reused across retries and stages. A duplicate claim with
+      // different request fields is rejected by the repository's fingerprint
+      // check, never silently remapped to a new budget.
+      const fingerprint = {
+        prompt: input.prompt,
+        date: input.date,
+        groupId: input.groupId,
+        hoursFrom: input.hoursFrom,
+        hoursTo: input.hoursTo,
+        startingPoint: input.startingPoint,
+        amountVnd: input.amountVnd,
+      };
+      scope = idempotencyScope(trusted.userId, endpoint, key);
+
+      // Every keyed request binds to one persisted logical run before any
+      // model, tool or ledger work. Claim is atomic (PostgreSQL
+      // INSERT ... ON CONFLICT DO NOTHING + fingerprint check); resultRef
+      // is written once and is the server-owned logicalRunId reused by every
+      // retry of this key.
+      const proposedRunId = randomUUID();
+      let claim: Awaited<ReturnType<IdempotencyRepository['claim']>>;
+
+      try {
+        claim = await idempotency.claim({
+          ownerId: trusted.userId,
+          endpoint,
+          idempotencyKey: key,
+          runId: proposedRunId,
+          fingerprint,
+          workerId,
+          leaseExpiresAt: new Date(now.getTime() + LEDGER_LEASE.LEASE_MS),
+          expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+        });
+      } catch (error) {
+        if (error instanceof IdempotencyFingerprintConflictError) {
+          throw idempotencyProblem(
+            409,
+            'idempotency-key-reused',
+            'IDEMPOTENCY_KEY_REUSED',
+            'The Idempotency-Key has already been used for a different request.',
+          );
+        }
+        throw error;
+      }
+      // The lease's `workerId` identifies the in-flight owner; this request
+      // keeps its own fencing token and never adopts another worker's token.
+      let bound = claim;
+
+      if (claim.status === 'completed' && claim.resultRef !== null) {
+        const saved = claim.responseBody;
+
+        if (isRecord(saved) && typeof saved.runId === 'string') {
+          return {
+            ...(saved as unknown as PlanningRunView),
+            runId: claim.resultRef,
+            replayed: true,
+          };
+        }
+      }
+
+      if (claim.status === 'in-progress') {
+        const leaseStillLive =
+          new Date(claim.leaseExpiresAt).getTime() > now.getTime();
+        if (leaseStillLive && claim.workerId !== workerId) {
+          throw idempotencyProblem(
+            409,
+            'idempotency-in-progress',
+            'IDEMPOTENCY_IN_PROGRESS',
+            'A request with this Idempotency-Key is currently in progress.',
+          );
+        }
+        // Only a live lease owned by this worker or an expired lease may be
+        // reclaimed; a completed record is never reclaimed.
+        const reclaimed = leaseStillLive
+          ? claim
+          : await idempotency.reclaimExpiredLease(
+              scope,
+              new Date(now.getTime() + LEDGER_LEASE.LEASE_MS),
+              workerId,
+            );
+        if (reclaimed === null) {
+          throw idempotencyProblem(
+            409,
+            'idempotency-in-progress',
+            'IDEMPOTENCY_IN_PROGRESS',
+            'A request with this Idempotency-Key is currently in progress.',
+          );
+        }
+        bound = reclaimed;
+      }
+
+      // A bound logical run is created atomically with the claim (`runId`) or
+      // by the single worker that reclaimed an expired lease (`resultRef`).
+      // The record stays `in-progress` until the run finishes so the final
+      // response is the one cached for replay, not an intermediate binding.
+      const boundRunId = bound.resultRef ?? bound.runId;
+      if (boundRunId === null) {
+        throw idempotencyProblem(
+          409,
+          'idempotency-in-progress',
+          'IDEMPOTENCY_IN_PROGRESS',
+          'A request with this Idempotency-Key is currently in progress.',
+        );
+      }
+      runId = boundRunId;
+      if (!(await this.deps.runs.isOwnedBy(runId, trusted.userId))) {
+        await this.deps.runs.record({
+          runId,
+          ownerId: trusted.userId,
+          groupId: trusted.groupId,
+          createdAt: now,
+        });
+      }
+
+      // A claimed run's budget state is authoritative; the monotonic attempt
+      // comes from the durable attempt rows of that run, never from the HTTP
+      // request. An expired prior attempt is recovered first, and a live
+      // attempt held by another worker refuses concurrent takeover.
+      try {
+        attempt = await this.deps.budgetRepository!.nextCollectionAttempt({
+          logicalRunId: runId,
+          workerId,
+          now,
+        });
+      } catch (error) {
+        if (error instanceof WorkerFenceError) {
+          throw idempotencyProblem(
+            409,
+            'idempotency-in-progress',
+            'IDEMPOTENCY_IN_PROGRESS',
+            'A request with this Idempotency-Key is currently in progress.',
+          );
+        }
+        throw error;
+      }
+    } else {
+      // Direct unit callers that inject loopFor without a durable idempotency
+      // repository (holiday/ledger unit harnesses) are outside the HTTP
+      // boundary. POST /api/v1/planning-runs always rejects a missing or
+      // malformed key before reaching this service.
+      runId = randomUUID();
+      attempt = 1;
+    }
+
+    requestId = runId;
     const context = toolContextOf(trusted, requestId);
 
     // Recorded before the loop runs, so a run that is reported later can be
@@ -178,7 +445,7 @@ export class PlanningRunService {
       runId,
       ownerId: trusted.userId,
       groupId: trusted.groupId,
-      createdAt: new Date(),
+      createdAt: now,
     });
 
     // The tools and the rules speak participant aliases (`me`, `m1`, ...), so
@@ -213,52 +480,75 @@ export class PlanningRunService {
     );
     const holiday = await this.holidayLine(trusted.dates);
 
-    const result = await this.deps
-      .loopFor(trusted.groupId, {
-        runId,
-        requestId,
-        userId: trusted.userId,
-        groupId: trusted.groupId,
-      })
-      .run(
-        [
-          `Plan ${trusted.date}: ${input.prompt}`,
-          `Each day is available from ${trusted.hoursFrom} to ${trusted.hoursTo} (Vietnam time).`,
-          `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
-          `Participants: ${aliases}. Use these aliases in "for" and "memberIds".`,
-          ...(limit === null ? [] : [limit]),
-          ...(holiday === null ? [] : [holiday]),
-          'Every member must choose at least one menu item at every stop, or the plan shows no spending for them.',
-        ].join('\n'),
-        context,
+    const execution = {
+      stage: 'COLLECTION' as const,
+      attempt,
+      workerId,
+      collection: true,
+      // Only the alias key names are authoritative; never pass user ids to the
+      // model (G: no names or emails to the model).
+      activeAliases: [...aliasMap.keys()],
+    };
+
+    let loop: AgentLoop;
+
+    try {
+      // Fail-closed: ledger open and stage policy composition must succeed
+      // before any model or tool work. No legacy fallback exists.
+      loop = await this.deps.loopFor(
+        trusted.groupId,
+        {
+          runId,
+          requestId,
+          userId: trusted.userId,
+          groupId: trusted.groupId,
+        },
+        execution,
+      );
+    } catch (error) {
+      if (this.deps.telemetry) {
+        emitExecutionOutcome({
+          telemetry: this.deps.telemetry,
+          runId,
+          requestId,
+          errorCode: 'LEDGER_REJECTED',
+        });
+      }
+      this.logger.warn(
+        `run ${runId} status=failed limit=LEDGER_REJECTED stage=COLLECTION reason=${error instanceof Error ? error.name : 'LedgerInitializationError'}`,
       );
 
-    // A run that produced nothing usable is a failure, not an empty success.
-    if (result.status === 'failed' && result.draft === null) {
-      this.logOutcome(runId, result, trusted);
-
       throw new ProblemDetailsException({
-        status: 502,
-        type: 'agent-run-failed',
-        code: 'AGENT_RUN_FAILED',
-        title: 'Bad Gateway',
+        status: 503,
+        type: 'durable-ledger-unavailable',
+        code: 'DURABLE_LEDGER_UNAVAILABLE',
+        title: 'Service Unavailable',
         detail:
-          'The agent could not produce a usable plan. Check the deployment configuration and try again.',
+          'The durable execution budget could not be initialized. No model or tool work was started.',
       });
     }
 
-    this.logOutcome(runId, result, trusted);
+    const result = await loop.run(
+      [
+        `Plan ${trusted.date}: ${input.prompt}`,
+        `Each day is available from ${trusted.hoursFrom} to ${trusted.hoursTo} (Vietnam time).`,
+        `Each day starts at ${trusted.startingPoint} at ${trusted.hoursFrom}.`,
+        `Participants: ${aliases}. Use these aliases in "for" and "memberIds".`,
+        ...(limit === null ? [] : [limit]),
+        ...(holiday === null ? [] : [holiday]),
+        'Every member must choose at least one menu item at every stop, or the plan shows no spending for them.',
+      ].join('\n'),
+      context,
+    );
 
-    // The model named people by alias; what is stored and costed is user ids.
-    const draft =
-      result.draft === null
-        ? null
-        : resolveDraftMembers(result.draft, aliasMap);
-
-    return {
+    // A run that produced nothing usable is a failure, not an empty success.
+    const view: PlanningRunView = {
       runId,
       status: result.status,
-      draft,
+      draft:
+        result.draft === null
+          ? null
+          : resolveDraftMembers(result.draft, aliasMap),
       warnings: result.warnings,
       limitReached: result.limitReached,
       toolCalls: result.toolCalls.length,
@@ -266,6 +556,23 @@ export class PlanningRunService {
       // Only a zero-violation business validation may be reported as validated.
       validated: result.status === 'completed',
     };
+
+    if (idempotency !== undefined && key !== undefined && scope !== undefined) {
+      try {
+        await idempotency.complete({
+          scope,
+          workerId,
+          responseStatus: result.status === 'failed' ? 502 : 200,
+          responseBody: view,
+          resultRef: runId,
+        });
+      } catch {
+        // Telemetry and the response stay authoritative; an idempotency
+        // completion failure must never be reported as a successful replay.
+      }
+    }
+
+    return view;
   }
 
   /**

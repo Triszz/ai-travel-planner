@@ -31,7 +31,20 @@ import {
   type AgentLoopOptions,
   type DraftValidator,
 } from '../loop/agent-loop.js';
-import { ToolRegistry } from '../tools/registry.js';
+import {
+  COLLECTION_DISALLOWED_TOOL_NAMES,
+  COLLECTION_TOOL_NAMES,
+  collectionToolMetadata,
+  stageScopedToolDispatch,
+} from '../collection/collection-tools.js';
+import { SYSTEM_PROMPT_COLLECTION } from '../collection/collection-prompt.js';
+import {
+  CollectionResponseError,
+  validateCollectionResponse,
+} from '../collection/collection-response.js';
+import { RepositoryBudgetLedger } from '../loop/budget-ledger.js';
+import type { BudgetPersistenceRepository } from '../../candidate-workflow/repositories/budget-ledger.port.js';
+import { ToolRegistry, SEVEN_TOOL_NAMES } from '../tools/registry.js';
 import { computeCostTool } from '../tools/compute-cost.tool.js';
 import { getMenuTool } from '../tools/get-menu.tool.js';
 import { getProfileTool } from '../tools/get-profile.tool.js';
@@ -636,7 +649,36 @@ export function buildDraftValidator(
   };
 }
 
-/** The one agent loop of the application, wired once per request scope. */
+/**
+ * Production-only durable ledger and collection policy composition.
+ *
+ * Opens the `RepositoryBudgetLedger` with the server-derived identity before
+ * returning any loop. Initialization failure throws: production must never
+ * degrade into `executeLegacy` or unmetered dispatch. Every limit comes from
+ * `BUDGET_LIMITS` through `RepositoryBudgetLedger`; no local counters are
+ * introduced here.
+ */
+export interface ProductionExecutionOptions {
+  readonly budgetRepository: BudgetPersistenceRepository;
+  readonly nextWorkerId: () => string;
+  /** Stage identity is server-derived; never read from the request body. */
+  readonly execution?: {
+    readonly stage: 'COLLECTION' | 'SCHEDULE';
+    readonly attempt: number;
+    readonly workerId?: string;
+    /** Opt into the frozen collection workflow for this stage attempt. */
+    readonly collection?: boolean;
+    readonly activeAliases?: readonly string[];
+  };
+}
+
+/**
+ * The one agent loop of the application, wired once per request scope.
+ *
+ * Returns a promise only when production execution is requested, so the
+ * durable ledger's async `open()` can complete before any model or tool work.
+ * All legacy callers keep receiving an `AgentLoop` synchronously.
+ */
 export function buildAgentLoop(
   deps: AgentDependencies,
   groupId: string | null,
@@ -644,7 +686,46 @@ export function buildAgentLoop(
     readonly runLogIdentity?: AgentLoopOptions['runLogIdentity'];
     readonly onRunLogged?: AgentLoopOptions['onRunLogged'];
     readonly telemetry?: AgentLoopOptions['telemetry'];
+    readonly production?: ProductionExecutionOptions;
+    /**
+     * Optional durable logical-run budget. C3-1 preserves the injection seam
+     * only: no runtime provider constructs one until C3-3 orchestration.
+     */
+    readonly budgetLedger?: AgentLoopOptions['budgetLedger'];
+    readonly initialBudget?: AgentLoopOptions['initialBudget'];
+    readonly remainingDurationMs?: AgentLoopOptions['remainingDurationMs'];
   } = {},
+): AgentLoop | Promise<AgentLoop> {
+  if (options.production !== undefined) {
+    return buildProductionLedger(
+      options.production,
+      options.runLogIdentity?.runId,
+      deps,
+      groupId,
+    ).then((ledgerOptions) =>
+      constructLoop(deps, groupId, options, ledgerOptions),
+    );
+  }
+
+  return constructLoop(deps, groupId, options, {});
+}
+
+function constructLoop(
+  deps: AgentDependencies,
+  groupId: string | null,
+  options: {
+    readonly runLogIdentity?: AgentLoopOptions['runLogIdentity'];
+    readonly onRunLogged?: AgentLoopOptions['onRunLogged'];
+    readonly telemetry?: AgentLoopOptions['telemetry'];
+    readonly production?: ProductionExecutionOptions;
+    readonly budgetLedger?: AgentLoopOptions['budgetLedger'];
+    readonly initialBudget?: AgentLoopOptions['initialBudget'];
+    readonly remainingDurationMs?: AgentLoopOptions['remainingDurationMs'];
+  },
+  ledgerOptions: Pick<
+    AgentLoopOptions,
+    'budgetLedger' | 'initialBudget' | 'remainingDurationMs' | 'collection'
+  >,
 ): AgentLoop {
   return new AgentLoop({
     model: deps.model,
@@ -660,5 +741,143 @@ export function buildAgentLoop(
     ...(options.telemetry === undefined
       ? {}
       : { telemetry: options.telemetry }),
+    ...(options.budgetLedger === undefined
+      ? {}
+      : { budgetLedger: options.budgetLedger }),
+    ...(options.initialBudget === undefined
+      ? {}
+      : { initialBudget: options.initialBudget }),
+    ...(options.remainingDurationMs === undefined
+      ? {}
+      : { remainingDurationMs: options.remainingDurationMs }),
+    ...ledgerOptions,
   });
+}
+
+async function buildProductionLedger(
+  production: ProductionExecutionOptions,
+  logicalRunId: string | undefined,
+  deps: AgentDependencies,
+  groupId: string | null,
+): Promise<
+  Pick<
+    AgentLoopOptions,
+    'budgetLedger' | 'initialBudget' | 'remainingDurationMs' | 'collection'
+  >
+> {
+  const fail = (reason: string): never => {
+    throw new Error(`Durable budget ledger initialization failed: ${reason}`);
+  };
+
+  if (logicalRunId === undefined || logicalRunId === '') {
+    return fail('missing server-derived logicalRunId');
+  }
+
+  const execution = production.execution;
+  const stage = execution?.stage ?? 'COLLECTION';
+  const attempt = execution?.attempt ?? 1;
+  const workerId = execution?.workerId ?? production.nextWorkerId();
+
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    return fail('invalid server-derived attempt number');
+  }
+
+  if (typeof workerId !== 'string' || workerId.trim() === '') {
+    return fail('missing server-derived workerId');
+  }
+
+  // Build the frozen allowlists from their single sources of truth, check their
+  // complement, and derive both model-facing metadata and stage-scoped dispatch
+  // from the same registry so the three cannot drift.
+  const registry = buildToolRegistry(deps, groupId);
+  const collection = execution?.collection === true;
+  const scoped = collection ? stageScopedToolDispatch(registry) : null;
+  const allowedToolNames = scoped?.allowed ?? [];
+  const metadata = collection ? collectionToolMetadata(registry) : [];
+
+  if (
+    scoped !== null &&
+    (metadata.length !== allowedToolNames.length ||
+      metadata.some((tool) => !allowedToolNames.includes(tool.name as never)) ||
+      allowedToolNames.length + COLLECTION_DISALLOWED_TOOL_NAMES.length !==
+        SEVEN_TOOL_NAMES.length)
+  ) {
+    return fail('inconsistent collection tool allowlists');
+  }
+
+  let ledger: RepositoryBudgetLedger;
+
+  try {
+    ledger = await RepositoryBudgetLedger.open({
+      repository: production.budgetRepository,
+      logicalRunId,
+      stage,
+      attempt,
+      workerId,
+      now: deps.now,
+    });
+  } catch (error) {
+    return fail(
+      error instanceof Error ? error.name : 'RepositoryBudgetLedger.open',
+    );
+  }
+
+  if (!collection || scoped === null) {
+    return {
+      budgetLedger: ledger,
+      initialBudget: ledger.initialBudget,
+      remainingDurationMs: ledger.remainingDurationMs.bind(ledger),
+    };
+  }
+
+  // Tool evidence is collected from successful dispatches in this stage only.
+  // The validator is constructed per response below with the fresh list.
+  const toolResults: import('../collection/provenance.js').ToolEvidenceSource[] =
+    [];
+  const activeAliases = [...new Set(execution?.activeAliases ?? ['me'])].sort();
+
+  return {
+    budgetLedger: ledger,
+    initialBudget: ledger.initialBudget,
+    remainingDurationMs: ledger.remainingDurationMs.bind(ledger),
+    collection: {
+      systemPrompt: SYSTEM_PROMPT_COLLECTION,
+      allowedToolNames: COLLECTION_TOOL_NAMES,
+      dispatch: scoped,
+      validateResponse: async (content: string) => {
+        try {
+          const result = await validateCollectionResponse(content, {
+            activeAliases,
+            logicalRunId,
+            stage,
+            attempt,
+            toolResults,
+            findPlace: (placeId) => deps.places.findById(placeId),
+          });
+
+          return Object.freeze({
+            violations: [],
+            code: null,
+            result: Object.freeze({
+              candidates: result.candidates,
+              provenance: result.provenance,
+              eligibilityByPlace: result.eligibilityByPlace,
+            }),
+          });
+        } catch (error) {
+          if (error instanceof CollectionResponseError) {
+            return Object.freeze({
+              violations: [`${error.code}: ${error.message}`],
+              code: error.code,
+            });
+          }
+
+          throw error;
+        }
+      },
+      observeToolResult: (source) => {
+        toolResults.push(source);
+      },
+    },
+  };
 }
