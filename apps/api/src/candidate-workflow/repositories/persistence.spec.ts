@@ -19,6 +19,12 @@ import { idempotencyScope } from '../repositories/prisma/prisma-mappers.js';
 const now = () => new Date();
 const later = (ms: number) => new Date(now().getTime() + ms);
 
+/** A caller-owned fixed clock for deterministic transition-timestamp tests. */
+const fixedClock = (iso: string) => {
+  const timestamp = new Date(iso);
+  return { timestamp, now: () => new Date(timestamp.getTime()) };
+};
+
 function harness() {
   const store = createCandidateWorkflowMemoryStore();
   return {
@@ -114,15 +120,34 @@ describe('C2-A/C2-B in-memory repository primitives and budget arithmetic', () =
         confirmedBy: 'user-1',
       }),
     ).rejects.toBeInstanceOf(ShortlistVersionConflictError);
+    // The caller owns the transition timestamp; capture it once and compare
+    // against that exact value rather than reading a live clock again.
+    const confirmation = fixedClock('2026-12-31T15:24:18.220Z');
     const confirmed = await shortlists.recordConfirmation({
       runId: 'run-1',
       expectedVersion: updated.version,
       status: 'CONFIRMED',
-      confirmedAt: now(),
+      confirmedAt: confirmation.now(),
       confirmedBy: 'user-1',
     });
     expect(confirmed.confirmedBy).toBe('user-1');
-    expect(confirmed.confirmedAt).toEqual(now());
+    expect(confirmed.confirmedAt).toEqual(confirmation.timestamp);
+    expect(confirmed.version).toBe(3);
+    expect(confirmed.status).toBe('CONFIRMED');
+
+    // A stale-version confirmation must leave the stored timestamp intact.
+    await expect(
+      shortlists.recordConfirmation({
+        runId: 'run-1',
+        expectedVersion: created.version,
+        status: 'CONFIRMED',
+        confirmedAt: fixedClock('2026-12-31T15:24:19.000Z').now(),
+        confirmedBy: 'user-1',
+      }),
+    ).rejects.toBeInstanceOf(ShortlistVersionConflictError);
+    expect((await shortlists.findByRunId('run-1'))?.confirmedAt).toEqual(
+      confirmation.timestamp,
+    );
   });
 
   it('enforces 12-call, 90s and 2-repair boundaries cumulatively across stages', async () => {
