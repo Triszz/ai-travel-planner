@@ -7,6 +7,7 @@ import type {
 import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { PrismaClientSource } from '../../../places/repositories/prisma-client.js';
 import type { PlanRepository } from '../plan.repository.js';
+import { ShortlistBindingError } from '../plan.repository.js';
 
 const PLAN_STATUSES: readonly PlanStatus[] = [
   'draft',
@@ -168,6 +169,35 @@ export class PrismaPlanRepository implements PlanRepository {
     revision: PlanRevision,
   ): Promise<void> {
     await this.clientSource().$transaction(async (tx) => {
+      if (plan.shortlistRunId !== undefined && plan.shortlistRunId !== null) {
+        const shortlist = await tx.candidateShortlist.findUnique({
+          where: { runId: plan.shortlistRunId },
+          select: {
+            ownerId: true,
+            groupId: true,
+            status: true,
+            confirmedBy: true,
+            confirmedAt: true,
+          },
+        });
+
+        if (
+          shortlist === null ||
+          shortlist.ownerId !== plan.ownerId ||
+          shortlist.groupId !== plan.groupId
+        ) {
+          throw new ShortlistBindingError('not-found');
+        }
+
+        if (
+          shortlist.status !== 'CONFIRMED' ||
+          shortlist.confirmedBy !== plan.ownerId ||
+          shortlist.confirmedAt === null
+        ) {
+          throw new ShortlistBindingError('not-confirmed');
+        }
+      }
+
       await tx.plan.create({
         data: {
           id: plan.id,

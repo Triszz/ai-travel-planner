@@ -34,6 +34,11 @@ export interface CreatePlanInput {
   readonly requestId: string | null;
   readonly mode: PlanMode | null;
   /**
+   * The confirmed candidate shortlist this agent draft is bound to.
+   * Manual and legacy plans leave this unset.
+   */
+  readonly shortlistRunId?: string | null;
+  /**
    * The trip context the plan was made for, if the caller has one.
    *
    * It is optional so an existing client keeps working, but a plan without it
@@ -170,6 +175,7 @@ export function parseCreatePlanBody(body: unknown): CreatePlanInput {
     'startingPoint',
     'requestId',
     'mode',
+    'shortlistRunId',
   ]);
 
   const { groupId } = record;
@@ -188,12 +194,48 @@ export function parseCreatePlanBody(body: unknown): CreatePlanInput {
     });
   }
 
+  const lifecycle = parseRequestLifecycle(record);
+  const shortlistRunId = parseShortlistRunId(record);
+
+  if (shortlistRunId !== null && lifecycle.mode !== 'agent') {
+    throw new PlanDraftRequestError({
+      status: 400,
+      type: 'invalid-shortlist-run-id',
+      code: 'INVALID_SHORTLIST_RUN_ID',
+      title: 'Bad Request',
+      detail: 'shortlistRunId is only valid for agent plans.',
+      extensions: { field: 'shortlistRunId' },
+    });
+  }
+
   return {
     schedule: parseScheduleField(record.schedule),
     groupId: (groupId as string | undefined) ?? null,
     trip: parseTripContext(record),
-    ...parseRequestLifecycle(record),
+    ...lifecycle,
+    shortlistRunId,
   };
+}
+
+function parseShortlistRunId(record: Record<string, unknown>): string | null {
+  const value = record.shortlistRunId;
+
+  if (value === undefined) {
+    return null;
+  }
+
+  if (typeof value !== 'string' || !/^[0-9a-f-]{36}$/i.test(value)) {
+    throw new PlanDraftRequestError({
+      status: 400,
+      type: 'invalid-shortlist-run-id',
+      code: 'INVALID_SHORTLIST_RUN_ID',
+      title: 'Bad Request',
+      detail: 'shortlistRunId must be the run id returned by the server.',
+      extensions: { field: 'shortlistRunId' },
+    });
+  }
+
+  return value;
 }
 
 /**

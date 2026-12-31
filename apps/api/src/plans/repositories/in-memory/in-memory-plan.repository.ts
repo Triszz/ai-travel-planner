@@ -1,6 +1,7 @@
 import type { Plan } from '../../domain/plan.js';
 import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { PlanRepository } from '../plan.repository.js';
+import { ShortlistBindingError } from '../plan.repository.js';
 import { InMemoryStore } from './in-memory.store.js';
 
 export class InMemoryPlanRepository implements PlanRepository {
@@ -34,6 +35,26 @@ export class InMemoryPlanRepository implements PlanRepository {
       throw new Error(`Revision ID already exists: ${revision.id}`);
     }
 
+    if (plan.shortlistRunId !== undefined && plan.shortlistRunId !== null) {
+      const shortlist = this.store.candidateShortlists.get(plan.shortlistRunId);
+
+      if (
+        shortlist === undefined ||
+        shortlist.ownerId !== plan.ownerId ||
+        shortlist.groupId !== plan.groupId
+      ) {
+        throw new ShortlistBindingError('not-found');
+      }
+
+      if (
+        shortlist.status !== 'CONFIRMED' ||
+        shortlist.confirmedBy !== plan.ownerId ||
+        shortlist.confirmedAt === null
+      ) {
+        throw new ShortlistBindingError('not-confirmed');
+      }
+    }
+
     // Both rows or neither, matching the PostgreSQL transaction.
     // C2-A: shortlistRunId is immutable after creation, matching the bound path.
     const stored: Plan = {
@@ -49,14 +70,19 @@ export class InMemoryPlanRepository implements PlanRepository {
       throw new Error(`Plan does not exist: ${plan.id}`);
     }
 
+    const existing = this.store.plans.get(plan.id);
+    if (existing === undefined) {
+      throw new Error(`Plan does not exist: ${plan.id}`);
+    }
+
     // C2-A: shortlistRunId is immutable after creation, matching the bound path.
     const stored: Plan = {
       ...structuredClone(plan),
-      shortlistRunId: plan.shortlistRunId ?? null,
+      shortlistRunId: existing.shortlistRunId ?? null,
     };
     this.store.plans.set(plan.id, stored);
 
-    return structuredClone(plan);
+    return structuredClone(stored);
   }
 
   /**

@@ -1,6 +1,13 @@
 import type { Plan } from '../domain/plan.js';
 import type { PlanRevision } from '../domain/plan-revision.js';
 
+export class ShortlistBindingError extends Error {
+  constructor(readonly reason: 'not-found' | 'not-confirmed') {
+    super(`Shortlist binding ${reason}`);
+    this.name = 'ShortlistBindingError';
+  }
+}
+
 export interface PlanRepository {
   findById(planId: string): Promise<Plan | null>;
 
