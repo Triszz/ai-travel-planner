@@ -42,6 +42,11 @@ const intent = {
   startingPoint: 'p001',
 };
 
+let keySeq = 0;
+
+/** A distinct deterministic key for each independent logical operation. */
+const nextKey = (): string => `e2e-run-identity-${++keySeq}`;
+
 const validDraft = JSON.stringify({
   days: [
     {
@@ -169,6 +174,7 @@ describe('T-A8 run identity: server-owned runId and report association', () => {
     http()
       .post('/api/v1/planning-runs')
       .set('Authorization', bearer)
+      .set('Idempotency-Key', nextKey())
       .send({ ...intent, ...extra });
 
   const submitReport = (bearer: string, body: Record<string, unknown>) =>

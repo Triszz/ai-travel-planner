@@ -246,6 +246,7 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
     const response = await http()
       .post('/api/v1/planning-runs')
       .set(auth(token))
+      .set('Idempotency-Key', randomUUID())
       .send(intent);
 
     expect(response.status).toBe(201);

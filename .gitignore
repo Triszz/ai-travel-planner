@@ -41,3 +41,8 @@ apps/api/.windsurf/
 apps/api/logs/
 
 /m7-run
+
+# Local eval runs and artifacts
+/deepseek-*/
+/eval-manual/
+/private-failed-tool-log.jsonl
