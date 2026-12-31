@@ -11,6 +11,10 @@ import type {
   ModelRequest,
   ModelResponse,
 } from '../../src/agent/port/model-provider.js';
+import {
+  COLLECTION_DISALLOWED_TOOL_NAMES,
+  COLLECTION_TOOL_NAMES,
+} from '../../src/agent/collection/collection-tools.js';
 import { SEVEN_TOOL_NAMES } from '../../src/agent/tools/registry.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
@@ -496,11 +500,26 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
     expect(serialized).not.toContain(SENTINEL_PENDING);
     expect(serialized).not.toContain(PROMO_PLACE_ID);
 
-    // The model saw exactly the seven contract tools — no posts tool.
+    // The global registry has exactly the seven contract tools and no posts
+    // tool; the collection stage exposes only its four allowed tools.
+    expect([...SEVEN_TOOL_NAMES].sort()).toEqual(
+      [
+        'compute_cost',
+        'get_menu',
+        'get_profile',
+        'get_travel_time',
+        'get_weather',
+        'search_places',
+        'validate_plan',
+      ].sort(),
+    );
     const toolNames = (modelRequests[0]?.tools ?? [])
       .map((tool) => tool.name)
       .sort();
-    expect(toolNames).toEqual([...SEVEN_TOOL_NAMES].sort());
+    expect(toolNames).toEqual([...COLLECTION_TOOL_NAMES].sort());
+    for (const disallowed of COLLECTION_DISALLOWED_TOOL_NAMES) {
+      expect(toolNames).not.toContain(disallowed);
+    }
 
     // Trusted data still flowed: search found the seeded place and the
     // menu tool returned its stored item.

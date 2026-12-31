@@ -12,6 +12,10 @@ import type {
   ModelRequest,
   ModelResponse,
 } from '../../src/agent/port/model-provider.js';
+import {
+  COLLECTION_DISALLOWED_TOOL_NAMES,
+  COLLECTION_TOOL_NAMES,
+} from '../../src/agent/collection/collection-tools.js';
 import { SEVEN_TOOL_NAMES } from '../../src/agent/tools/registry.js';
 import type { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
@@ -47,6 +51,30 @@ const validDraft = JSON.stringify({
   ],
 });
 
+const COLLECTION_PLACE_IDS = [
+  'p001',
+  'p002',
+  'p003',
+  'p004',
+  'p005',
+  'p006',
+  'p007',
+  'p008',
+] as const;
+
+/**
+ * A valid collection-stage response: 8 tool-grounded, eligible candidates with
+ * exact active-alias score/reasoning coverage. No schedule keys (`days`,
+ * `stops`, ...) are allowed in this stage (`collection-response.ts`).
+ */
+const validCollection = JSON.stringify({
+  candidates: COLLECTION_PLACE_IDS.map((placeId) => ({
+    placeId,
+    scores: { me: 8 },
+    reasoning: { me: 'A grounded indoor museum close to the centre.' },
+  })),
+});
+
 /** The planning intent every request needs, on top of its own fields. */
 const intent = {
   prompt: 'A museum day',
@@ -72,12 +100,22 @@ describe('POST /api/v1/planning-runs', () => {
       complete: async (request_) => {
         modelRequests.push(request_);
 
-        return script.shift() ?? { kind: 'final', content: validDraft };
+        return script.shift() ?? { kind: 'final', content: validCollection };
       },
     };
 
     const created = await createAuthTestApp({
-      overrides: [{ token: AGENT_MODEL, value: fake }],
+      // PostgreSQL is unavailable in this harness; use eligible in-memory
+      // places so the real collection validator can ground all 8 candidates.
+      overrides: [
+        { token: AGENT_MODEL, value: fake },
+        {
+          token: PLACE_REPOSITORY,
+          value: new InMemoryPlaceRepository(
+            COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+          ),
+        },
+      ],
     });
 
     app = created.app;
@@ -109,7 +147,18 @@ describe('POST /api/v1/planning-runs', () => {
     expect(response.status).toBe(401);
   });
 
-  it('EP-02: a valid request returns a private draft, never a false completion', async () => {
+  it('EP-02: a valid request returns a private candidate draft, never a false completion', async () => {
+    // Collection provenance is built only from observed successful tool
+    // results, so the model must actually call search_places before returning
+    // its grounded candidate list.
+    script = [
+      {
+        kind: 'tool-calls',
+        calls: [{ id: 'search-1', name: 'search_places', arguments: {} }],
+      },
+      { kind: 'final', content: validCollection },
+    ];
+
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
       .set('Idempotency-Key', nextKey())
@@ -117,13 +166,22 @@ describe('POST /api/v1/planning-runs', () => {
       .send(intent);
 
     expect(response.status).toBe(201);
+    // The real collection validator ran: 8 tool-grounded candidates with
+    // provenance and eligibility, never a fabricated schedule.
     expect(response.body.draft).toBeTruthy();
-    // The draft validator runs the real rules; the reference data has no
-    // opening hours for this fixture place, so the run reports its warnings
-    // instead of claiming completion.
-    expect(response.body.status).not.toBe('completed');
-    expect(response.body.validated).toBe(false);
-    expect(response.body.warnings.length).toBeGreaterThan(0);
+    expect(response.body.draft.candidates).toHaveLength(
+      COLLECTION_PLACE_IDS.length,
+    );
+    expect(response.body.draft.provenance).toBeTruthy();
+    expect(
+      response.body.draft.provenance.p001.references.length,
+    ).toBeGreaterThan(0);
+    expect(response.body.draft.eligibilityByPlace.p001).toBe(true);
+    expect(response.body.status).toBe('completed');
+    expect(response.body.validated).toBe(true);
+    expect(response.body.warnings).toEqual([]);
+    expect(response.body.draft).not.toHaveProperty('days');
+    expect(response.body.draft).not.toHaveProperty('stops');
   });
 
   it('EP-03: the session user reaches the tool context, not a body field', async () => {
@@ -172,7 +230,19 @@ describe('POST /api/v1/planning-runs', () => {
     expect(response.body.code).toBe('GROUP_NOT_FOUND');
   });
 
-  it('EP-07: the seven-tool registry is complete and the model sees exactly them', async () => {
+  it('EP-07: the global seven-tool registry is complete while collection exposes only its allowed four', async () => {
+    expect([...SEVEN_TOOL_NAMES].sort()).toEqual(
+      [
+        'compute_cost',
+        'get_menu',
+        'get_profile',
+        'get_travel_time',
+        'get_weather',
+        'search_places',
+        'validate_plan',
+      ].sort(),
+    );
+
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
       .set('Idempotency-Key', nextKey())
@@ -183,7 +253,11 @@ describe('POST /api/v1/planning-runs', () => {
       .map((tool) => tool.name)
       .sort();
 
-    expect(names).toEqual([...SEVEN_TOOL_NAMES].sort());
+    expect(names).toEqual([...COLLECTION_TOOL_NAMES].sort());
+    expect(names).not.toEqual([...SEVEN_TOOL_NAMES].sort());
+    for (const disallowed of COLLECTION_DISALLOWED_TOOL_NAMES) {
+      expect(names).not.toContain(disallowed);
+    }
   });
 
   it('EP-08: a provider failure is never a successful plan', async () => {
@@ -199,6 +273,8 @@ describe('POST /api/v1/planning-runs', () => {
 
     expect(response.status).toBe(502);
     expect(response.body.code).toBe('AGENT_RUN_FAILED');
+    expect(response.body.draft).toBeUndefined();
+    expect(JSON.stringify(response.body)).not.toContain('Gemini');
   });
 
   it('EP-09: no provider secret appears in the response', async () => {
@@ -266,7 +342,7 @@ describe('POST /api/v1/planning-runs', () => {
           token: AGENT_MODEL,
           value: {
             id: 'fake-model',
-            complete: async () => ({ kind: 'final', content: validDraft }),
+            complete: async () => ({ kind: 'final', content: validCollection }),
           } satisfies ModelProvider,
         },
       ],
@@ -340,7 +416,7 @@ describe('POST /api/v1/planning-runs', () => {
           },
         ],
       },
-      { kind: 'final', content: validDraft },
+      { kind: 'final', content: validCollection },
     ];
 
     const response = await request(app.getHttpServer())
@@ -363,7 +439,12 @@ describe('POST /api/v1/planning-runs', () => {
       .find((message) => message.role === 'tool');
 
     expect(toolMessage?.content).toMatch(/INVALID_ARGUMENTS/);
-    expect(toolMessage?.content).toMatch(/Unknown argument/);
+    expect(toolMessage?.content).toMatch(/not allowed in the collection stage/);
+    // The smuggled identity/role/budget/window/start values never appear in
+    // the tool's response, and the run itself still completes normally.
+    expect(toolMessage?.content).not.toContain('someone-else');
+    expect(toolMessage?.content).not.toContain('999999999');
+    expect(response.body.runId).toBeTruthy();
   });
 
   it('EP-13: a body cannot raise the group budget or the member cap', async () => {
@@ -438,13 +519,13 @@ describe('POST /api/v1/planning-runs', () => {
   });
 
   /**
-   * The trusted values really reach the rules.
-   *
-   * The model calls validate_plan for one stop, and the answer is checked for
-   * the violation only the real context can produce: the requested window
-   * (V2/OUTSIDE_REQUEST) and the starting point's first leg (V3/TRAVEL_TIME).
+   * The requested window and starting point are server-owned context. In the
+   * collection stage `validate_plan` is forbidden before argument parsing, so
+   * this HTTP boundary must prove the prohibition; report-window/start-point
+   * propagation into the rules is covered at the supported boundaries by
+   * EP-17 (prompt context) and the rule/dispatcher tests.
    */
-  it('EP-16: the requested hours and starting point reach validate_plan', async () => {
+  it('EP-16: requested hours and starting point stay server-owned and validate_plan is forbidden in collection', async () => {
     // This harness boots without a database, so the place data is an
     // in-memory fixture: the production place repository is PostgreSQL.
     // Everything else on the path (context builder, loop, registry, rules)
@@ -458,7 +539,9 @@ describe('POST /api/v1/planning-runs', () => {
             complete: async (request_: ModelRequest) => {
               modelRequests.push(request_);
 
-              return script.shift() ?? { kind: 'final', content: validDraft };
+              return (
+                script.shift() ?? { kind: 'final', content: validCollection }
+              );
             },
           } satisfies ModelProvider,
         },
@@ -505,7 +588,7 @@ describe('POST /api/v1/planning-runs', () => {
             },
           ],
         },
-        { kind: 'final', content: validDraft },
+        { kind: 'final', content: validCollection },
       ];
 
       await request(withPlaces.app.getHttpServer())
@@ -524,15 +607,22 @@ describe('POST /api/v1/planning-runs', () => {
         .flatMap((entry) => entry.messages)
         .find((message) => message.role === 'tool');
 
-      // V2: the stop is outside the request's own window, and it names it.
-      expect(toolMessage?.content).toContain('OUTSIDE_REQUEST');
-      expect(toolMessage?.content).toContain('12:00-17:00');
-      // V3: there is exactly one stop, so the only leg that can be checked is
-      // the first one, from the starting point. It is reported as unknown,
-      // which only happens when a starting point reached the rules: with no
-      // starting point the first leg is skipped and no TRAVEL_TIME appears.
-      expect(toolMessage?.content).toContain('TRAVEL_TIME');
-      expect(toolMessage?.content).toContain('"stop":1');
+      // The collection stage rejects disallowed tools before parsing any
+      // arguments, so no smuggled window or starting point can reach them.
+      expect(toolMessage?.content).toBe(
+        JSON.stringify({
+          ok: false,
+          code: 'INVALID_ARGUMENTS',
+          message:
+            'Tool "validate_plan" is not allowed in the collection stage.',
+        }),
+      );
+      // The server-owned request context still reaches the model prompt.
+      const prompt = JSON.stringify(modelRequests[0]?.messages ?? []);
+
+      expect(prompt).toContain('12:00');
+      expect(prompt).toContain('17:00');
+      expect(prompt).toContain('start-not-in-matrix');
     } finally {
       await withPlaces.close();
     }

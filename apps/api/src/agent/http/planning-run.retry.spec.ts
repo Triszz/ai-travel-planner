@@ -402,4 +402,39 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
     );
     expect(failures).toHaveLength(1);
   });
+
+  it('a provider failure throws 502 AGENT_RUN_FAILED and replays the same failure', async () => {
+    const h = retryHarness([
+      { kind: 'error', message: 'The Gemini request failed (UNAVAILABLE).' },
+    ]);
+    const key = 'key-provider-failure';
+
+    await expect(
+      h.service.run('u1', input, { idempotencyKey: key }),
+    ).rejects.toMatchObject({
+      status: 502,
+      type: 'agent-run-failed',
+      code: 'AGENT_RUN_FAILED',
+      title: 'Bad Gateway',
+    });
+
+    const scope = JSON.stringify(['u1', 'POST /api/v1/planning-runs', key]);
+    expect(h.store.idempotency.get(scope)).toMatchObject({
+      status: 'completed',
+      responseStatus: 502,
+    });
+    expect(JSON.stringify(h.store.idempotency.get(scope))).not.toContain(
+      'UNAVAILABLE',
+    );
+
+    // The same key replays the recorded failure; a provider failure is never
+    // turned into a successful empty plan on retry either.
+    await expect(
+      h.service.run('u1', input, { idempotencyKey: key }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'AGENT_RUN_FAILED',
+    });
+    expect(h.model.calls()).toBe(1);
+  });
 });

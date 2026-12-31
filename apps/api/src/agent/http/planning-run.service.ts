@@ -175,6 +175,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Maps with non-string keys (the collection `provenance` and
+ * `eligibilityByPlace` maps) serialize as `{}` in JSON. Convert top-level
+ * `Map` values to plain keyed objects so the HTTP response carries real
+ * provenance instead of two empty objects, while leaving all other draft
+ * shapes untouched.
+ */
+function jsonSafeDraft(
+  draft: Record<string, unknown>,
+): Record<string, unknown> {
+  const entries = Object.entries(draft).map(([key, value]) => [
+    key,
+    value instanceof Map
+      ? Object.fromEntries(
+          [...value.entries()].map(([mapKey, mapValue]) => [
+            String(mapKey),
+            mapValue,
+          ]),
+        )
+      : value,
+  ]);
+
+  return Object.fromEntries(entries);
+}
+
+/**
  * The draft with every participant alias replaced by its user id.
  *
  * The agent and its rules speak aliases (`me`, `m1`, ...), but a stored plan
@@ -247,6 +272,35 @@ function emitExecutionOutcome(options: ExecutionSpanOptions): void {
 export class PlanningRunService {
   private readonly contextBuilder: TrustedRequestContextBuilder;
   private readonly logger = new Logger(PlanningRunService.name);
+
+  /**
+   * A terminal response recorded for idempotent replay.
+   *
+   * Only a genuine provider failure is a 502 HTTP problem; a budget limit
+   * keeps its documented `incomplete`/`failed` `PlanningRunView` so retry
+   * budgets and warnings remain truthfully replayable.
+   */
+  private static failureProblem(detail?: string): ProblemDetailsException {
+    return new ProblemDetailsException({
+      status: 502,
+      type: 'agent-run-failed',
+      code: 'AGENT_RUN_FAILED',
+      title: 'Bad Gateway',
+      detail: detail ?? 'The agent run failed and produced no usable draft.',
+    });
+  }
+
+  private static isProviderFailure(
+    result: Awaited<ReturnType<AgentLoop['run']>>,
+  ): boolean {
+    return (
+      result.status === 'failed' &&
+      result.draft === null &&
+      result.warnings.some((warning) =>
+        warning.startsWith('The model provider failed:'),
+      )
+    );
+  }
 
   constructor(private readonly deps: PlanningRunDependencies) {
     this.contextBuilder = new TrustedRequestContextBuilder(deps.groups);
@@ -341,6 +395,25 @@ export class PlanningRunService {
 
       if (claim.status === 'completed' && claim.resultRef !== null) {
         const saved = claim.responseBody;
+
+        if (
+          isRecord(saved) &&
+          saved.status === 502 &&
+          saved.code === 'AGENT_RUN_FAILED'
+        ) {
+          throw new ProblemDetailsException({
+            status: 502,
+            type:
+              typeof saved.type === 'string' ? saved.type : 'agent-run-failed',
+            code: 'AGENT_RUN_FAILED',
+            title:
+              typeof saved.title === 'string' ? saved.title : 'Bad Gateway',
+            detail:
+              typeof saved.detail === 'string'
+                ? saved.detail
+                : 'The agent run failed and produced no usable draft.',
+          });
+        }
 
         if (isRecord(saved) && typeof saved.runId === 'string') {
           return {
@@ -548,7 +621,7 @@ export class PlanningRunService {
       draft:
         result.draft === null
           ? null
-          : resolveDraftMembers(result.draft, aliasMap),
+          : jsonSafeDraft(resolveDraftMembers(result.draft, aliasMap)),
       warnings: result.warnings,
       limitReached: result.limitReached,
       toolCalls: result.toolCalls.length,
@@ -557,12 +630,45 @@ export class PlanningRunService {
       validated: result.status === 'completed',
     };
 
+    if (PlanningRunService.isProviderFailure(result)) {
+      // A genuine provider failure is never a successful run response. The
+      // cached replay preserves the same 502 problem details without leaking
+      // any provider message, and no draft is ever fabricated.
+      const problem = PlanningRunService.failureProblem();
+
+      if (
+        idempotency !== undefined &&
+        key !== undefined &&
+        scope !== undefined
+      ) {
+        try {
+          await idempotency.complete({
+            scope,
+            workerId,
+            responseStatus: 502,
+            responseBody: {
+              type: problem.type,
+              title: problem.title,
+              status: problem.status,
+              detail: problem.detail,
+              code: problem.code,
+            },
+            resultRef: runId,
+          });
+        } catch {
+          // Telemetry and the response stay authoritative.
+        }
+      }
+
+      throw problem;
+    }
+
     if (idempotency !== undefined && key !== undefined && scope !== undefined) {
       try {
         await idempotency.complete({
           scope,
           workerId,
-          responseStatus: result.status === 'failed' ? 502 : 200,
+          responseStatus: 200,
           responseBody: view,
           resultRef: runId,
         });
