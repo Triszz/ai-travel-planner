@@ -401,6 +401,32 @@ describe.skipIf(prisma === null)(
       await client().candidateShortlist.deleteMany({ where: { runId } });
     });
 
+    it('8b. rolls the shortlist back when its items cannot be stored', async () => {
+      const ownerId = await createUser();
+      const runId = await createRun(ownerId);
+      await expect(
+        shortlists.inTransaction(async (tx) => {
+          const created = await shortlists.create(
+            { runId, ownerId, groupId: null, status: 'READY' },
+            tx,
+          );
+          await items.createMany(
+            [
+              {
+                shortlistId: created.id,
+                placeId: `c2a-missing-${randomUUID()}`,
+                ordinal: 1,
+                scores: {},
+                reasoning: {},
+                provenance: {},
+              },
+            ],
+            tx,
+          );
+        }),
+      ).rejects.toThrow();
+      expect(await shortlists.findByRunId(runId)).toBeNull();
+    });
     it('7-8. enforces duplicate place, ordinal and stable candidate identity', async () => {
       const ownerId = await createUser();
       const runId = await createRun(ownerId);

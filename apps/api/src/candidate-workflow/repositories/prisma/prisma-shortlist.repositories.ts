@@ -32,9 +32,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
 
   async create(
     input: NewCandidateShortlist,
+    client?: unknown,
   ): Promise<CandidateShortlistRecord> {
-    const client = this.clientSource();
-    return client.$transaction(async (tx) => {
+    const insert = async (tx: DbClient): Promise<CandidateShortlistRecord> => {
       const run = await tx.planningRun.findUnique({
         where: { id: input.runId },
         select: { id: true, ownerId: true, groupId: true },
@@ -53,7 +53,10 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
         },
       });
       return toShortlist(row);
-    });
+    };
+    return client === undefined
+      ? this.clientSource().$transaction(insert)
+      : insert(asDbClient(client));
   }
 
   async findByRunId(runId: string): Promise<CandidateShortlistRecord | null> {
@@ -182,10 +185,14 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
 export class PrismaCandidateItemRepository implements CandidateItemRepository {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
-  async createMany(items: NewCandidateItem[]): Promise<CandidateItemRecord[]> {
+  async createMany(
+    items: NewCandidateItem[],
+    client?: unknown,
+  ): Promise<CandidateItemRecord[]> {
     if (items.length === 0) return [];
+    const db = client === undefined ? this.clientSource() : asDbClient(client);
     try {
-      const rows = await this.clientSource().candidateItem.createManyAndReturn({
+      const rows = await db.candidateItem.createManyAndReturn({
         data: items.map((item) => ({
           ...(item.candidateId !== undefined
             ? { candidateId: item.candidateId }

@@ -97,7 +97,7 @@ function viewOf({ shortlist, items }: CandidateShortlistWithItems) {
   };
 }
 
-function resultOf(data: CandidateShortlistWithItems): ShortlistResult {
+export function resultOf(data: CandidateShortlistWithItems): ShortlistResult {
   return { etag: etagOf(data.shortlist), body: viewOf(data) };
 }
 

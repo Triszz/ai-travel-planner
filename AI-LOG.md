@@ -2451,3 +2451,14 @@ the test harness only; production still composes the Prisma repository.
 - **Checks not run:** GitHub Actions CI (cannot be triggered locally; no commit/push), root `npm test` (includes E2E), `npm run lint`/`typecheck`/`format:check` at root, web checks, database-backed E2E/integration suites, migrations, Docker, browser E2E, real-model evaluation.
 - **Remaining limitations:** CI-green is unproven until the fix is committed/pushed and GitHub Actions runs; other unresolved CI/test issues (5 legacy planning-run E2E assertions, 5 keyless requests in other suites, OD-1..OD-7, Gate A migration HOLD) were intentionally not addressed; `apps/api/src/debug-recovery.spec.ts` remains a pre-existing Prettier failure in the workspace.
 - **Repository safety:** Branch `phase-b-implementation`, starting/ending HEAD `869057b0b6c6807c6307c2bc9573512de1d4922b`; staged diff empty at all times. Gate A migration SHA-256 unchanged: `f7249ae334bd82e8bdd90aece977623fcda115b678ed0a0bea76292c119354a5`. All pre-existing changes preserved (2 tracked deletions, Gate A migration delta on HOLD, untracked artifacts). No database, migration, Docker, external model API, staging, commit, push, merge, or PR creation.
+
+## 2026-12-31 - P-F5 Stage 1 - Create a shortlist from F4 collection
+
+- **Tool:** CentriX AI
+- **Asked for:** Continue F5: `POST /api/v1/planning-runs/shortlists`, with the small F4 change made on `phase-b-implementation` and merged back.
+- **Kept:** The route runs the existing F4 collection and stores only its validated result. A shortlist and its items commit in one transaction. Client-supplied identity, candidates, scores and provenance are rejected as unknown fields.
+- **Changed:** `AgentModule` now exports `PlanningRunService` and `AGENT_LOOP_FOR` (no F4 logic change; Tri still has to review it). The route lives in its own module, because `AgentModule` already imports `CandidateWorkflowModule` and the reverse import would be a cycle.
+- **Rejected:** Storing a `COLLECTION_FAILED` row for a failed run. Nothing is stored, so no partial shortlist can be read later.
+- **Verification:** typecheck, format and `git diff --check` pass; lint 0 errors, 30 warnings; unit 1713 passed, 1 expected fail; shortlist and binding E2E 52/52; candidate-workflow integration 66/66 on a throwaway local PostgreSQL 17 container, including a new rollback test.
+- **Known failures, not fixed here:** the full E2E run still fails the same 6 F4 tests as before this work (EP-02, EP-07, EP-08, EP-12, EP-16, P3-D).
+- **Not done:** Stage 2 schedule routes, the shortlist UI, and a run with a real model.

@@ -26,7 +26,10 @@ import type {
 /// Exists for C2-B/C3/C4 transactional state transitions and If-Match version
 /// checks; no state-machine service exists in C2-A.
 export interface CandidateShortlistRepository {
-  create(input: NewCandidateShortlist): Promise<CandidateShortlistRecord>;
+  create(
+    input: NewCandidateShortlist,
+    client?: unknown,
+  ): Promise<CandidateShortlistRecord>;
   findByRunId(runId: string): Promise<CandidateShortlistRecord | null>;
   findById(id: string): Promise<CandidateShortlistRecord | null>;
   loadWithItems(
@@ -53,7 +56,10 @@ export interface CandidateShortlistRepository {
 
 /// Persistence primitive for stable candidate rows.
 export interface CandidateItemRepository {
-  createMany(items: NewCandidateItem[]): Promise<CandidateItemRecord[]>;
+  createMany(
+    items: NewCandidateItem[],
+    client?: unknown,
+  ): Promise<CandidateItemRecord[]>;
   findByCandidateId(candidateId: string): Promise<CandidateItemRecord | null>;
   updateSelectionAndPin(
     input: CandidateItemUpdate,
