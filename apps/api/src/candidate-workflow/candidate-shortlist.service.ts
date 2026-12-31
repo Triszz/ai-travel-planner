@@ -34,7 +34,7 @@ const IDEMPOTENCY_TTL_MS = 86_400_000;
 const MIN_SELECTED = 8;
 const MAX_SELECTED = 12;
 
-type Header = string | string[] | undefined;
+export type Header = string | string[] | undefined;
 type ShortlistAction = 'remove' | 'pin' | 'restore';
 
 interface ShortlistOperation {
@@ -101,7 +101,7 @@ export function resultOf(data: CandidateShortlistWithItems): ShortlistResult {
   return { etag: etagOf(data.shortlist), body: viewOf(data) };
 }
 
-function assertRunId(runId: string): void {
+export function assertRunId(runId: string): void {
   if (!UUID.test(runId)) {
     shortlistProblem(400, 'INVALID_RUN_ID', 'runId must be a UUID.');
   }
@@ -122,7 +122,7 @@ function assertKnownFields(
   }
 }
 
-function parseBody(
+export function parseBody(
   body: unknown,
   allowed: readonly string[],
 ): Record<string, unknown> {
@@ -155,7 +155,7 @@ function parseIfMatch(header: Header): string {
   return header;
 }
 
-function parseIdempotencyKey(header: Header): string {
+export function parseIdempotencyKey(header: Header): string {
   if (typeof header !== 'string' || !IDEMPOTENCY_KEY.test(header)) {
     shortlistProblem(
       400,
@@ -206,7 +206,7 @@ function notFound(): never {
   );
 }
 
-function inProgress(): never {
+export function inProgress(): never {
   shortlistProblem(
     409,
     'IDEMPOTENCY_REQUEST_IN_PROGRESS',
@@ -471,7 +471,7 @@ export class CandidateShortlistService {
 
   /// Owner-only, and an active member when the run belongs to a group. Every
   /// refusal is the same 404. Returns the aliases collection scored.
-  private async authorize(userId: string, runId: string): Promise<string[]> {
+  async authorize(userId: string, runId: string): Promise<string[]> {
     const shortlist = await this.shortlists.findByRunId(runId);
     if (shortlist === null || shortlist.ownerId !== userId) notFound();
     if (shortlist.groupId === null) {
@@ -489,7 +489,8 @@ export class CandidateShortlistService {
     return [...buildParticipantAliases(userId, members).keys()];
   }
 
-  private async lock(
+  /// Locks the shortlist row inside `client`'s transaction and loads it.
+  async lock(
     client: unknown,
     runId: string,
   ): Promise<CandidateShortlistWithItems> {

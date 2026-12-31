@@ -43,7 +43,10 @@ const intent = {
   hoursFrom: '09:00',
   hoursTo: '17:00',
   startingPoint: 'p001',
+  amountVnd: 1_000_000,
 };
+// A group request is limited by the group budget and must not name an amount.
+const groupIntent = { ...intent, amountVnd: undefined, groupId };
 
 const search = (id: string): ModelResponse => ({
   kind: 'tool-calls',
@@ -201,7 +204,7 @@ describe('F5 POST /api/v1/planning-runs/shortlists', () => {
         ? search('call-1')
         : answer(placeIds.slice(0, 8), ['me', 'm1']);
 
-    const res = await create({ ...intent, groupId });
+    const res = await create(groupIntent);
 
     expect(res.status).toBe(201);
     expect(res.body.shortlist.candidates[0].scores).toEqual({ me: 7, m1: 7 });
@@ -275,6 +278,15 @@ describe('F5 POST /api/v1/planning-runs/shortlists', () => {
     expectNothingStored();
   });
 
+  it('rejects an individual request without an amount before any model call', async () => {
+    const res = await create({ ...intent, amountVnd: undefined });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('INVALID_AMOUNT');
+    expect(modelCalls).toBe(0);
+    expectNothingStored();
+  });
+
   it('requires authentication', async () => {
     const res = await request(app.getHttpServer()).post(URL).send(intent);
 
@@ -288,7 +300,7 @@ describe('F5 POST /api/v1/planning-runs/shortlists', () => {
       ownerId: 'someone-else',
     });
 
-    const res = await create({ ...intent, groupId });
+    const res = await create(groupIntent);
 
     expect(res.status).toBe(404);
     expect(res.body.code).toBe('GROUP_NOT_FOUND');

@@ -58,6 +58,7 @@ import { CandidateShortlistService } from './candidate-shortlist.service.js';
     },
   ],
   exports: [
+    CandidateShortlistService,
     CANDIDATE_SHORTLIST_REPOSITORY,
     CANDIDATE_ITEM_REPOSITORY,
     BUDGET_PERSISTENCE_REPOSITORY,

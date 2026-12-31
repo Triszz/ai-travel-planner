@@ -752,6 +752,12 @@ model CandidateShortlist {
   confirmedBy String?
   /// Optional expiry timestamp. No TTL policy or scheduler is implemented.
   expiresAt   DateTime?
+  /// The validated request this shortlist was collected for (prompt, date,
+  /// hours, starting point, individual amount), so Stage 2 never asks the
+  /// client for it again. Null for shortlists created before this column.
+  planningInput  Json?
+  /// The one plan Stage 2 generated. Set together with SCHEDULE_GENERATED.
+  schedulePlanId String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

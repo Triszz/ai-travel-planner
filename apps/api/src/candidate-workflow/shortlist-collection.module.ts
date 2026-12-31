@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Get,
   Module,
+  Param,
   Post,
   Req,
   Res,
@@ -16,8 +18,12 @@ import {
   type AuthenticatedRequest,
 } from '../auth/authentication.guard.js';
 import { callerId } from '../groups/caller-id.js';
+import { GroupsModule } from '../groups/groups.module.js';
+import { PlacesModule } from '../places/places.module.js';
+import { PlansModule } from '../plans/plans.module.js';
 import { CandidateWorkflowModule } from './candidate-workflow.module.js';
 import { ShortlistCollectionService } from './shortlist-collection.service.js';
+import { ShortlistScheduleService } from './shortlist-schedule.service.js';
 
 /// `POST /api/v1/planning-runs/shortlists`: one new collection run per call.
 @Controller('planning-runs')
@@ -36,11 +42,56 @@ export class ShortlistCollectionController {
   }
 }
 
+/// Stage 2 of a confirmed shortlist: generate its schedule, or read it back.
+@Controller('planning-runs/:runId/schedule')
+@UseGuards(AuthenticationGuard)
+export class ShortlistScheduleController {
+  constructor(private readonly service: ShortlistScheduleService) {}
+
+  @Post()
+  async generate(
+    @Req() request: AuthenticatedRequest,
+    @Param('runId') runId: string,
+    @Body() body: unknown,
+    @Res() response: Response,
+  ): Promise<void> {
+    const { body: view, replayed } = await this.service.generate(
+      callerId(request),
+      runId,
+      request.headers['idempotency-key'],
+      body,
+    );
+    if (replayed) response.set('Idempotency-Replayed', 'true');
+    response
+      .status(201)
+      .set('ETag', view.etag)
+      .set('Location', `/api/v1/plans/${view.planId}`)
+      .json(view);
+  }
+
+  @Get()
+  async get(
+    @Req() request: AuthenticatedRequest,
+    @Param('runId') runId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    const view = await this.service.get(callerId(request), runId);
+    response.status(200).set('ETag', view.etag).json(view);
+  }
+}
+
 /// Separate from `CandidateWorkflowModule`, which `AgentModule` imports: this
 /// one depends on both, so neither has to depend on the other in a cycle.
 @Module({
-  imports: [AuthModule, AgentModule, CandidateWorkflowModule],
-  controllers: [ShortlistCollectionController],
-  providers: [ShortlistCollectionService],
+  imports: [
+    AuthModule,
+    AgentModule,
+    CandidateWorkflowModule,
+    GroupsModule,
+    PlacesModule,
+    PlansModule,
+  ],
+  controllers: [ShortlistCollectionController, ShortlistScheduleController],
+  providers: [ShortlistCollectionService, ShortlistScheduleService],
 })
 export class ShortlistCollectionModule {}

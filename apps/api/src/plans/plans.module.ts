@@ -250,6 +250,7 @@ import type { UserDirectory } from '../auth/users/user-directory.js';
     },
   ],
   // The agent's `validate_plan` tool uses the same validator as Save.
-  exports: [DefaultPlanValidator],
+  // F5 Stage 2 creates its plan through the same draft service as POST /plans.
+  exports: [DefaultPlanValidator, PlanDraftService],
 })
 export class PlansModule {}

@@ -40,13 +40,15 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       input.idempotencyKey,
     );
     const run = async (tx: DbClient): Promise<IdempotencyRecord> => {
+      // Serialized here: a raw query sends a bare string as text, which is not
+      // valid JSON, and every endpoint uses a hex digest as its fingerprint.
       const inserted = await tx.$queryRaw<
         Array<{ scope: string }>
       >`INSERT INTO "IdempotencyRecord"
           ("scope", "ownerId", "endpoint", "idempotencyKey", "runId",
            "fingerprint", "status", "workerId", "leaseExpiresAt", "expiresAt", "createdAt", "updatedAt")
         VALUES (${scope}, ${input.ownerId}, ${input.endpoint}, ${input.idempotencyKey},
-          ${input.runId ?? null}, ${asJson(input.fingerprint)}, 'in-progress',
+          ${input.runId ?? null}, ${JSON.stringify(input.fingerprint)}::jsonb, 'in-progress',
           ${input.workerId}, ${input.leaseExpiresAt}, ${input.expiresAt}, NOW(), NOW())
         ON CONFLICT ("scope") DO NOTHING
         RETURNING "scope"`;
@@ -179,6 +181,19 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
     return client === undefined
       ? this.clientSource().$transaction(run)
       : run(asDbClient(client));
+  }
+
+  async markRetryable(
+    scope: string,
+    workerId: string,
+    client?: unknown,
+  ): Promise<boolean> {
+    const db = client === undefined ? this.clientSource() : asDbClient(client);
+    const { count } = await db.idempotencyRecord.updateMany({
+      where: { scope, workerId, status: 'in-progress' },
+      data: { status: 'failed-retryable', leaseExpiresAt: new Date() },
+    });
+    return count === 1;
   }
 
   /// Atomically transfers an expired in-progress scope to `workerId`.

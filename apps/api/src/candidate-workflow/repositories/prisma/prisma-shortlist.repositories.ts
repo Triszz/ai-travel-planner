@@ -50,6 +50,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
           status: input.status,
           stage: input.stage ?? null,
           expiresAt: input.expiresAt ?? null,
+          ...(input.planningInput !== undefined
+            ? { planningInput: input.planningInput as never }
+            : {}),
         },
       });
       return toShortlist(row);
@@ -111,6 +114,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
         confirmedAt: Date | null;
         confirmedBy: string | null;
         expiresAt: Date | null;
+        planningInput:
+          import('../../../generated/prisma/client.js').Prisma.JsonValue | null;
+        schedulePlanId: string | null;
         createdAt: Date;
         updatedAt: Date;
       }>
@@ -138,6 +144,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
           ...(input.attempt !== undefined ? { attempt: input.attempt } : {}),
           ...(input.expiresAt !== undefined
             ? { expiresAt: input.expiresAt }
+            : {}),
+          ...(input.schedulePlanId !== undefined
+            ? { schedulePlanId: input.schedulePlanId }
             : {}),
           version: { increment: 1 },
         },

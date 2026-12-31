@@ -132,6 +132,8 @@ export class InMemoryCandidateShortlistRepository implements CandidateShortlistR
       confirmedAt: null,
       confirmedBy: null,
       expiresAt: input.expiresAt ?? null,
+      planningInput: input.planningInput ?? null,
+      schedulePlanId: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -186,6 +188,7 @@ export class InMemoryCandidateShortlistRepository implements CandidateShortlistR
       attempt: input.attempt ?? row.attempt,
       expiresAt:
         input.expiresAt !== undefined ? input.expiresAt : row.expiresAt,
+      schedulePlanId: input.schedulePlanId ?? row.schedulePlanId ?? null,
       version: row.version + 1,
       updatedAt: new Date(),
     };
@@ -1502,6 +1505,21 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     this.store.idempotency.set(input.scope, clone(updated));
     return clone(updated);
   }
+  async markRetryable(scope: string, workerId: string): Promise<boolean> {
+    const row = this.store.idempotency.get(scope);
+    if (row?.status !== 'in-progress' || row.workerId !== workerId) {
+      return false;
+    }
+    const now = new Date();
+    this.store.idempotency.set(scope, {
+      ...row,
+      status: 'failed-retryable',
+      leaseExpiresAt: now,
+      updatedAt: now,
+    });
+    return true;
+  }
+
   async reclaimExpiredLease(
     scope: string,
     newLeaseExpiresAt: Date,

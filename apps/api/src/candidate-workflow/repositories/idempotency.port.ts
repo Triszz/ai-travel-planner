@@ -30,6 +30,14 @@ export interface IdempotencyRepository {
     input: IdempotencyCompletion,
     client?: unknown,
   ): Promise<IdempotencyRecord>;
+  /// Ends the caller's own in-progress claim as `failed-retryable` and gives
+  /// up its lease, so the same key can be reclaimed at once. Returns false when
+  /// the claim is completed or belongs to another worker.
+  markRetryable(
+    scope: string,
+    workerId: string,
+    client?: unknown,
+  ): Promise<boolean>;
   reclaimExpiredLease(
     scope: string,
     newLeaseExpiresAt: Date,

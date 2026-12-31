@@ -47,7 +47,7 @@ import {
  * read shortlists by run id from their own store, so every shortlist write is
  * mirrored there.
  */
-class MirroredShortlists extends Map<string, CandidateShortlistRecord> {
+export class MirroredShortlists extends Map<string, CandidateShortlistRecord> {
   constructor(private readonly plans: InMemoryStore) {
     super();
   }

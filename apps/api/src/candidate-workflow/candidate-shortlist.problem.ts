@@ -8,6 +8,7 @@ const TITLES: Readonly<Record<number, string>> = {
   422: 'Unprocessable Content',
   428: 'Precondition Required',
   502: 'Bad Gateway',
+  503: 'Service Unavailable',
 };
 
 /// Throws the RFC 9457 problem whose type is the kebab-case form of `code`.

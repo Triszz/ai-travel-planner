@@ -24,7 +24,7 @@
 
 ## 1. `POST /planning-runs/shortlists` — create shortlist
 
-- **Request DTO:** same allowlist as `POST /planning-runs` (`apps/api/src/agent/http/planning-run.request.ts:56-63,99-241`): `prompt` (required, ≤2000 chars), `date` (required `YYYY-MM-DD`), `hoursFrom`, `hoursTo`, `startingPoint` (required), `groupId?` (active membership checked), `amountVnd?` (rejected when `groupId` non-null).
+- **Request DTO:** same allowlist as `POST /planning-runs` (`apps/api/src/agent/http/planning-run.request.ts:56-63,99-241`): `prompt` (required, ≤2000 chars), `date` (required `YYYY-MM-DD`), `hoursFrom`, `hoursTo`, `startingPoint` (required), `groupId?` (active membership checked), `amountVnd` (required without a group, because the budget rules cannot complete an individual schedule without it; rejected when `groupId` non-null).
 - **Server-owned fields:** `runId = randomUUID()` (T-A8), `ownerId` from JWT, `groupId` verified, `shortlistId`, `stage`, `attempt`, `status`, `version`, ledger state. A client cannot supply any of them.
 - **Response:** `201 Created`, `ETag: "shortlist-<uuid>"`, body `{ runId, shortlistId, status, stage, version, etag, shortlist: { candidates, count, serverItemScores? }, budget: { toolCallsUsed, executionMsUsed, repairRoundsUsed } }`. Each `CandidateItem` carries stable `candidateId`, `placeId`, `ordinal`, `selection`, `pinned`, `scores`, `reasoning`, `provenance`. `scores` is integer `0..10` per active member; reasoning is one sentence grounded in tool data (§7 of workflow contract).
 - **Idempotency:** no client idempotency key; a new call always starts a new server-owned `runId` (same as legacy `POST /planning-runs`).

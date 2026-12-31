@@ -108,6 +108,15 @@ export class ShortlistCollectionService {
 
   async create(userId: string, body: unknown): Promise<ShortlistResult> {
     const input = parseInput(body);
+    // The budget rules cannot judge an individual plan without an amount, so
+    // its schedule could never be completed. Say so before any model call.
+    if (input.groupId === null && input.amountVnd === null) {
+      shortlistProblem(
+        400,
+        'INVALID_AMOUNT',
+        'amountVnd is required when no group is selected.',
+      );
+    }
     const run = await this.runs.run(userId, input);
     const { candidates, provenance } = collectionOf(run);
 
@@ -120,6 +129,14 @@ export class ShortlistCollectionService {
             groupId: input.groupId,
             status: 'READY',
             stage: 'COLLECTION',
+            planningInput: {
+              prompt: input.prompt,
+              date: input.date,
+              hoursFrom: input.hoursFrom,
+              hoursTo: input.hoursTo,
+              startingPoint: input.startingPoint,
+              amountVnd: input.amountVnd,
+            },
           },
           client,
         );

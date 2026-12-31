@@ -1,3 +1,4 @@
+import { WorkerFenceError } from '../../candidate-workflow/persistence.types.js';
 import type { Plan } from '../domain/plan.js';
 import type { PlanRevision } from '../domain/plan-revision.js';
 
@@ -5,6 +6,58 @@ export class ShortlistBindingError extends Error {
   constructor(readonly reason: 'not-found' | 'not-confirmed') {
     super(`Shortlist binding ${reason}`);
     this.name = 'ShortlistBindingError';
+  }
+}
+
+/**
+ * The Stage 2 attempt that is creating a plan from its own shortlist.
+ *
+ * Only server code can pass one: the ordinary gate accepts `CONFIRMED` alone,
+ * while this one requires the shortlist to be generating exactly this attempt.
+ */
+export interface ScheduleGeneration {
+  readonly attempt: number;
+  /** Runs in the plan's own transaction; a throw rolls the plan back. */
+  readonly commit: (planId: string, client: unknown) => Promise<void>;
+}
+
+/** Throws unless a plan may be bound to this confirmed shortlist now. */
+export function assertShortlistBinding(
+  plan: Plan,
+  shortlist:
+    | {
+        readonly ownerId: string;
+        readonly groupId: string | null;
+        readonly status: string;
+        readonly attempt: number;
+        readonly confirmedBy: string | null;
+        readonly confirmedAt: Date | null;
+      }
+    | undefined,
+  generation?: ScheduleGeneration,
+): void {
+  if (
+    shortlist === undefined ||
+    shortlist.ownerId !== plan.ownerId ||
+    shortlist.groupId !== plan.groupId
+  ) {
+    throw new ShortlistBindingError('not-found');
+  }
+
+  if (
+    shortlist.confirmedBy !== plan.ownerId ||
+    shortlist.confirmedAt === null ||
+    (generation === undefined && shortlist.status !== 'CONFIRMED')
+  ) {
+    throw new ShortlistBindingError('not-confirmed');
+  }
+
+  if (
+    generation !== undefined &&
+    (shortlist.status !== 'SCHEDULE_GENERATING' ||
+      shortlist.attempt !== generation.attempt)
+  ) {
+    throw new WorkerFenceError('Schedule attempt is no longer current');
   }
 }
 
@@ -26,7 +79,11 @@ export interface PlanRepository {
    * points back at its current revision, so neither row can be written alone
    * first. One call writes both or neither.
    */
-  createWithFirstRevision(plan: Plan, revision: PlanRevision): Promise<void>;
+  createWithFirstRevision(
+    plan: Plan,
+    revision: PlanRevision,
+    generation?: ScheduleGeneration,
+  ): Promise<void>;
 
   /** Replaces the stored plan with the same id. The plan must exist. */
   update(plan: Plan): Promise<Plan>;
