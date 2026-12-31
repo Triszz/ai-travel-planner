@@ -12,6 +12,7 @@ import type {
   ModelRequest,
 } from '../../src/agent/port/model-provider.js';
 import { configureApp } from '../../src/configure-app.js';
+import { collectionModelResponses } from '../support/collection-model-fixture.js';
 
 /**
  * End-to-end acceptance test on a real PostgreSQL database.
@@ -106,6 +107,7 @@ describe.skipIf(prisma === null)(
       process.env.JWT_AUDIENCE = 'ai-travel-planner-api';
       delete process.env.JWT_ACCESS_TTL_SECONDS;
 
+      const [searchCall, candidateReply] = collectionModelResponses();
       const fake: ModelProvider = {
         id: 'fake-model',
         complete: async (request_) => {
@@ -128,7 +130,16 @@ describe.skipIf(prisma === null)(
             };
           }
 
-          return { kind: 'final', content: JSON.stringify(DRAFT) };
+          const hasSearch = request_.messages.some(
+            (message) =>
+              message.role === 'tool' && message.toolName === 'search_places',
+          );
+
+          if (!hasSearch) {
+            return searchCall;
+          }
+
+          return candidateReply;
         },
       };
 
@@ -223,10 +234,14 @@ describe.skipIf(prisma === null)(
       const run = await request(server())
         .post('/api/v1/planning-runs')
         .set('Authorization', A.bearer)
+        .set('Idempotency-Key', randomUUID())
         .send({ ...INTENT, groupId });
 
       expect(run.status).toBe(201);
       expect(run.body.draft).toBeTruthy();
+      expect(run.body.draft.candidates).toHaveLength(8);
+      expect(run.body.draft).not.toHaveProperty('days');
+      expect(run.body.draft).not.toHaveProperty('stops');
       // The group budget reached the agent, and no identity did.
       const toolAnswers = modelRequests
         .flatMap((entry) => entry.messages)
@@ -237,12 +252,13 @@ describe.skipIf(prisma === null)(
       );
       expect(JSON.stringify(run.body)).not.toContain(A.userId);
 
-      // 4. Confirmation 0: the run's draft becomes A's private plan.
+      // 4. Confirmation 0: the run's validated collection becomes A's private
+      // revision-1 plan, with a concrete schedule built from the candidates.
       const created = await request(server())
         .post('/api/v1/plans')
         .set('Authorization', A.bearer)
         .send({
-          schedule: run.body.draft,
+          schedule: DRAFT,
           groupId,
           tripDate: TRIP_DATE,
           hoursFrom: INTENT.hoursFrom,

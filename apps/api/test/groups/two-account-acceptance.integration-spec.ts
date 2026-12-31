@@ -12,6 +12,7 @@ import type {
   ModelRequest,
 } from '../../src/agent/port/model-provider.js';
 import { configureApp } from '../../src/configure-app.js';
+import { collectionModelResponses } from '../support/collection-model-fixture.js';
 
 /**
  * The two-account acceptance test (B-02), against a real PostgreSQL database.
@@ -42,22 +43,11 @@ const JWT_ENV_NAMES = [
 
 const PROBLEM = 'urn:ai-travel-planner:problems:';
 
-/** The one stop the fake model always proposes. */
-const DRAFT = JSON.stringify({
-  days: [
-    {
-      date: '2026-12-14',
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: '2026-12-14T09:00:00+07:00',
-          endAt: '2026-12-14T10:00:00+07:00',
-          selectedItems: [],
-        },
-      ],
-    },
-  ],
-});
+/**
+ * The 8 tool-grounded collection candidates the fake model proposes in
+ * Stage 1. Schedules belong to later workflow stages and are forbidden here.
+ */
+const COLLECTION_RESPONSE = collectionModelResponses()[1]!.content;
 
 const INTENT = {
   prompt: 'A museum day',
@@ -117,9 +107,10 @@ describe.skipIf(prisma === null)(
         complete: async (request_) => {
           modelRequests.push(request_);
 
-          // First call of a run: ask for the caller's own profile, which is
-          // where the persisted group budget and member cap reach the agent.
-          // After the tool answered: finish with the draft.
+          // First call of a run: ask for the caller's own profile (which is
+          // where the persisted group budget and member cap reach the agent),
+          // then read the checked places through the real search_places tool.
+          // On the final turn: return the grounded candidate list.
           const answered = request_.messages.some(
             (message) => message.role === 'tool',
           );
@@ -137,7 +128,25 @@ describe.skipIf(prisma === null)(
             };
           }
 
-          return { kind: 'final', content: DRAFT };
+          const hasSearch = request_.messages.some(
+            (message) =>
+              message.role === 'tool' && message.toolName === 'search_places',
+          );
+
+          if (!hasSearch) {
+            return {
+              kind: 'tool-calls',
+              calls: [
+                {
+                  id: 'search-places',
+                  name: 'search_places',
+                  arguments: {},
+                },
+              ],
+            };
+          }
+
+          return { kind: 'final', content: COLLECTION_RESPONSE };
         },
       };
 
@@ -409,10 +418,13 @@ describe.skipIf(prisma === null)(
         const response = await request(server())
           .post('/api/v1/planning-runs')
           .set('Authorization', account_.bearer)
+          .set('Idempotency-Key', randomUUID())
           .send({ ...INTENT, groupId: group.id });
 
         expect(response.status).toBe(201);
         expect(response.body.draft).toBeTruthy();
+        expect(response.body.draft.candidates).toHaveLength(8);
+        expect(response.body.draft).not.toHaveProperty('days');
         // The run never echoes the caller's identity back.
         expect(JSON.stringify(response.body)).not.toContain(account_.userId);
       }
@@ -484,10 +496,12 @@ describe.skipIf(prisma === null)(
       const run = await request(server())
         .post('/api/v1/planning-runs')
         .set('Authorization', B.bearer)
+        .set('Idempotency-Key', randomUUID())
         .send({ ...INTENT, groupId: group.id });
 
       expect(read.status).toBe(404);
       expect(run.status).toBe(404);
+      expect(run.body.code).toBe('GROUP_NOT_FOUND');
       expect(
         (
           await request(server())
