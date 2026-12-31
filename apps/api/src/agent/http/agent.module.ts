@@ -282,5 +282,8 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
       ],
     },
   ],
+  // Consumed by the F5 candidate workflow: Stage 1 reuses the collection run,
+  // and Stage 2 opens a SCHEDULE attempt on the same durable budget.
+  exports: [PlanningRunService, AGENT_LOOP_FOR],
 })
 export class AgentModule {}
