@@ -29,6 +29,34 @@ import { createMemoryTelemetrySink } from '../../src/observability/sink.js';
 import type { TelemetryEvent } from '../../src/observability/event.js';
 import { TELEMETRY_SINK } from '../../src/observability/telemetry.module.js';
 import { configureApp } from '../../src/configure-app.js';
+import type { CandidateShortlistRecord } from '../../src/candidate-workflow/persistence.types.js';
+import {
+  createCandidateWorkflowMemoryStore,
+  InMemoryCandidateItemRepository,
+  InMemoryCandidateShortlistRepository,
+  InMemoryIdempotencyRepository,
+} from '../../src/candidate-workflow/repositories/in-memory/in-memory-candidate-workflow.repositories.js';
+import {
+  CANDIDATE_ITEM_REPOSITORY,
+  CANDIDATE_SHORTLIST_REPOSITORY,
+  IDEMPOTENCY_REPOSITORY,
+} from '../../src/candidate-workflow/repositories/repository.tokens.js';
+
+/**
+ * Production has one CandidateShortlist table. In memory, the plan adapters
+ * read shortlists by run id from their own store, so every shortlist write is
+ * mirrored there.
+ */
+class MirroredShortlists extends Map<string, CandidateShortlistRecord> {
+  constructor(private readonly plans: InMemoryStore) {
+    super();
+  }
+
+  override set(id: string, row: CandidateShortlistRecord): this {
+    this.plans.candidateShortlists.set(row.runId, row);
+    return super.set(id, row);
+  }
+}
 
 /**
  * The telemetry events one test app recorded.
@@ -64,6 +92,10 @@ export async function createTestApp(
   // The one in-memory store of these tests, shared by every plan adapter so
   // a draft written by one route is the draft Save reads.
   const store = new InMemoryStore();
+  const candidates = {
+    ...createCandidateWorkflowMemoryStore(),
+    shortlists: new MirroredShortlists(store),
+  };
   // One in-memory telemetry stream per test app: a test reads exactly the
   // events the running code emitted, and no test writes a log file.
   const memory = createMemoryTelemetrySink();
@@ -117,6 +149,12 @@ export async function createTestApp(
     // reads it from PostgreSQL.
     .overrideProvider(PLANNING_REQUEST_REPOSITORY)
     .useValue(new InMemoryPlanningRequestRepository(store))
+    .overrideProvider(CANDIDATE_SHORTLIST_REPOSITORY)
+    .useValue(new InMemoryCandidateShortlistRepository(candidates))
+    .overrideProvider(CANDIDATE_ITEM_REPOSITORY)
+    .useValue(new InMemoryCandidateItemRepository(candidates))
+    .overrideProvider(IDEMPOTENCY_REPOSITORY)
+    .useValue(new InMemoryIdempotencyRepository(candidates))
     .overrideProvider(PRICED_ITEM_PROVIDER)
     .useValue(new InMemoryPricedItemProvider(store))
     .overrideProvider(PLAN_RULE_SOURCES)

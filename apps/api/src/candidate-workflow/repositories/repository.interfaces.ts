@@ -29,7 +29,12 @@ export interface CandidateShortlistRepository {
   create(input: NewCandidateShortlist): Promise<CandidateShortlistRecord>;
   findByRunId(runId: string): Promise<CandidateShortlistRecord | null>;
   findById(id: string): Promise<CandidateShortlistRecord | null>;
-  loadWithItems(runId: string): Promise<CandidateShortlistWithItems | null>;
+  loadWithItems(
+    runId: string,
+    client?: unknown,
+  ): Promise<CandidateShortlistWithItems | null>;
+  /// Runs `work` in one transaction; pass the client to every call inside it.
+  inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T>;
   /// Acquires SELECT ... FOR UPDATE on the CandidateShortlist row inside an
   /// existing transaction and returns the locked row.
   lockByRunId(

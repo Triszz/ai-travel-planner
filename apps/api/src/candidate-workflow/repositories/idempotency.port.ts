@@ -12,7 +12,10 @@ export interface IdempotencyRepository {
   /// Atomically claims the deterministic scope or returns the existing record
   /// for the same fingerprint. Throws IdempotencyFingerprintConflictError on
   /// reuse of the same scope with a different fingerprint.
-  claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord>;
+  claim(
+    input: NewIdempotencyRecord,
+    client?: unknown,
+  ): Promise<IdempotencyRecord>;
   findByScope(scope: string): Promise<IdempotencyRecord | null>;
   lockByScope(
     client: unknown,

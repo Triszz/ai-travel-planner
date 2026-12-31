@@ -30,7 +30,10 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
   /// scope and fingerprint (whether newly claimed or previously created), and
   /// throws IdempotencyFingerprintConflictError when the same scope is reused
   /// with a different fingerprint.
-  async claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord> {
+  async claim(
+    input: NewIdempotencyRecord,
+    client?: unknown,
+  ): Promise<IdempotencyRecord> {
     const scope = idempotencyScope(
       input.ownerId,
       input.endpoint,
@@ -63,7 +66,9 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       }
       return existing;
     };
-    return this.clientSource().$transaction(run);
+    return client === undefined
+      ? this.clientSource().$transaction(run)
+      : run(asDbClient(client));
   }
 
   async findByScope(scope: string): Promise<IdempotencyRecord | null> {
