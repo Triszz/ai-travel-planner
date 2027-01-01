@@ -466,16 +466,10 @@ export class PlanningRunService {
     });
   }
 
-  private static isProviderFailure(
+  private static hasNoUsableDraft(
     result: Awaited<ReturnType<AgentLoop['run']>>,
   ): boolean {
-    return (
-      result.status === 'failed' &&
-      result.draft === null &&
-      result.warnings.some((warning) =>
-        warning.startsWith('The model provider failed:'),
-      )
-    );
+    return result.status === 'failed' && result.draft === null;
   }
 
   constructor(private readonly deps: PlanningRunDependencies) {
@@ -861,26 +855,17 @@ export class PlanningRunService {
     );
 
     // A run that produced nothing usable is a failure, not an empty success.
-    const view: PlanningRunView = {
-      runId,
-      status: result.status,
-      draft:
-        result.draft === null
-          ? null
-          : jsonSafeDraft(resolveDraftMembers(result.draft, aliasMap)),
-      warnings: result.warnings,
-      limitReached: result.limitReached,
-      toolCalls: result.toolCalls.length,
-      repairRounds: result.repairRounds,
-      // Only a zero-violation business validation may be reported as validated.
-      validated: result.status === 'completed',
-    };
+    // Fail closed for any failed + null-draft result (provider failure, repair
+    // exhaustion, timeout, ledger refusal), never only for a warning prefix.
+    const noUsableDraft = PlanningRunService.hasNoUsableDraft(result);
 
-    if (PlanningRunService.isProviderFailure(result)) {
-      // A genuine provider failure is never a successful run response. The
-      // cached replay preserves the same 502 problem details without leaking
-      // any provider message, and no draft is ever fabricated.
+    if (noUsableDraft) {
+      // The cached replay preserves the same 502 problem details without
+      // leaking provider messages, validator diagnostics, or stack traces,
+      // and no draft is ever fabricated.
       const problem = PlanningRunService.failureProblem();
+
+      this.logOutcome(runId, result, trusted);
 
       if (
         idempotency !== undefined &&
@@ -904,6 +889,23 @@ export class PlanningRunService {
       throw problem;
     }
 
+    const view: PlanningRunView = {
+      runId,
+      // A no-draft result never leaves this method as a successful 201 view;
+      // the fail-closed branch above handles failed + null draft, and any
+      // remaining null-draft shape is explicitly reported as failed.
+      status: result.draft === null ? 'failed' : result.status,
+      draft:
+        result.draft === null
+          ? null
+          : jsonSafeDraft(resolveDraftMembers(result.draft, aliasMap)),
+      warnings: result.warnings,
+      limitReached: result.limitReached,
+      toolCalls: result.toolCalls.length,
+      repairRounds: result.repairRounds,
+      // Only a zero-violation business validation may be reported as validated.
+      validated: result.status === 'completed',
+    };
     if (idempotency !== undefined && key !== undefined && scope !== undefined) {
       const replay = await this.confirmDurableCompletion(idempotency, scope, {
         workerId,
