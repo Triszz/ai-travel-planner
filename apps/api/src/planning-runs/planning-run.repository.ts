@@ -22,7 +22,7 @@ export interface RecordedPlanningRun {
  */
 export interface PlanningRunRepository {
   /** Stores the run, or does nothing when it is already stored. */
-  record(run: RecordedPlanningRun): Promise<void>;
+  record(run: RecordedPlanningRun, client?: unknown): Promise<void>;
 
   /**
    * Whether `runId` exists and belongs to `ownerId`.

@@ -442,6 +442,7 @@ model PlanningRun {
   shortlist         CandidateShortlist?
   budgetAccount     BudgetAccount?      @relation("BudgetAccountRun")
   executionAttempts ExecutionAttempt[]  @relation("ExecutionAttemptRun")
+  idempotencyRecords IdempotencyRecord[]
 
   @@index([ownerId, createdAt])
 }
@@ -760,7 +761,6 @@ model CandidateShortlist {
   group           Group?              @relation(fields: [groupId], references: [id], onDelete: SetNull)
   items           CandidateItem[]
   boundPlans      Plan[]
-  idempotencyKeys IdempotencyRecord[]
 
   @@index([ownerId, createdAt])
   @@index([status, expiresAt])
@@ -961,8 +961,8 @@ model IdempotencyRecord {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  owner     User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  shortlist CandidateShortlist? @relation(fields: [runId], references: [runId], onDelete: SetNull)
+  owner     User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  run       PlanningRun? @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([ownerId, expiresAt])
   @@index([status, leaseExpiresAt])

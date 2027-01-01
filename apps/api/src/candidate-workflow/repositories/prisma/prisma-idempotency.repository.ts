@@ -10,6 +10,7 @@ import type { IdempotencyRepository } from '../idempotency.port.js';
 import {
   asDbClient,
   asJson,
+  asJsonbParameter,
   idempotencyScope,
   sameJson,
   toIdempotency,
@@ -30,7 +31,16 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
   /// scope and fingerprint (whether newly claimed or previously created), and
   /// throws IdempotencyFingerprintConflictError when the same scope is reused
   /// with a different fingerprint.
-  async claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord> {
+  /// Atomically claims the deterministic scope or returns the existing record
+  /// for the same fingerprint. Throws IdempotencyFingerprintConflictError when
+  /// the same scope is reused with a different fingerprint.
+  ///
+  /// When `client` is supplied, all statements run on that transaction client
+  /// (B3a). When omitted, this repository opens its own transaction.
+  async claim(
+    input: NewIdempotencyRecord,
+    client?: unknown,
+  ): Promise<IdempotencyRecord> {
     const scope = idempotencyScope(
       input.ownerId,
       input.endpoint,
@@ -43,7 +53,7 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
           ("scope", "ownerId", "endpoint", "idempotencyKey", "runId",
            "fingerprint", "status", "workerId", "leaseExpiresAt", "expiresAt", "createdAt", "updatedAt")
         VALUES (${scope}, ${input.ownerId}, ${input.endpoint}, ${input.idempotencyKey},
-          ${input.runId ?? null}, ${asJson(input.fingerprint)}, 'in-progress',
+          ${input.runId ?? null}, ${asJsonbParameter(input.fingerprint)}::jsonb, 'in-progress',
           ${input.workerId}, ${input.leaseExpiresAt}, ${input.expiresAt}, NOW(), NOW())
         ON CONFLICT ("scope") DO NOTHING
         RETURNING "scope"`;
@@ -58,12 +68,14 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       if (existing === null) {
         throw new Error(`Idempotency record disappeared: ${scope}`);
       }
-      if (!sameJson(existing.fingerprint as never, input.fingerprint)) {
+      if (!sameJson(existing.fingerprint, input.fingerprint)) {
         throw new IdempotencyFingerprintConflictError(scope);
       }
       return existing;
     };
-    return this.clientSource().$transaction(run);
+    return client === undefined
+      ? this.clientSource().$transaction(run)
+      : run(asDbClient(client));
   }
 
   async findByScope(scope: string): Promise<IdempotencyRecord | null> {
@@ -101,6 +113,32 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
     return rows.length === 0 ? null : toIdempotency(rows[0]!);
   }
 
+  /// Guarded B3a run binding. Updates at most one row and only when the claim
+  /// is still `in-progress`, has `runId IS NULL`, and is owned by `workerId`.
+  /// Returns true exactly when one row was updated.
+  async bindRunId(
+    scope: string,
+    runId: string,
+    workerId: string,
+    client?: unknown,
+  ): Promise<boolean> {
+    const run = async (tx: DbClient): Promise<boolean> => {
+      const rows = await tx.$queryRaw<Array<{ scope: string }>>`
+        UPDATE "IdempotencyRecord"
+        SET "runId" = ${runId}, "updatedAt" = NOW()
+        WHERE "scope" = ${scope}
+          AND "runId" IS NULL
+          AND "status" = 'in-progress'
+          AND "workerId" = ${workerId}
+          AND "leaseExpiresAt" > NOW()
+        RETURNING "scope"`;
+      return rows.length === 1;
+    };
+    return client === undefined
+      ? this.clientSource().$transaction(run)
+      : run(asDbClient(client));
+  }
+
   /// Rejects reuse of an existing scope with a different request fingerprint.
   async assertFingerprint(
     scope: string,
@@ -112,7 +150,7 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       if (locked === null) {
         throw new Error(`Idempotency record does not exist: ${scope}`);
       }
-      if (!sameJson(locked.fingerprint as never, fingerprint)) {
+      if (!sameJson(locked.fingerprint, fingerprint)) {
         throw new IdempotencyFingerprintConflictError(scope);
       }
       return locked;
@@ -140,7 +178,7 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       if (locked.status === 'completed') {
         if (
           locked.responseStatus === input.responseStatus &&
-          sameJson(locked.responseBody as never, input.responseBody) &&
+          sameJson(locked.responseBody, input.responseBody) &&
           locked.resultRef === (input.resultRef ?? null)
         ) {
           return locked;
@@ -206,5 +244,21 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
     return client === undefined
       ? this.clientSource().$transaction(run)
       : run(asDbClient(client));
+  }
+
+  /// Ends the caller's own in-progress claim as `failed-retryable` and releases
+  /// its lease so the same key can be reclaimed immediately. Returns false when
+  /// the claim is completed or belongs to another worker.
+  async markRetryable(
+    scope: string,
+    workerId: string,
+    client?: unknown,
+  ): Promise<boolean> {
+    const db = client === undefined ? this.clientSource() : asDbClient(client);
+    const { count } = await db.idempotencyRecord.updateMany({
+      where: { scope, workerId, status: 'in-progress' },
+      data: { status: 'failed-retryable', leaseExpiresAt: new Date() },
+    });
+    return count === 1;
   }
 }

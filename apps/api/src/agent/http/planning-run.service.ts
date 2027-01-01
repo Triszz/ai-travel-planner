@@ -3,17 +3,27 @@ import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 
 import { ProblemDetailsException } from '../../common/http/problem-details.exception.js';
+import { PrismaBudgetPersistenceRepository } from '../../candidate-workflow/repositories/prisma/prisma-budget.persistence.js';
+import { PrismaIdempotencyRepository } from '../../candidate-workflow/repositories/prisma/prisma-idempotency.repository.js';
 import type { BudgetPersistenceRepository } from '../../candidate-workflow/repositories/budget-ledger.port.js';
 import type { IdempotencyRepository } from '../../candidate-workflow/repositories/idempotency.port.js';
-import { idempotencyScope } from '../../candidate-workflow/repositories/prisma/prisma-mappers.js';
+import {
+  canonicalJson,
+  idempotencyScope,
+} from '../../candidate-workflow/repositories/prisma/prisma-mappers.js';
 import {
   IdempotencyFingerprintConflictError,
   LEDGER_LEASE,
   WorkerFenceError,
 } from '../../candidate-workflow/persistence.types.js';
+import {
+  IdempotencyBindConflictError,
+  PlanningRunTransactionAbortError,
+} from './planning-run.transaction.js';
 import type { TelemetryRecorder } from '../../observability/recorder.js';
 import type { GroupStore } from '../../groups/group.store.js';
 import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
+import { PrismaPlanningRunRepository } from '../../planning-runs/prisma-planning-run.repository.js';
 import {
   buildParticipantAliases,
   resolveParticipantAlias,
@@ -113,6 +123,15 @@ export interface PlanningRunDependencies {
   readonly budgetRepository?: BudgetPersistenceRepository;
   /** Server-owned worker id minting, one per stage attempt. */
   readonly nextWorkerId?: () => string;
+  /**
+   * Opens one Prisma transaction for B3a claim -> PlanningRun -> guarded bind.
+   * Injected from the shared `PrismaClientProvider` when the host has a
+   * configured database; absent only for direct unit callers or DB-free test
+   * harnesses using in-memory repositories.
+   */
+  readonly runTransaction?: <T>(
+    work: (client: unknown) => Promise<T>,
+  ) => Promise<T>;
   /** Optional injected wall clock for deterministic lease expiry in tests. */
   readonly now?: () => number;
   /** Telemetry for pre-run / initialization outcomes. */
@@ -181,7 +200,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * provenance instead of two empty objects, while leaving all other draft
  * shapes untouched.
  */
-function jsonSafeDraft(
+export function jsonSafeDraft(
   draft: Record<string, unknown>,
 ): Record<string, unknown> {
   const entries = Object.entries(draft).map(([key, value]) => [
@@ -280,6 +299,163 @@ export class PlanningRunService {
    * keeps its documented `incomplete`/`failed` `PlanningRunView` so retry
    * budgets and warnings remain truthfully replayable.
    */
+  private static durableCompletionProblem(
+    reason: 'fenced' | 'unavailable',
+  ): ProblemDetailsException {
+    if (reason === 'fenced') {
+      return idempotencyProblem(
+        409,
+        'idempotency-in-progress',
+        'IDEMPOTENCY_IN_PROGRESS',
+        'A request with this Idempotency-Key is currently in progress.',
+      );
+    }
+
+    return new ProblemDetailsException({
+      status: 503,
+      type: 'durable-ledger-unavailable',
+      code: 'DURABLE_LEDGER_UNAVAILABLE',
+      title: 'Service Unavailable',
+      detail:
+        'The durable idempotency completion could not be confirmed. No successful result was reported.',
+    });
+  }
+
+  /**
+   * Confirms durable completion, or fails closed using only existing contract
+   * status codes. A locked re-read resolves a genuinely completed operation
+   * (canonical replay) or a fencing conflict; any remaining uncertainty is a
+   * 503 DURABLE_LEDGER_UNAVAILABLE and never a successful response.
+   */
+  private async confirmDurableCompletion(
+    idempotency: IdempotencyRepository,
+    scope: string,
+    expected: {
+      readonly workerId: string;
+      readonly responseStatus: number;
+      readonly responseBody: unknown;
+      readonly runId: string;
+    },
+  ): Promise<PlanningRunView | null> {
+    try {
+      await idempotency.complete({
+        scope,
+        workerId: expected.workerId,
+        responseStatus: expected.responseStatus,
+        responseBody: expected.responseBody,
+        resultRef: expected.runId,
+      });
+      return null;
+    } catch (error) {
+      if (error instanceof WorkerFenceError) {
+        throw PlanningRunService.durableCompletionProblem('fenced');
+      }
+      let recorded: Awaited<ReturnType<IdempotencyRepository['findByScope']>>;
+      try {
+        recorded = await this.withTransaction(async (tx) =>
+          idempotency.lockByScope(tx, scope),
+        );
+      } catch {
+        throw PlanningRunService.durableCompletionProblem('unavailable');
+      }
+      if (
+        recorded !== null &&
+        recorded.status === 'completed' &&
+        recorded.responseStatus === expected.responseStatus &&
+        this.sameCompletedBody(recorded.responseBody, expected.responseBody) &&
+        recorded.resultRef === expected.runId
+      ) {
+        if (isRecord(recorded.responseBody)) {
+          const saved = recorded.responseBody;
+          if (saved.status === 502 && saved.code === 'AGENT_RUN_FAILED') {
+            throw new ProblemDetailsException({
+              status: 502,
+              type:
+                typeof saved.type === 'string'
+                  ? saved.type
+                  : 'agent-run-failed',
+              code: 'AGENT_RUN_FAILED',
+              title:
+                typeof saved.title === 'string' ? saved.title : 'Bad Gateway',
+              detail:
+                typeof saved.detail === 'string'
+                  ? saved.detail
+                  : 'The agent run failed and produced no usable draft.',
+            });
+          }
+          if (typeof saved.runId === 'string') {
+            return {
+              ...(saved as unknown as PlanningRunView),
+              runId: recorded.resultRef,
+              replayed: true,
+            };
+          }
+        }
+      }
+      if (error instanceof WorkerFenceError) {
+        throw PlanningRunService.durableCompletionProblem('fenced');
+      }
+      throw PlanningRunService.durableCompletionProblem('unavailable');
+    }
+  }
+
+  private sameCompletedBody(recorded: unknown, expected: unknown): boolean {
+    return canonicalJson(recorded) === canonicalJson(expected);
+  }
+
+  private async withTransaction<T>(
+    work: (client: unknown) => Promise<T>,
+  ): Promise<T> {
+    if (typeof this.deps.runTransaction === 'function') {
+      try {
+        return await this.deps.runTransaction(work);
+      } catch (error) {
+        if (
+          error instanceof ProblemDetailsException ||
+          error instanceof IdempotencyBindConflictError ||
+          error instanceof PlanningRunTransactionAbortError ||
+          error instanceof IdempotencyFingerprintConflictError ||
+          this.deps.idempotency instanceof PrismaIdempotencyRepository ||
+          this.deps.runs instanceof PrismaPlanningRunRepository ||
+          this.deps.budgetRepository instanceof
+            PrismaBudgetPersistenceRepository
+        ) {
+          throw error;
+        }
+        // Only a missing DATABASE_URL in a DB-free in-memory harness may fall
+        // back to the in-memory path. Any other transaction failure — including
+        // an insert or bind error — must propagate and roll back the whole B3a
+        // transaction.
+        if (
+          error instanceof Error &&
+          error.message.includes('Missing required configuration: DATABASE_URL')
+        ) {
+          return work(undefined);
+        }
+        throw error;
+      }
+    }
+    if (typeof this.deps.budgetRepository?.inTransaction === 'function') {
+      return this.deps.budgetRepository.inTransaction(work);
+    }
+    if (this.deps.telemetry) {
+      emitExecutionOutcome({
+        telemetry: this.deps.telemetry,
+        runId: 'unbound',
+        requestId: 'unbound',
+        errorCode: 'LEDGER_REJECTED',
+      });
+    }
+    throw new ProblemDetailsException({
+      status: 503,
+      type: 'durable-ledger-unavailable',
+      code: 'DURABLE_LEDGER_UNAVAILABLE',
+      title: 'Service Unavailable',
+      detail:
+        'The durable execution budget could not be initialized. No model or tool work was started.',
+    });
+  }
+
   private static failureProblem(detail?: string): ProblemDetailsException {
     return new ProblemDetailsException({
       status: 502,
@@ -337,6 +513,9 @@ export class PlanningRunService {
     let attempt: number;
     let workerId = this.deps.nextWorkerId?.() ?? randomUUID();
     let scope: string | undefined;
+    if (key !== undefined) {
+      scope = idempotencyScope(trusted.userId, endpoint, key);
+    }
     let now = new Date();
     if (typeof this.deps.now === 'function') {
       now = new Date(this.deps.now());
@@ -357,26 +536,98 @@ export class PlanningRunService {
         startingPoint: input.startingPoint,
         amountVnd: input.amountVnd,
       };
-      scope = idempotencyScope(trusted.userId, endpoint, key);
-
-      // Every keyed request binds to one persisted logical run before any
-      // model, tool or ledger work. Claim is atomic (PostgreSQL
-      // INSERT ... ON CONFLICT DO NOTHING + fingerprint check); resultRef
-      // is written once and is the server-owned logicalRunId reused by every
-      // retry of this key.
-      const proposedRunId = randomUUID();
-      let claim: Awaited<ReturnType<IdempotencyRepository['claim']>>;
-
+      const leaseExpiresAt = new Date(now.getTime() + LEDGER_LEASE.LEASE_MS);
+      const initialClaim = {
+        ownerId: trusted.userId,
+        endpoint,
+        idempotencyKey: key,
+        // B3a step 1: never reference a PlanningRun before it exists.
+        runId: null,
+        fingerprint,
+        workerId,
+        leaseExpiresAt,
+        expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+      };
+      const claimScope = idempotencyScope(trusted.userId, endpoint, key);
+      let inFlight: Awaited<ReturnType<IdempotencyRepository['claim']>>;
       try {
-        claim = await idempotency.claim({
-          ownerId: trusted.userId,
-          endpoint,
-          idempotencyKey: key,
-          runId: proposedRunId,
-          fingerprint,
-          workerId,
-          leaseExpiresAt: new Date(now.getTime() + LEDGER_LEASE.LEASE_MS),
-          expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+        inFlight = await this.withTransaction(async (tx) => {
+          // B3a step 1: claim (or read an existing record) on the shared tx.
+          const claim = await idempotency.claim(initialClaim, tx);
+
+          if (claim.status === 'completed' && claim.resultRef !== null) {
+            return claim;
+          }
+          if (claim.status === 'in-progress') {
+            const leaseStillLive =
+              new Date(claim.leaseExpiresAt).getTime() > now.getTime();
+            if (leaseStillLive && claim.workerId !== workerId) {
+              throw idempotencyProblem(
+                409,
+                'idempotency-in-progress',
+                'IDEMPOTENCY_IN_PROGRESS',
+                'A request with this Idempotency-Key is currently in progress.',
+              );
+            }
+            const reclaimed = leaseStillLive
+              ? claim
+              : await idempotency.reclaimExpiredLease(
+                  claimScope,
+                  leaseExpiresAt,
+                  workerId,
+                  tx,
+                );
+            if (reclaimed === null) {
+              throw idempotencyProblem(
+                409,
+                'idempotency-in-progress',
+                'IDEMPOTENCY_IN_PROGRESS',
+                'A request with this Idempotency-Key is currently in progress.',
+              );
+            }
+            // A reclaimed operation already has its bound runId; never
+            // create a second PlanningRun for it.
+            if ((reclaimed.resultRef ?? reclaimed.runId) !== null) {
+              return reclaimed;
+            }
+          }
+
+          // B3a step 2: create the PlanningRun on the same transaction client.
+          const newRunId = randomUUID();
+          await this.deps.runs.record(
+            {
+              runId: newRunId,
+              ownerId: trusted.userId,
+              groupId: trusted.groupId,
+              createdAt: now,
+            },
+            tx,
+          );
+
+          // B3a step 3-4: guarded bind; exactly one row must be updated.
+          const boundRows = await idempotency.bindRunId(
+            claimScope,
+            newRunId,
+            workerId,
+            tx,
+          );
+          if (!boundRows) {
+            throw new IdempotencyBindConflictError(claimScope);
+          }
+
+          const bound = await idempotency.lockByScope(tx, claimScope);
+          if (bound === null) {
+            throw new PlanningRunTransactionAbortError(
+              'claimed idempotency record disappeared',
+            );
+          }
+          if (bound.runId !== newRunId) {
+            throw new PlanningRunTransactionAbortError(
+              'claimed idempotency record bound to an unexpected run',
+            );
+          }
+          // B3a step 5: returning commits claim + PlanningRun + bind atomically.
+          return bound;
         });
       } catch (error) {
         if (error instanceof IdempotencyFingerprintConflictError) {
@@ -387,14 +638,24 @@ export class PlanningRunService {
             'The Idempotency-Key has already been used for a different request.',
           );
         }
+        if (
+          error instanceof IdempotencyBindConflictError ||
+          error instanceof PlanningRunTransactionAbortError
+        ) {
+          throw idempotencyProblem(
+            409,
+            'idempotency-in-progress',
+            'IDEMPOTENCY_IN_PROGRESS',
+            'A request with this Idempotency-Key is currently in progress.',
+          );
+        }
         throw error;
       }
-      // The lease's `workerId` identifies the in-flight owner; this request
-      // keeps its own fencing token and never adopts another worker's token.
-      let bound = claim;
 
-      if (claim.status === 'completed' && claim.resultRef !== null) {
-        const saved = claim.responseBody;
+      let bound = inFlight;
+
+      if (bound.status === 'completed' && bound.resultRef !== null) {
+        const saved = bound.responseBody;
 
         if (
           isRecord(saved) &&
@@ -418,47 +679,16 @@ export class PlanningRunService {
         if (isRecord(saved) && typeof saved.runId === 'string') {
           return {
             ...(saved as unknown as PlanningRunView),
-            runId: claim.resultRef,
+            runId: bound.resultRef,
             replayed: true,
           };
         }
       }
 
-      if (claim.status === 'in-progress') {
-        const leaseStillLive =
-          new Date(claim.leaseExpiresAt).getTime() > now.getTime();
-        if (leaseStillLive && claim.workerId !== workerId) {
-          throw idempotencyProblem(
-            409,
-            'idempotency-in-progress',
-            'IDEMPOTENCY_IN_PROGRESS',
-            'A request with this Idempotency-Key is currently in progress.',
-          );
-        }
-        // Only a live lease owned by this worker or an expired lease may be
-        // reclaimed; a completed record is never reclaimed.
-        const reclaimed = leaseStillLive
-          ? claim
-          : await idempotency.reclaimExpiredLease(
-              scope,
-              new Date(now.getTime() + LEDGER_LEASE.LEASE_MS),
-              workerId,
-            );
-        if (reclaimed === null) {
-          throw idempotencyProblem(
-            409,
-            'idempotency-in-progress',
-            'IDEMPOTENCY_IN_PROGRESS',
-            'A request with this Idempotency-Key is currently in progress.',
-          );
-        }
-        bound = reclaimed;
-      }
-
-      // A bound logical run is created atomically with the claim (`runId`) or
-      // by the single worker that reclaimed an expired lease (`resultRef`).
-      // The record stays `in-progress` until the run finishes so the final
-      // response is the one cached for replay, not an intermediate binding.
+      // A bound logical run is created inside the atomic B3a transaction or
+      // by the single worker that reclaimed an expired lease. The record stays
+      // `in-progress` until the run finishes so the final response is the one
+      // cached for replay, not an intermediate binding.
       const boundRunId = bound.resultRef ?? bound.runId;
       if (boundRunId === null) {
         throw idempotencyProblem(
@@ -470,19 +700,19 @@ export class PlanningRunService {
       }
       runId = boundRunId;
       if (!(await this.deps.runs.isOwnedBy(runId, trusted.userId))) {
-        await this.deps.runs.record({
-          runId,
-          ownerId: trusted.userId,
-          groupId: trusted.groupId,
-          createdAt: now,
-        });
+        throw new IdempotencyBindConflictError(scope!);
       }
 
       // A claimed run's budget state is authoritative; the monotonic attempt
       // comes from the durable attempt rows of that run, never from the HTTP
-      // request. An expired prior attempt is recovered first, and a live
-      // attempt held by another worker refuses concurrent takeover.
+      // request. Ensure the durable account exists before reading its attempts
+      // (RepositoryBudgetLedger.open calls getOrCreateAccount only later, when
+      // loopFor runs); the INSERT is idempotent under ON CONFLICT DO NOTHING
+      // and never resets an existing account. An expired prior attempt is
+      // recovered first, and a live attempt held by another worker refuses
+      // concurrent takeover.
       try {
+        await this.deps.budgetRepository!.getOrCreateAccount(runId);
         attempt = await this.deps.budgetRepository!.nextCollectionAttempt({
           logicalRunId: runId,
           workerId,
@@ -495,6 +725,22 @@ export class PlanningRunService {
             'idempotency-in-progress',
             'IDEMPOTENCY_IN_PROGRESS',
             'A request with this Idempotency-Key is currently in progress.',
+          );
+        }
+        if (error instanceof ProblemDetailsException && error.status === 503) {
+          // The B3a creation transaction could not be opened. Keep the
+          // LEDGER_REJECTED run.failed telemetry contract emitted by the
+          // ledger-open failure path, exactly once.
+          if (this.deps.telemetry) {
+            emitExecutionOutcome({
+              telemetry: this.deps.telemetry,
+              runId,
+              requestId: runId,
+              errorCode: 'LEDGER_REJECTED',
+            });
+          }
+          this.logger.warn(
+            `run ${runId} status=failed limit=LEDGER_REJECTED stage=COLLECTION reason=TransactionUnavailable`,
           );
         }
         throw error;
@@ -641,40 +887,32 @@ export class PlanningRunService {
         key !== undefined &&
         scope !== undefined
       ) {
-        try {
-          await idempotency.complete({
-            scope,
-            workerId,
-            responseStatus: 502,
-            responseBody: {
-              type: problem.type,
-              title: problem.title,
-              status: problem.status,
-              detail: problem.detail,
-              code: problem.code,
-            },
-            resultRef: runId,
-          });
-        } catch {
-          // Telemetry and the response stay authoritative.
-        }
+        await this.confirmDurableCompletion(idempotency, scope, {
+          workerId,
+          responseStatus: 502,
+          responseBody: {
+            type: problem.type,
+            title: problem.title,
+            status: problem.status,
+            detail: problem.detail,
+            code: problem.code,
+          },
+          runId,
+        });
       }
 
       throw problem;
     }
 
     if (idempotency !== undefined && key !== undefined && scope !== undefined) {
-      try {
-        await idempotency.complete({
-          scope,
-          workerId,
-          responseStatus: 200,
-          responseBody: view,
-          resultRef: runId,
-        });
-      } catch {
-        // Telemetry and the response stay authoritative; an idempotency
-        // completion failure must never be reported as a successful replay.
+      const replay = await this.confirmDurableCompletion(idempotency, scope, {
+        workerId,
+        responseStatus: 200,
+        responseBody: view,
+        runId,
+      });
+      if (replay !== null) {
+        return replay;
       }
     }
 
