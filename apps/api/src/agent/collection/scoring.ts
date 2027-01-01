@@ -10,6 +10,7 @@
  */
 import type { NewCandidateItem } from '../../candidate-workflow/persistence.types.js';
 import type { CollectionCandidate } from './collection-response.js';
+import type { PlaceEvidence } from './provenance.js';
 
 export interface CollectionCandidateRow {
   readonly candidateId: string;
@@ -42,11 +43,7 @@ export function toCandidateItems(input: {
   readonly candidates: readonly CollectionCandidate[];
   readonly provenanceByPlace: ReadonlyMap<
     string,
-    {
-      readonly references: unknown;
-      readonly facts: unknown;
-      readonly hash: string;
-    }
+    Pick<PlaceEvidence, 'references' | 'facts' | 'hash'>
   >;
   readonly mintCandidateId?: () => string;
 }): NewCandidateItem[] {
