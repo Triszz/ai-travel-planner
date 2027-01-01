@@ -107,7 +107,10 @@ describe.skipIf(prisma === null)(
       process.env.JWT_AUDIENCE = 'ai-travel-planner-api';
       delete process.env.JWT_ACCESS_TTL_SECONDS;
 
-      const [searchCall, candidateReply] = collectionModelResponses();
+      const [searchCall, candidateReply] = collectionModelResponses([
+        'me',
+        'm1',
+      ]);
       const fake: ModelProvider = {
         id: 'fake-model',
         complete: async (request_) => {

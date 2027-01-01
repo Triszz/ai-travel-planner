@@ -47,7 +47,7 @@ const PROBLEM = 'urn:ai-travel-planner:problems:';
  * The 8 tool-grounded collection candidates the fake model proposes in
  * Stage 1. Schedules belong to later workflow stages and are forbidden here.
  */
-const COLLECTION_RESPONSE = collectionModelResponses()[1]!.content;
+const COLLECTION_RESPONSE = collectionModelResponses(['me', 'm1'])[1]!.content;
 
 const INTENT = {
   prompt: 'A museum day',

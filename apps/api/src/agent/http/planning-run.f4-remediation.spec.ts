@@ -20,11 +20,16 @@ import { buildAgentLoop } from './agent.composition.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import type { TelemetryEvent } from '../../observability/event.js';
 import type { AgentReferenceData } from './reference-data.js';
-import type { PlaceRepository } from '../../places/repositories/place.repository.js';
 import type { MemberProfileRepository } from '../../profile/member-profile.repository.js';
 import type { CheckInRepository } from '../../check-ins/check-in.repository.js';
 import type { PlanValidator } from '../../plans/domain/plan-validator.js';
 import { LEDGER_LEASE } from '../../candidate-workflow/persistence.types.js';
+import { createSpendLedger } from '../../observability/spend-cap.js';
+import {
+  buildTestOpeningHours,
+  InMemoryPlaceRepository,
+} from '../../places/repositories/in-memory/in-memory-place.repository.js';
+import type { PlaceWithMenu } from '../../places/repositories/place.repository.js';
 
 const baseInput: PlanningRunInput = {
   prompt: 'Collect places',
@@ -278,12 +283,30 @@ describe('T-PB-F4-REMEDIATION-19 B3a atomics, reclaim and durable fencing', () =
     const runs = new InMemoryPlanningRunRepository();
     const events: TelemetryEvent[] = [];
     const telemetry = createTelemetryRecorder({ sink: (e) => events.push(e) });
+    let toolCallCount = 0;
     const model: ModelProvider = {
       id: 'fixture-f4',
-      complete: async () => ({
-        kind: 'final',
-        content: '{"candidates":[]}',
-      }),
+      complete: async () => {
+        toolCallCount += 1;
+        // Tool evidence comes first so the collection validator accepts the
+        // final draft; the B3a/reclaim tests below observe a completed run.
+        if (toolCallCount === 1) {
+          return {
+            kind: 'tool-calls',
+            calls: [{ id: 'call-1', name: 'search_places', arguments: {} }],
+          };
+        }
+        return {
+          kind: 'final',
+          content: JSON.stringify({
+            candidates: Array.from({ length: 12 }, (_, index) => ({
+              placeId: `p00${index + 1}`,
+              scores: { me: 8 },
+              reasoning: { me: 'collected' },
+            })),
+          }),
+        };
+      },
     };
     const originalBind = idempotency.bindRunId.bind(idempotency);
     if (options.failBind) {
@@ -303,28 +326,85 @@ describe('T-PB-F4-REMEDIATION-19 B3a atomics, reclaim and durable fencing', () =
     const workerIds = options.workerSequence ?? ['worker-A', 'worker-B'];
     const service = new PlanningRunService({
       groups: new InMemoryGroupStore(),
-      loopFor: () =>
-        buildAgentLoop(
-          {
-            places: {
-              findById: async () => null,
-            } as unknown as PlaceRepository,
-            groups: new InMemoryGroupStore(),
-            validator: {} as PlanValidator,
-            model,
-            referenceData: async (): Promise<AgentReferenceData> => ({
-              travelMatrix: null,
-              weather: null,
-            }),
-            now: () => Date.now(),
-            profiles: {
-              findInterests: async () => [],
-            } as unknown as MemberProfileRepository,
-            checkIns: { list: async () => [] } as unknown as CheckInRepository,
-          },
-          null,
-          { onRunLogged: () => {}, telemetry },
-        ),
+      loopFor: (_groupId, identity, execution) =>
+        Promise.resolve(
+          buildAgentLoop(
+            {
+              places: new InMemoryPlaceRepository(
+                Array.from({ length: 12 }, (_, index): PlaceWithMenu => {
+                  const placeId = `p00${index + 1}`;
+                  return {
+                    id: placeId,
+                    name: `Place ${placeId}`,
+                    nameEn: null,
+                    category: 'museum',
+                    categoryVi: 'B?o t?ng',
+                    district: 'Qu?n 3',
+                    address: '28 Vo Van Tan',
+                    lat: 10.7795,
+                    lon: 106.692,
+                    coordPrecision: 'poi',
+                    description: 'Fixture place',
+                    indoorOutdoor: 'indoor',
+                    ticketPriceVnd: 60_000,
+                    priceLevel: 2,
+                    typicalDurationMin: 120,
+                    openingHours: buildTestOpeningHours({
+                      mon: [{ startMinute: 540, endMinute: 1020 }],
+                    }),
+                    openingHoursNote: null,
+                    interests: ['history'],
+                    sources: [],
+                    menuItems: [
+                      {
+                        itemId: `${placeId}-ticket`,
+                        placeId,
+                        name: 'Ticket',
+                        kind: 'ticket',
+                        priceVnd: 60_000,
+                      },
+                    ],
+                  };
+                }),
+              ),
+              groups: new InMemoryGroupStore(),
+              validator: {} as PlanValidator,
+              model,
+              referenceData: async (): Promise<AgentReferenceData> => ({
+                travelMatrix: null,
+                weather: null,
+              }),
+              now: () => Date.now(),
+              profiles: {
+                findInterests: async () => [],
+              } as unknown as MemberProfileRepository,
+              checkIns: {
+                list: async () => [],
+              } as unknown as CheckInRepository,
+            },
+            null,
+            {
+              ...(identity === undefined ? {} : { runLogIdentity: identity }),
+              onRunLogged: () => {},
+              telemetry,
+              production: {
+                budgetRepository: budget,
+                nextWorkerId: () =>
+                  workerIds[workerIndex++] ?? `worker-${workerIndex}`,
+                execution,
+              },
+            },
+          ),
+        ).then((loop) => {
+          (loop as unknown as { spendLedger: unknown }).spendLedger =
+            createSpendLedger({
+              capMicros: 0,
+              currency: 'USD',
+              whenCostUnknown: 'allow',
+              source: 'f4-remediation-test',
+            });
+          return loop;
+        }),
       runs,
       referenceData: async () => ({ travelMatrix: null, weather: null }),
       budgetRepository: budget,
