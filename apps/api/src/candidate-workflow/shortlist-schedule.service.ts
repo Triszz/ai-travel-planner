@@ -23,9 +23,11 @@ import {
   type TrustedPlanningContext,
 } from '../agent/http/trusted-request-context.js';
 import type { AgentLoop } from '../agent/loop/agent-loop.js';
+import { CLOCK, type Clock } from '../common/clock.js';
 import { GROUP_STORE, type GroupStore } from '../groups/group.store.js';
 import type { PlaceRepository } from '../places/repositories/place.repository.js';
 import { PLACE_REPOSITORY } from '../places/repositories/repository.tokens.js';
+import { vietnamDateOf } from '../plans/domain/schedule-rules.js';
 import { parseSchedule, type Schedule } from '../plans/domain/schedule.js';
 import {
   PlanDraftService,
@@ -71,6 +73,8 @@ export interface ScheduleResult {
 interface Attempt {
   readonly shortlist: CandidateShortlistRecord;
   readonly input: ShortlistPlanningInput;
+  /// The Vietnam date this attempt runs on: day 1 of the 7-day forecast.
+  readonly asOf: string;
   readonly placeIds: readonly string[];
   readonly scope: string;
   readonly workerId: string;
@@ -79,6 +83,7 @@ interface Attempt {
 /// The stored request, or a refusal when it can never produce a valid plan.
 function schedulableInput(
   shortlist: CandidateShortlistRecord,
+  asOf: string,
 ): ShortlistPlanningInput {
   const input = shortlist.planningInput ?? null;
   if (
@@ -89,6 +94,15 @@ function schedulableInput(
       409,
       'SHORTLIST_STATE_CONFLICT',
       'This shortlist does not carry the trip details a schedule needs. Start a new request.',
+    );
+  }
+  // A date before `asOf` is outside the forecast, so the rain rule would skip
+  // it. The evaluator refuses such a request too.
+  if (input.date < asOf) {
+    shortlistProblem(
+      409,
+      'SHORTLIST_STATE_CONFLICT',
+      'The trip date of this shortlist has passed. Start a new request.',
     );
   }
   return input;
@@ -147,6 +161,8 @@ export class ShortlistScheduleService {
     private readonly loopFor: PlanningRunDependencies['loopFor'],
     @Inject(AGENT_REFERENCE_DATA)
     private readonly referenceData: () => Promise<AgentReferenceData>,
+    @Inject(CLOCK)
+    private readonly clock: Clock,
   ) {}
 
   async get(userId: string, runId: string): Promise<PlanDraftView> {
@@ -207,6 +223,7 @@ export class ShortlistScheduleService {
       .update(JSON.stringify([SCHEDULE_ENDPOINT, runId.toLowerCase()]))
       .digest('hex');
     const workerId = randomUUID();
+    const asOf = vietnamDateOf(this.clock.now().toISOString())!;
 
     try {
       return await this.shortlists.inTransaction(async (client) => {
@@ -222,7 +239,7 @@ export class ShortlistScheduleService {
             client,
           );
           if (existing.status === 'completed') return existing.resultRef!;
-          input = schedulableInput(shortlist);
+          input = schedulableInput(shortlist, asOf);
           // Succeeds after a recorded failure or an expired (crashed) lease.
           const reclaimed = await this.idempotency.reclaimExpiredLease(
             scope,
@@ -233,7 +250,7 @@ export class ShortlistScheduleService {
           if (reclaimed === null) inProgress();
         } else {
           assertStartable(shortlist);
-          input = schedulableInput(shortlist);
+          input = schedulableInput(shortlist, asOf);
           const claimed = await this.idempotency.claim(
             {
               ownerId: userId,
@@ -262,6 +279,7 @@ export class ShortlistScheduleService {
             client,
           ),
           input,
+          asOf,
           placeIds: items
             .filter((item: CandidateItemRecord) => item.selection)
             .map((item) => item.placeId),
@@ -317,7 +335,10 @@ export class ShortlistScheduleService {
       );
     }
 
-    const result = await loop.run(prompt, toolContextOf(trusted, runId));
+    const result = await loop.run(prompt, {
+      ...toolContextOf(trusted, runId),
+      asOf: attempt.asOf,
+    });
     if (result.status !== 'completed' || result.draft === null) {
       this.logger.warn(
         `schedule ${runId} attempt=${shortlist.attempt} status=${result.status} limit=${result.limitReached ?? 'none'} warnings=${JSON.stringify(result.warnings)}`,

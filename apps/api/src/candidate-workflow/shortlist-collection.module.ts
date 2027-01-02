@@ -17,6 +17,7 @@ import {
   AuthenticationGuard,
   type AuthenticatedRequest,
 } from '../auth/authentication.guard.js';
+import { CLOCK, systemClock } from '../common/clock.js';
 import { callerId } from '../groups/caller-id.js';
 import { GroupsModule } from '../groups/groups.module.js';
 import { TelemetryModule } from '../observability/telemetry.module.js';
@@ -96,6 +97,10 @@ export class ShortlistScheduleController {
     TelemetryModule,
   ],
   controllers: [ShortlistCollectionController, ShortlistScheduleController],
-  providers: [ShortlistCollectionService, ShortlistScheduleService],
+  providers: [
+    { provide: CLOCK, useValue: systemClock },
+    ShortlistCollectionService,
+    ShortlistScheduleService,
+  ],
 })
 export class ShortlistCollectionModule {}
