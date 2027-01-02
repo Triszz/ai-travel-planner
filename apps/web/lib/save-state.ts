@@ -121,7 +121,7 @@ export function violationMessage(violation: ViolationView): string {
     case "TRAVEL_TIME":
       return "Khoảng cách giữa hai điểm dừng ngắn hơn thời gian di chuyển, hoặc chưa biết đường đi.";
     case "OUTSIDE_REQUEST":
-      return "Một điểm dừng nằm ngoài khung giờ bạn đã yêu cầu cho chuyến đi.";
+      return "Một điểm dừng nằm ngoài ngày hoặc khung giờ bạn đã yêu cầu cho chuyến đi.";
     case "RAIN":
       return "Một điểm dừng ngoài trời rơi vào giờ có khả năng mưa cao.";
     case "WEATHER_DATA_MISSING":

@@ -668,6 +668,7 @@ export class PlansController {
                 startingPoint: plan.trip.startingPoint,
                 hoursFrom: plan.trip.hoursFrom,
                 hoursTo: plan.trip.hoursTo,
+                tripDate: plan.trip.date,
               }),
         },
       );

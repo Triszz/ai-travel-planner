@@ -76,6 +76,11 @@ export interface TripContext {
    * no `OUTSIDE_REQUEST` violation is claimed.
    */
   readonly toMinute?: number;
+  /**
+   * The requested trip date. Absent means the caller has no requested date to
+   * judge against.
+   */
+  readonly date?: string;
 }
 
 function dayNumber(date: string): number {
@@ -281,11 +286,18 @@ export async function checkScheduleRules(
 
     placeByPath.set(entry.path, place);
 
-    // Requested window: judged only when the caller supplied both hours
-    // (the persisted trip context). Ending exactly at `hoursTo` is inside
-    // (`eval.mjs:458`); an overnight end past 1440 is outside a same-day
-    // window. Independent of the place checks below.
-    if (
+    // Requested date, then requested window (`eval.mjs:456-458`): a stop on
+    // another date is reported once, not for its hours as well. Each is judged
+    // only when the caller supplied it (the persisted trip context). Ending
+    // exactly at `hoursTo` is inside; an overnight end past 1440 is outside a
+    // same-day window. Independent of the place checks below.
+    if (trip?.date !== undefined && entry.startDate !== trip.date) {
+      violations.push({
+        code: 'OUTSIDE_REQUEST',
+        path: entry.path,
+        message: `The stop is on ${entry.startDate}, the trip is on ${trip.date}.`,
+      });
+    } else if (
       trip?.toMinute !== undefined &&
       (entry.startMin < trip.fromMinute || entry.endMin > trip.toMinute)
     ) {

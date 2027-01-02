@@ -304,5 +304,6 @@ function tripContextOf(context: ValidationContext): TripContext | undefined {
     startingPoint: context.startingPoint,
     fromMinute,
     ...(toMinute === null || toMinute === undefined ? {} : { toMinute }),
+    ...(context.tripDate === undefined ? {} : { date: context.tripDate }),
   };
 }
