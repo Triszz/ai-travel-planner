@@ -12,10 +12,10 @@ Branch `huy/phase-b-f6-validator`. This file records status only; contracts stay
 | Item assigned to an inactive member            | Implemented | unit (VAL-009), in-memory E2E (PAR-12)                         |
 | Browser check of F6, real model                | Not run     | none                                                           |
 
-| #   | Open gap                                                                                                           | Needs                         |
-| --- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| 1   | The agent requires an item for every member at every stop (`NO_ITEM`); Save does not (PAR-13, MM-E2E-01)           | Product Owner decision        |
-| 2   | Save checks the time window but does not compare stop dates with `plan.trip.date`                                  | Code and test                 |
-| 3   | A plan without trip context skips the first leg and the time window; manual planning does not send that context    | F7                            |
-| 4   | The Save contract example uses `PLACE_CLOSED` but the code returns `CLOSED`; `MEMBER_NOT_ACTIVE` is not documented | Approval to edit the contract |
-| 5   | `docs/DECISIONS.md` G6 recomputes a 422 on retry; integration contract §17 and the Save code replay it             | Product Owner decision        |
+| #   | Open gap                                                                                                                                          | Needs                         |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| 1   | The agent requires an item for every member at every stop (`NO_ITEM`); Save does not (PAR-13, MM-E2E-01)                                          | Product Owner decision        |
+| 2   | Closed: a stop outside `plan.trip.date` is 422 `OUTSIDE_REQUEST` (CTX-SAVE-06 to 08). A plan without trip context is still not checked, see gap 3 | Done                          |
+| 3   | A plan without trip context skips the first leg and the time window; manual planning does not send that context                                   | F7                            |
+| 4   | The Save contract example uses `PLACE_CLOSED` but the code returns `CLOSED`; `MEMBER_NOT_ACTIVE` is not documented                                | Approval to edit the contract |
+| 5   | `docs/DECISIONS.md` G6 recomputes a 422 on retry; integration contract §17 and the Save code replay it                                            | Product Owner decision        |

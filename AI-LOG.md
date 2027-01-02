@@ -2655,3 +2655,14 @@ the test harness only; production still composes the Prisma repository.
 - **Evidence, all local:** API DB-free 129 files passed (1787 tests passed, 1 expected fail); in-memory API E2E 38/38 files; PostgreSQL integration 28/28 files on a disposable database with 22 migrations and 150 places; web 137/137 tests; typecheck, lint (0 errors) and `format:check` passed; web production build passed.
 - **Not verified:** F6 in a browser, a real model, and CI at the time of writing.
 - **Still open:** see `docs/PHASE-B-F6-STATUS.md`. No decision was taken on those points.
+
+## 2027-01-02 - T-PB-F6-TRIP-DATE - Save refuses stops outside the trip date
+
+- **Tool:** CentriX AI. **PR:** #58. Commits: `499fd8f` (code), `f33bb6d` (tests).
+- **Asked for:** Trí's review of PR #58 made the merge conditional on closing the `plan.trip.date` gap.
+- **Contract used:** the trip date is fixed when the plan is created. `PATCH /plans/:planId` accepts only `schedule`, so no request can change it. Changing the date needs a new plan.
+- **Fixed:** Save passes the stored trip date to the validator. A stop that starts on another date is 422 `PLAN_VALIDATION_FAILED` with `OUTSIDE_REQUEST` and nothing is published. This is the code the agent and the evaluator already use. The web sentence now names the date as well as the hours.
+- **Tests:** CTX-SAVE-07 (the day before and the day after) and CTX-SAVE-08 (one extra day) returned 201 before the fix; SR-03 also failed first. CTX-SAVE-06 keeps the valid case at 201.
+- **Evidence, all local:** lint (0 errors), `format:check`, typecheck, API DB-free 129/129 files, in-memory API E2E 38/38 files, web 138/138 tests.
+- **Not verified:** PostgreSQL integration was not rerun locally for this change; F6 in a browser; a real model.
+- **Still open:** a plan without trip context, which manual planning creates today, has no date to compare. That is F7 work.
