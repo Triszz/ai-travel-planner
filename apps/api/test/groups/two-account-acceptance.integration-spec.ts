@@ -57,6 +57,20 @@ const INTENT = {
   startingPoint: 'p001',
 };
 
+/**
+ * A one-line view of the `get_profile` tool answer, used only to correlate a
+ * captured answer with its originating planning run. Never shown to the model.
+ */
+function parseRequestId(toolContent: string): string {
+  const parsed: unknown = JSON.parse(toolContent);
+  const requestId = (parsed as { data?: { requestId?: unknown } })?.data
+    ?.requestId;
+  if (typeof requestId !== 'string' || requestId.length === 0) {
+    throw new Error('get_profile answer has no requestId');
+  }
+  return requestId;
+}
+
 async function connect() {
   if (!connectionString) {
     return null;
@@ -414,6 +428,9 @@ describe.skipIf(prisma === null)(
 
       modelRequests = [];
 
+      const runIds: string[] = [];
+      const callsByRunId = new Map<string, number>();
+
       for (const account_ of [A, B]) {
         const response = await request(server())
           .post('/api/v1/planning-runs')
@@ -427,34 +444,58 @@ describe.skipIf(prisma === null)(
         expect(response.body.draft).not.toHaveProperty('days');
         // The run never echoes the caller's identity back.
         expect(JSON.stringify(response.body)).not.toContain(account_.userId);
+        runIds.push(response.body.runId as string);
       }
 
       // The backend read the group and its members from PostgreSQL for each
       // run: the get_profile tool answer carries the persisted total and the
       // caller's own persisted cap, while search_places answers carry only
       // place summaries. No user id or email reaches the model.
-      expect(modelRequests.length).toBeGreaterThanOrEqual(2);
+      // Agent-loop turns replay earlier tool messages, so each run's profile
+      // answer appears in every later turn: correlate by the requestId the
+      // production get_profile tool copies from the planning request, not by
+      // array length.
+      expect(new Set(runIds).size).toBe(2);
 
-      const toolMessages = modelRequests
+      const profileAnswers = new Map<string, string>();
+      const profileRequestIds = new Set<string>();
+      for (const entry of modelRequests) {
+        for (const message of entry.messages) {
+          if (message.role !== 'tool') {
+            continue;
+          }
+          if (message.toolName === 'get_profile') {
+            const requestId = parseRequestId(message.content);
+            profileRequestIds.add(requestId);
+            if (!profileAnswers.has(requestId)) {
+              profileAnswers.set(requestId, message.content);
+            }
+            callsByRunId.set(requestId, (callsByRunId.get(requestId) ?? 0) + 1);
+          }
+        }
+      }
+
+      // Every planning run received its own profile answer with the persisted
+      // group budget, regardless of how many times the loop replayed it.
+      expect(profileRequestIds).toEqual(new Set(runIds));
+      expect([...profileAnswers.keys()].sort()).toEqual([...runIds].sort());
+      for (const runId of runIds) {
+        const answer = profileAnswers.get(runId);
+        expect(answer).toBeDefined();
+        expect(callsByRunId.get(runId)).toBeGreaterThanOrEqual(1);
+        expect(answer).toContain('3000000');
+        expect(answer).toContain('"budgetKind":"group"');
+      }
+
+      const placeAnswers = modelRequests
         .flatMap((entry) => entry.messages)
-        .filter((message) => message.role === 'tool');
-      const profileAnswers = toolMessages
-        .filter((message) => message.toolName === 'get_profile')
-        .map((message) => message.content);
-      const placeAnswers = toolMessages
-        .filter((message) => message.toolName === 'search_places')
+        .filter(
+          (message) =>
+            message.role === 'tool' && message.toolName === 'search_places',
+        )
         .map((message) => message.content);
 
-      expect(profileAnswers).toHaveLength(2);
-      expect(placeAnswers).toHaveLength(2);
-      expect(profileAnswers.every((answer) => answer.includes('3000000'))).toBe(
-        true,
-      );
-      expect(
-        profileAnswers.every((answer) =>
-          answer.includes('"budgetKind":"group"'),
-        ),
-      ).toBe(true);
+      expect(placeAnswers.length).toBeGreaterThanOrEqual(2);
       expect(placeAnswers.every((answer) => answer.includes('"items":'))).toBe(
         true,
       );
