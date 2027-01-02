@@ -115,11 +115,13 @@ export function violationMessage(violation: ViolationView): string {
     case "CLOSED":
       return "Một điểm dừng nằm ngoài giờ mở cửa của địa điểm.";
     case "PLACE_NOT_CANDIDATE":
-      return "Một địa điểm chưa có giờ mở cửa nên chưa kiểm tra được.";
+      return "Một địa điểm thiếu giờ mở cửa, giá vé hoặc thực đơn hợp lệ nên không thể đưa vào lịch.";
+    case "MEMBER_NOT_ACTIVE":
+      return "Một món được gán cho người không còn trong nhóm. Hãy gán lại cho thành viên hiện tại hoặc bỏ điểm dừng đó.";
     case "TRAVEL_TIME":
       return "Khoảng cách giữa hai điểm dừng ngắn hơn thời gian di chuyển, hoặc chưa biết đường đi.";
     case "OUTSIDE_REQUEST":
-      return "Một điểm dừng nằm ngoài khung giờ bạn đã yêu cầu cho chuyến đi.";
+      return "Một điểm dừng nằm ngoài ngày hoặc khung giờ bạn đã yêu cầu cho chuyến đi.";
     case "RAIN":
       return "Một điểm dừng ngoài trời rơi vào giờ có khả năng mưa cao.";
     case "WEATHER_DATA_MISSING":

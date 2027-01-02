@@ -17,6 +17,8 @@ export type ValidationViolationCode =
   | 'SCHEDULE_INVALID'
   | 'BUDGET_EXCEEDED'
   | 'GROUP_BUDGET_EXCEEDED'
+  /** V4: an item is assigned to someone who is not an active member. */
+  | 'MEMBER_NOT_ACTIVE'
   /** V1: the place is not in the trusted shared dataset. */
   | 'PLACE_NOT_FOUND'
   /** V1: the menu item does not exist at that place. */
@@ -24,13 +26,13 @@ export type ValidationViolationCode =
   /** V2: the stop does not fit one opening period of its weekday. */
   | 'CLOSED'
   /**
-   * The stop lies outside the requested hours window persisted with the
-   * plan (`OUTSIDE_REQUEST` in the evaluator/Agent vocabulary, `eval.mjs:458`).
-   * Only judged when the plan carries a trip context with both hours.
+   * The stop lies outside the trip date or the hours window persisted with the
+   * plan (`OUTSIDE_REQUEST` in the evaluator/Agent vocabulary,
+   * `eval.mjs:456-458`). Only judged when the plan carries a trip context.
    */
   | 'OUTSIDE_REQUEST'
   /**
-   * V2: the place has no usable opening hours, so the stop cannot be checked.
+   * V1/V2: the opening hours, ticket price or menu of the place is not usable.
    * The evaluator's own name for it (`eval.mjs:265-268`, `:466`).
    */
   | 'PLACE_NOT_CANDIDATE'

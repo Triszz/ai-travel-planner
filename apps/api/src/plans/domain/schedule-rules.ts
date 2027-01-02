@@ -76,6 +76,11 @@ export interface TripContext {
    * no `OUTSIDE_REQUEST` violation is claimed.
    */
   readonly toMinute?: number;
+  /**
+   * The requested trip date. Absent means the caller has no requested date to
+   * judge against.
+   */
+  readonly date?: string;
 }
 
 function dayNumber(date: string): number {
@@ -248,6 +253,17 @@ export async function checkScheduleRules(
         return;
       }
 
+      // Travel is checked per listed day, so a stop listed under another day
+      // would escape the check against the stops it really follows.
+      if (startDate !== day.date) {
+        violations.push({
+          code: 'SCHEDULE_INVALID',
+          path: `days[${dayIndex}].stops[${stopIndex}].startAt`,
+          message: `The stop starts on ${startDate} but is listed under ${day.date}.`,
+        });
+        return;
+      }
+
       // Measured from the day the stop starts on: a stop that crosses
       // midnight ends past 1440 instead of wrapping to a small number.
       indexed.push({
@@ -270,11 +286,18 @@ export async function checkScheduleRules(
 
     placeByPath.set(entry.path, place);
 
-    // Requested window: judged only when the caller supplied both hours
-    // (the persisted trip context). Ending exactly at `hoursTo` is inside
-    // (`eval.mjs:458`); an overnight end past 1440 is outside a same-day
-    // window. Independent of the place checks below.
-    if (
+    // Requested date, then requested window (`eval.mjs:456-458`): a stop on
+    // another date is reported once, not for its hours as well. Each is judged
+    // only when the caller supplied it (the persisted trip context). Ending
+    // exactly at `hoursTo` is inside; an overnight end past 1440 is outside a
+    // same-day window. Independent of the place checks below.
+    if (trip?.date !== undefined && entry.startDate !== trip.date) {
+      violations.push({
+        code: 'OUTSIDE_REQUEST',
+        path: entry.path,
+        message: `The stop is on ${entry.startDate}, the trip is on ${trip.date}.`,
+      });
+    } else if (
       trip?.toMinute !== undefined &&
       (entry.startMin < trip.fromMinute || entry.endMin > trip.toMinute)
     ) {
@@ -321,16 +344,9 @@ export async function checkScheduleRules(
       }
 
       // V2 - opening hours of the weekday the stop starts on.
-      if (!place.openingHours) {
-        // eval.mjs:265-268 marks such a place `notCandidate` ("opening hours
-        // unknown") and eval.mjs:466 reports it. Missing hours are never read
-        // as "open".
-        violations.push({
-          code: 'PLACE_NOT_CANDIDATE',
-          path: entry.path,
-          message: `Place ${JSON.stringify(entry.stop.placeId)} has no known opening hours, so the stop cannot be checked.`,
-        });
-      } else {
+      // Missing hours are never read as "open": the eligibility check above
+      // already refused such a place as `PLACE_NOT_CANDIDATE`.
+      if (place.openingHours) {
         const weekday = weekdayOf(entry.startDate);
         const intervals = intervalsOf(place, weekday);
         const fits = intervals.some(

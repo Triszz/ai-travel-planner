@@ -251,13 +251,13 @@ describe('V2 opening hours', () => {
       sources({ findPlace: async () => place({ openingHours: null }) }),
     );
 
-    expect(found).toContainEqual(
+    // Once: the same missing hours are one problem, and CLOSED is not claimed.
+    expect(found).toEqual([
       expect.objectContaining({
         code: 'PLACE_NOT_CANDIDATE',
         path: 'days[0].stops[0]',
       }),
-    );
-    expect(found.map((v) => v.code)).not.toContain('CLOSED');
+    ]);
   });
 
   it('V2-N4: an overnight stop that runs past closing is rejected', async () => {
@@ -600,6 +600,26 @@ describe('V3 travel time', () => {
     );
 
     expect(asked).toEqual(['p1->p1', 'p1->p2']);
+  });
+
+  it('V3-N7: a stop listed under another day is rejected', async () => {
+    const found = await run(
+      schedule([
+        {
+          placeId: 'p1',
+          date: '2026-12-21',
+          start: '09:00',
+          end: '10:00',
+        },
+      ]),
+    );
+
+    expect(found).toEqual([
+      expect.objectContaining({
+        code: 'SCHEDULE_INVALID',
+        path: 'days[0].stops[0].startAt',
+      }),
+    ]);
   });
 });
 

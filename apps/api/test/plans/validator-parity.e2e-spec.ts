@@ -552,8 +552,8 @@ describe('T-A7 validator parity: Agent validate_plan vs backend Save', () => {
 
   it('PAR-12: a stop naming a non-member is refused by both paths and publishes nothing', async () => {
     // Documented mapping difference: the Agent answers SCHEMA (foreign alias),
-    // Save fails in the budget calculator (member-not-active) instead of a
-    // 422 violation. Both refuse and neither publishes.
+    // Save names the rule as MEMBER_NOT_ACTIVE. Both refuse and neither
+    // publishes.
     const outcome = await parity({
       stops: [
         oneStop({
@@ -565,7 +565,9 @@ describe('T-A7 validator parity: Agent validate_plan vs backend Save', () => {
 
     expect(outcome.agentPassed).toBe(false);
     expect(outcome.agentRules).toContain('SCHEMA');
-    expect(outcome.saveStatus).not.toBe(201);
+    expect(outcome.saveStatus).toBe(422);
+    expect(outcome.saveTopCode).toBe('PLAN_VALIDATION_FAILED');
+    expect(outcome.saveCodes).toEqual(['MEMBER_NOT_ACTIVE']);
     expect(outcome.publications).toBe(0);
   });
 

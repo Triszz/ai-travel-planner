@@ -26,6 +26,12 @@ export interface ValidationContext {
    */
   hoursTo?: string;
   /**
+   * The requested trip date (`YYYY-MM-DD`). It is fixed when the plan is
+   * created, so Save refuses a stop that starts on any other date. Save passes
+   * it only from the plan's persisted trip context.
+   */
+  tripDate?: string;
+  /**
    * Day 1 of the 7-day forecast window: the Vietnam date the validation runs
    * on. Never the trip date or the plan's first day.
    */

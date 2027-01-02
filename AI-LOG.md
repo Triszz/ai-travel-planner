@@ -2629,3 +2629,40 @@ the test harness only; production still composes the Prisma repository.
 - **Approval boundary:** Product Owner approval on 2027-01-01 covers `apps/api/prisma/migrations/20270101073000_idempotency_record_planning_run_fk/migration.sql` (intended DQ-01/DQ-02 semantics and normal CI/deployment migration sequence). It does **not** cover Huy's separate `20261231000000_shortlist_schedule_input/migration.sql`, which requires its own approval before merging to a shared branch under `AGENTS.md`. Migration-content approval is distinct from content-integrity proof, isolated PostgreSQL verification, CI green on a pushed SHA, and any production operational/deployment authorization.
 - **Documentation edited (Group E only):** `docs/contract/F4-F5-INTEGRATION-CONTRACT.md` §15.2, §15.6, §16.6, §16.8 corrected (§15.2 removed stale "Huy-owned change" wording now that the canonical re-export is in place); this append-only `AI-LOG.md` section added. Group A/B source, Prisma schema, migrations, Huy-owned F5 files, CI guards, Gate A and unrelated artifacts untouched.
 - **Verification [DB-FREE]:** see Task 35 final report for exact commands, exit codes and results. No PostgreSQL-backed F5 integration, browser, real-model or GitHub Actions CI success claimed.
+
+## 2027-01-02 - T-PB-F5-COMPLETION-BACKFILL - F5 commits that had no entry
+
+- **Tool:** CentriX AI. **Merged through:** PR #56 (`b275423`) and PR #57 (`c1d856c`). Written after the merge, so this entry lists what the commits contain and the evidence that was kept.
+- **Web flow:** `8e2ab78` adds the shortlist review and schedule screens; `86d6f88` tells the user when Save could not check the weather; `b994a53` clears a stale conflict message and shows stop addresses.
+- **Weather:** `80d6e7b` (contract §17), `4ab67b0` (shared provider and Open-Meteo adapter), `7454d07` (agent, F5 and Save use that provider), `4de783b` (forecast anchored to the planning date).
+- **Agent prompt:** `1eec61e` states the 8 to 12 candidate range correctly. `4ab67b0`, `1eec61e` and `7454d07` need Trí's review where they touch F4.
+- **Tests:** `a473ae2`, `5399b68`, `373cfa0`. `20032ab` merges `phase-b-implementation` into F5.
+- **Browser evidence:** with a real API and PostgreSQL but a fake model, the group flow ran from the form to one publication, including remove, pin, a conflict from another session, reload and confirmation of 8 places.
+- **Migration:** Huy reported on 2027-01-02 that the F5 migration is applied on the deployed database. The assistant did not query that database.
+- **Not verified:** a real model; "Thử lại" after a model failure in the browser; weather warnings in the browser.
+- **Older commits also without an entry (2026-12-24, listed by subject only):** `07b5d34` DeepSeek CLI provider, `f99c0da` eval workflow uses DeepSeek, `51a5348` CLI planning prompt, `036b7fb` prompt tool-call allocation and zero-cap guidance.
+
+## 2027-01-02 - T-PB-F6-VALIDATOR - Save names the rule for inactive members and wrong days
+
+- **Tool:** CentriX AI. **Branch:** `huy/phase-b-f6-validator`, based on `c1d856c`. Commits: `d4d11b4` (api), `c44891c` (web), `e685d16` (tests).
+- **Asked for:** Audit F6 against the rubric (five checks in the backend at Save, a refusal names its rule), then close the gaps.
+- **Found and fixed:**
+  - An item assigned to a member who is no longer active made Save answer 500. It now answers 422 `PLAN_VALIDATION_FAILED` with the new violation `MEMBER_NOT_ACTIVE`, and nothing is published.
+  - Save published (201) two overlapping stops when they were listed under two different days. A stop whose day is not the Vietnam date of its `startAt` is now 422 `SCHEDULE_INVALID`. Stops that run past midnight stay valid.
+  - While fixing that, a wrong day together with an unknown item still gave 500. Prices are no longer computed once `SCHEDULE_INVALID` is found.
+  - A place without opening hours is reported once, as `PLACE_NOT_CANDIDATE`, and the web sentence no longer blames only the hours.
+- **Tests:** VAL-009 in `plan-validator.spec.ts`, V2-N3 and V3-N7, M6-SAVE-V3b and V3c, PAR-12, SR-01 and SR-02. They were run and failed before the fix.
+- **Evidence, all local:** API DB-free 129 files passed (1787 tests passed, 1 expected fail); in-memory API E2E 38/38 files; PostgreSQL integration 28/28 files on a disposable database with 22 migrations and 150 places; web 137/137 tests; typecheck, lint (0 errors) and `format:check` passed; web production build passed.
+- **Not verified:** F6 in a browser, a real model, and CI at the time of writing.
+- **Still open:** see `docs/PHASE-B-F6-STATUS.md`. No decision was taken on those points.
+
+## 2027-01-02 - T-PB-F6-TRIP-DATE - Save refuses stops outside the trip date
+
+- **Tool:** CentriX AI. **PR:** #58. Commits: `499fd8f` (code), `f33bb6d` (tests).
+- **Asked for:** Trí's review of PR #58 made the merge conditional on closing the `plan.trip.date` gap.
+- **Contract used:** the trip date is fixed when the plan is created. `PATCH /plans/:planId` accepts only `schedule`, so no request can change it. Changing the date needs a new plan.
+- **Fixed:** Save passes the stored trip date to the validator. A stop that starts on another date is 422 `PLAN_VALIDATION_FAILED` with `OUTSIDE_REQUEST` and nothing is published. This is the code the agent and the evaluator already use. The web sentence now names the date as well as the hours.
+- **Tests:** CTX-SAVE-07 (the day before and the day after) and CTX-SAVE-08 (one extra day) returned 201 before the fix; SR-03 also failed first. CTX-SAVE-06 keeps the valid case at 201.
+- **Evidence, all local:** lint (0 errors), `format:check`, typecheck, API DB-free 129/129 files, in-memory API E2E 38/38 files, web 138/138 tests.
+- **Not verified:** PostgreSQL integration was not rerun locally for this change; F6 in a browser; a real model.
+- **Still open:** a plan without trip context, which manual planning creates today, has no date to compare. That is F7 work.

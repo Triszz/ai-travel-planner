@@ -237,6 +237,49 @@ describe('POST /api/v1/plans/:planId/save — the M6 rules', () => {
     expect(store.publications.size).toBe(0);
   });
 
+  it('M6-SAVE-V3b: overlapping stops cannot hide under two different days', async () => {
+    // Both stops really happen on DATE and overlap. Listing the second one
+    // under the next day used to put them in two separate travel checks.
+    const stop = (startAt: string, endAt: string) => ({
+      placeId: 'p1',
+      startAt: `${DATE}T${startAt}:00+07:00`,
+      endAt: `${DATE}T${endAt}:00+07:00`,
+      selectedItems: [{ itemId: 'm1', quantity: 1, memberIds: ['owner-user'] }],
+    });
+    const response = await start({
+      content: {
+        days: [
+          { date: DATE, stops: [stop('09:00', '10:00')] },
+          { date: '2026-12-15', stops: [stop('09:30', '10:30')] },
+        ],
+      },
+      sources: { travelMinutes: () => 30 },
+      key: 'm6-v3-wrong-day',
+    });
+
+    expect(response.status).toBe(422);
+    expect(response.body.violations).toEqual([
+      expect.objectContaining({
+        code: 'SCHEDULE_INVALID',
+        path: 'days[1].stops[0].startAt',
+      }),
+    ]);
+    expect(store.publications.size).toBe(0);
+  });
+
+  it('M6-SAVE-V3c: a stop under the wrong day with an unknown item is a 422, not a 500', async () => {
+    const content = schedule({ itemId: 'invented' });
+    content.days[0]!.date = '2026-12-15';
+
+    const response = await start({ content, key: 'm6-v3-wrong-day-item' });
+
+    expect(response.status).toBe(422);
+    expect(response.body.violations).toEqual([
+      expect.objectContaining({ code: 'SCHEDULE_INVALID' }),
+    ]);
+    expect(store.publications.size).toBe(0);
+  });
+
   it('M6-SAVE-V5: an outdoor stop in the rain is rejected', async () => {
     const response = await start({
       content: schedule(),

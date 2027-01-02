@@ -52,6 +52,7 @@ describe('POST /api/v1/plans/:planId/save — the persisted trip context', () =>
    * independent Save, never a replay of an earlier publication.
    */
   async function save(options: {
+    content?: ReturnType<typeof schedule>;
     trip?: PlanTripContext;
     cap?: number | null;
     sources?: Partial<Parameters<typeof createTestRuleSources>[0]>;
@@ -100,7 +101,7 @@ describe('POST /api/v1/plans/:planId/save — the persisted trip context', () =>
     });
     store.revisions.set(revision.id, {
       ...revision,
-      content: schedule() as never,
+      content: (options.content ?? schedule()) as never,
     });
 
     groups.seedGroup(groupId, {
@@ -223,6 +224,63 @@ describe('POST /api/v1/plans/:planId/save — the persisted trip context', () =>
 
     expect(response.status).toBe(422);
     expect(response.body.code).toBe('BUDGET_EXCEEDED');
+    expect(store.publications.size).toBe(0);
+  });
+
+  const tripOn = (date: string): PlanTripContext => ({
+    date,
+    hoursFrom: '08:00',
+    hoursTo: '17:00',
+    startingPoint: 'p1',
+  });
+
+  it('CTX-SAVE-06: a schedule on the trip date is saved', async () => {
+    const response = await save({ trip: tripOn(DATE) });
+
+    expect(response.status).toBe(201);
+    expect(store.publications.size).toBe(1);
+  });
+
+  it.each(['2026-12-13', '2026-12-15'])(
+    'CTX-SAVE-07: a schedule moved off the trip date %s is rejected',
+    async (tripDate) => {
+      const response = await save({ trip: tripOn(tripDate) });
+
+      expect(response.status).toBe(422);
+      expect(response.body.code).toBe('PLAN_VALIDATION_FAILED');
+      expect(response.body.violations).toEqual([
+        expect.objectContaining({
+          code: 'OUTSIDE_REQUEST',
+          path: 'days[0].stops[0]',
+        }),
+      ]);
+      expect(store.publications.size).toBe(0);
+    },
+  );
+
+  it('CTX-SAVE-08: an extra day outside the trip date is rejected by itself', async () => {
+    const next = '2026-12-15';
+    const first = schedule().days[0]!;
+    const second = {
+      date: next,
+      stops: first.stops.map((stop) => ({
+        ...stop,
+        startAt: `${next}T09:00:00+07:00`,
+        endAt: `${next}T10:00:00+07:00`,
+      })),
+    };
+    const response = await save({
+      trip: tripOn(DATE),
+      content: { days: [first, second] },
+    });
+
+    expect(response.status).toBe(422);
+    expect(response.body.violations).toEqual([
+      expect.objectContaining({
+        code: 'OUTSIDE_REQUEST',
+        path: 'days[1].stops[0]',
+      }),
+    ]);
     expect(store.publications.size).toBe(0);
   });
 });
