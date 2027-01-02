@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AgentLimit, AgentLoop } from '../agent/loop/agent-loop.js';
+import { systemClock } from '../common/clock.js';
 import { InMemoryGroupStore } from '../groups/in-memory-group.store.js';
 import { InMemoryPlanningRunRepository } from '../planning-runs/in-memory-planning-run.repository.js';
 import {
@@ -64,6 +65,7 @@ function harness(results: readonly Partial<Result>[]) {
     new InMemoryCandidateShortlistRepository(store),
     new InMemoryCandidateItemRepository(store),
     new InMemoryBudgetPersistenceRepository(store),
+    systemClock,
   );
   return { service, store };
 }

@@ -29,9 +29,14 @@ import {
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
 } from '../../src/plans/repositories/repository.tokens.js';
+import {
+  WEATHER_PROVIDER,
+  type WeatherProvider,
+} from '../../src/weather/weather-provider.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { MirroredShortlists } from '../support/create-test-app.js';
 import { registerUser, type RegisteredUser } from '../support/register-user.js';
+import { fixtureWeatherProvider } from '../support/weather.js';
 import { testPlace } from '../support/rule-sources.js';
 
 /**
@@ -95,9 +100,11 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
   let lastPrompt: string;
   let runId: string;
   let now: Date;
+  let weather: WeatherProvider;
 
   beforeEach(async () => {
     now = new Date('2026-12-14T08:00:00+07:00');
+    weather = fixtureWeatherProvider();
     modelCalls = 0;
     respond = collection;
     plans = new InMemoryStore();
@@ -116,6 +123,13 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
       overrides: [
         { token: AGENT_MODEL, value: model },
         { token: CLOCK, value: { now: () => now } },
+        {
+          token: WEATHER_PROVIDER,
+          value: {
+            source: 'test',
+            day: (query) => weather.day(query),
+          } satisfies WeatherProvider,
+        },
         {
           token: PLACE_REPOSITORY,
           value: new InMemoryPlaceRepository(
@@ -403,18 +417,57 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
       // 23:59:59 on 13 January in Vietnam: the trip is day 8, so no forecast
       // exists yet and the rain rule does not apply.
       now = new Date('2027-01-13T16:59:59Z');
-      await generate().expect(201);
+      const res = await generate().expect(201);
+      const warnings = [
+        expect.objectContaining({ code: 'WEATHER_OUT_OF_RANGE', date: TRIP }),
+      ];
+
+      expect(res.body.warnings).toEqual(warnings);
+      // The replay reports the same warning, even once a forecast exists.
+      now = new Date('2027-01-15T05:00:00Z');
+      expect((await generate().expect(201)).body.warnings).toEqual(warnings);
     });
 
-    it('refuses day 7 when the weather data is missing', async () => {
+    it('refuses day 7 without weather data before any model call', async () => {
       // One second later it is 14 January in Vietnam: the trip is day 7.
       now = new Date('2027-01-13T17:00:00Z');
       const res = await generate();
 
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('SCHEDULE_GENERATION_FAILED');
-      expect(lastPrompt).toContain(`No weather data for ${TRIP}`);
+      expect(modelCalls).toBe(0);
+      expect(status()).toBe('SCHEDULE_FAILED');
       expect(plans.plans.size).toBe(0);
+    });
+
+    it('answers 503 on a weather outage and retries with the same key', async () => {
+      now = new Date('2027-01-14T05:00:00Z');
+      weather = {
+        source: 'test',
+        day: async ({ date }) => ({ outcome: 'PROVIDER_ERROR', date }),
+      };
+      const failed = await generate();
+
+      expect(failed.status).toBe(503);
+      expect(failed.body.code).toBe('WEATHER_PROVIDER_UNAVAILABLE');
+      expect(modelCalls).toBe(0);
+      expect(status()).toBe('SCHEDULE_FAILED');
+      expect(plans.plans.size).toBe(0);
+
+      weather = {
+        source: 'test',
+        day: async ({ date }) => ({
+          outcome: 'AVAILABLE',
+          date,
+          rain: Array.from({ length: 24 }, () => 0),
+          retrievedAt: now.toISOString(),
+        }),
+      };
+      const retried = await generate();
+
+      expect(retried.status).toBe(201);
+      expect(retried.body.warnings).toEqual([]);
+      expect(plans.plans.size).toBe(1);
     });
 
     it('refuses a trip date that has passed before any model call', async () => {

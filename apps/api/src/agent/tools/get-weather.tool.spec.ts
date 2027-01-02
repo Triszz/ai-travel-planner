@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { FixtureWeatherProvider } from '../../weather/fixture-weather.provider.js';
 import { buildWeather } from '../domain/weather.js';
 import { getWeatherTool } from './get-weather.tool.js';
 
@@ -92,5 +93,59 @@ describe('get_weather', () => {
         context,
       ),
     ).toMatchObject({ ok: false, code: 'NO_DATA' });
+  });
+});
+
+describe('get_weather with the shared provider', () => {
+  const live = getWeatherTool(new FixtureWeatherProvider(weather));
+  const today = { ...context, asOf: '2026-12-14' };
+
+  it('WT-08: returns the forecast and never claims "no holiday"', async () => {
+    const result = await live.run({ date: '2026-12-14', hour: 2 }, today);
+
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        date: '2026-12-14',
+        outcome: 'AVAILABLE',
+        hour: 2,
+        rainPercent: 60,
+        holidayStatus: 'UNVERIFIED',
+      },
+    });
+  });
+
+  it('WT-09: day 8 is OUT_OF_RANGE without any rain value', async () => {
+    expect(await live.run({ date: '2026-12-21' }, today)).toEqual({
+      ok: true,
+      data: {
+        date: '2026-12-21',
+        outcome: 'OUT_OF_RANGE',
+        holidayStatus: 'UNVERIFIED',
+      },
+    });
+  });
+
+  it('WT-10: a missing day, a missing hour and a missing asOf are NO_DATA', async () => {
+    for (const result of [
+      await live.run({ date: '2026-12-20' }, today),
+      await live.run({ date: '2026-12-15', hour: 1 }, today),
+      await live.run({ date: '2026-12-14' }, context),
+    ]) {
+      expect(result).toMatchObject({ ok: false, code: 'NO_DATA' });
+    }
+  });
+
+  it('WT-11: a provider failure is NO_DATA and names the provider', async () => {
+    const broken = getWeatherTool({
+      source: 'open-meteo',
+      day: async ({ date }) => ({ outcome: 'PROVIDER_ERROR', date }),
+    });
+
+    expect(await broken.run({ date: '2026-12-14' }, today)).toMatchObject({
+      ok: false,
+      code: 'NO_DATA',
+      message: expect.stringContaining('open-meteo'),
+    });
   });
 });

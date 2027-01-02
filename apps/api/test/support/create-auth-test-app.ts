@@ -12,6 +12,8 @@ import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { InMemoryInviteStore } from '../../src/groups/in-memory-invite.store.js';
 import { INVITE_STORE } from '../../src/groups/invite.store.js';
 import { TestClock } from './test-clock.js';
+import { fixtureWeatherProvider } from './weather.js';
+import { WEATHER_PROVIDER } from '../../src/weather/weather-provider.js';
 import { configureApp } from '../../src/configure-app.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
 import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
@@ -154,6 +156,8 @@ export async function createAuthTestApp(
     .useValue(inviteStore)
     .overrideProvider(CLOCK)
     .useValue(clock)
+    .overrideProvider(WEATHER_PROVIDER)
+    .useValue(fixtureWeatherProvider())
     // In-memory plan persistence for this harness only. Production composes
     // the PostgreSQL repositories in `PlansModule`.
     .overrideProvider(InMemoryStore)

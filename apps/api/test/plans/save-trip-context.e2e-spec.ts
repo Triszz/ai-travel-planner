@@ -15,8 +15,9 @@ import type { PlanTripContext } from '../../src/plans/domain/plan.js';
  * B-01 at Save: the plan's own trip context reaches the M6 rules.
  *
  * A revision stores stops only. The requested date, hours window and starting
- * point are persisted with the plan, so Save can check the first travel leg
- * (V3) and the forecast anchor (V5) against the trip the plan was made for.
+ * point are persisted with the plan, so Save can check the requested window
+ * (V2) and the first travel leg (V3) against the trip the plan was made for.
+ * The forecast (V5) is anchored on the Save date: `save-weather.e2e-spec.ts`.
  * Everything runs through the real Save endpoint and the real
  * `DefaultPlanValidator`; only the lookups are fixtures.
  */
@@ -182,7 +183,7 @@ describe('POST /api/v1/plans/:planId/save — the persisted trip context', () =>
     );
   });
 
-  it('CTX-SAVE-04: the trip date anchors the forecast (V5)', async () => {
+  it('CTX-SAVE-04: a rainy trip date inside the forecast is rejected (V5)', async () => {
     const response = await save({
       trip: {
         date: DATE,

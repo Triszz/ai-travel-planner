@@ -232,6 +232,7 @@ describe.skipIf(prisma === null)(
         planId: plan.id,
         revisionId: revision.id,
         revisionNumber: revision.revisionNumber,
+        asOf: (revision.content as unknown as Schedule).days[0]!.date,
       });
 
       if (validation.validation.status !== 'passed') {
@@ -389,6 +390,7 @@ describe.skipIf(prisma === null)(
         planId: plan.id,
         revisionId: revision.id,
         revisionNumber: revision.revisionNumber,
+        asOf: (revision.content as unknown as Schedule).days[0]!.date,
       });
 
       const budgetInput = await budgetData.loadBudgetInput(schedule, {

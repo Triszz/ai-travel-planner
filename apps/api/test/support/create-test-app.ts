@@ -9,7 +9,10 @@ import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { PLAN_RULE_SOURCES } from '../../src/plans/repositories/repository.tokens.js';
-import type { PlanRuleSources } from '../../src/plans/domain/plan-validator.js';
+import type {
+  PlanRuleSources,
+  ProviderRuleSources,
+} from '../../src/plans/domain/plan-validator.js';
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
 import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
@@ -29,6 +32,10 @@ import { createMemoryTelemetrySink } from '../../src/observability/sink.js';
 import type { TelemetryEvent } from '../../src/observability/event.js';
 import { TELEMETRY_SINK } from '../../src/observability/telemetry.module.js';
 import { configureApp } from '../../src/configure-app.js';
+import { CLOCK, type Clock } from '../../src/common/clock.js';
+import { WEATHER_PROVIDER } from '../../src/weather/weather-provider.js';
+import { TestClock } from './test-clock.js';
+import { fixtureWeatherProvider } from './weather.js';
 import type { CandidateShortlistRecord } from '../../src/candidate-workflow/persistence.types.js';
 import {
   createCandidateWorkflowMemoryStore,
@@ -81,9 +88,13 @@ export function telemetryEventsOf(app: INestApplication): TelemetryEvent[] {
  *
  * `ruleSources` replaces the M6 rule lookups (places, travel time, rain) when
  * a test needs controlled data; the real `DefaultPlanValidator` still runs.
+ * `clock` decides the day a Save happens on, so which dates have a forecast.
  */
 export async function createTestApp(
-  options: { readonly ruleSources?: PlanRuleSources } = {},
+  options: {
+    readonly ruleSources?: PlanRuleSources | ProviderRuleSources;
+    readonly clock?: Clock;
+  } = {},
 ) {
   // The one group store of the application, in memory for the HTTP tests.
   // Groups, drafts and Save all read it, so a group created through the API
@@ -157,6 +168,12 @@ export async function createTestApp(
     .useValue(new InMemoryIdempotencyRepository(candidates))
     .overrideProvider(PRICED_ITEM_PROVIDER)
     .useValue(new InMemoryPricedItemProvider(store))
+    .overrideProvider(CLOCK)
+    .useValue(
+      options.clock ?? new TestClock(new Date('2026-12-14T08:00:00+07:00')),
+    )
+    .overrideProvider(WEATHER_PROVIDER)
+    .useValue(fixtureWeatherProvider())
     .overrideProvider(PLAN_RULE_SOURCES)
     .useValue(options.ruleSources ?? createDefaultRuleSources())
     // One in-memory telemetry stream per test app: a test reads exactly the

@@ -12,6 +12,7 @@ import { InMemoryPlaceRepository } from '../../places/repositories/in-memory/in-
 import { InMemoryPlanRepository } from '../../plans/repositories/in-memory/in-memory-plan.repository.js';
 import { InMemoryPricedItemProvider } from '../../plans/repositories/in-memory/in-memory-priced-item.provider.js';
 import { InMemoryStore } from '../../plans/repositories/in-memory/in-memory.store.js';
+import type { WeatherProvider } from '../../weather/weather-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import { buildWeather } from '../domain/weather.js';
 import { buildToolRegistry, buildDraftValidator } from './agent.composition.js';
@@ -57,6 +58,7 @@ function buildHarness(
   options: {
     closedMondays?: boolean;
     caps?: readonly (readonly [string, number | null])[];
+    weather?: WeatherProvider;
   } = {},
 ) {
   const store = new InMemoryStore();
@@ -209,6 +211,7 @@ function buildHarness(
           },
         }),
       }),
+      weather: options.weather,
       now: () => Date.parse('2026-12-14T00:00:00+07:00'),
       // T-A2-F1: a supplied (empty) repository is the successful-empty case;
       // omitting it is NO_DATA (see agent.composition.missing-checkins.spec.ts).
@@ -464,6 +467,7 @@ describe('validate_plan wiring: the plan id is the defect (R-2)', () => {
       planId,
       revisionId: 'rev-1',
       revisionNumber: 1,
+      asOf: VALID_DATE,
     });
 
     expect(real.scheduleStatus).toBe('valid');
@@ -474,6 +478,7 @@ describe('validate_plan wiring: the plan id is the defect (R-2)', () => {
         planId: 'agent-run',
         revisionId: 'agent-run',
         revisionNumber: 1,
+        asOf: VALID_DATE,
       }),
     ).rejects.toThrow(/plan-not-found/);
   });
@@ -750,5 +755,36 @@ describe('the draft validator enforces the group caps (PR#44)', () => {
       true,
     );
     expect(messages.some((m) => m.includes('p001-m2'))).toBe(true);
+  });
+});
+
+describe('validate_plan with the shared weather provider', () => {
+  const answering = (
+    outcome: 'OUT_OF_RANGE' | 'DATA_MISSING' | 'PROVIDER_ERROR',
+  ): WeatherProvider => ({
+    source: 'test-provider',
+    day: async ({ date }) => ({ outcome, date }),
+  });
+  const validate = (weather: WeatherProvider, asOf: string) =>
+    buildHarness({ weather }).registry.dispatch(
+      'validate_plan',
+      { stops: validStops },
+      { ...context, asOf },
+    );
+
+  it.each(['DATA_MISSING', 'PROVIDER_ERROR'] as const)(
+    'WP-01: %s inside the window is NO_DATA, even with a frozen forecast',
+    async (outcome) => {
+      expect(await validate(answering(outcome), VALID_DATE)).toMatchObject({
+        ok: false,
+        code: 'NO_DATA',
+      });
+    },
+  );
+
+  it('WP-02: outside the window the rain rule does not apply', async () => {
+    expect(
+      await validate(answering('OUT_OF_RANGE'), '2026-12-07'),
+    ).toMatchObject({ ok: true, data: { passed: true } });
   });
 });
