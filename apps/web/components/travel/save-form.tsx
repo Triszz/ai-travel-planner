@@ -54,6 +54,7 @@ export function SaveForm({
   canSave,
   blockers,
   caution,
+  notices,
   children,
 }: {
   action: (state: SaveState, formData: FormData) => Promise<SaveState>;
@@ -65,6 +66,8 @@ export function SaveForm({
   canSave: boolean;
   blockers: readonly string[];
   caution: string | null;
+  /** What Save will not be able to check; it does not block Save. */
+  notices: readonly string[];
   children: ReactNode;
 }) {
   const [state, formAction, pending] = useActionState(action, initialSaveState);
@@ -150,6 +153,8 @@ export function SaveForm({
         </Alert>
       )}
 
+      {!saved && <WeatherNotice notices={notices} />}
+
       {!saved && <Feedback state={state} onReload={reload} />}
 
       {!saved && (
@@ -233,6 +238,22 @@ function ReadyBadge({
   return <Badge tone="success">sẵn sàng lưu</Badge>;
 }
 
+function WeatherNotice({ notices }: { notices: readonly string[] }) {
+  if (notices.length === 0) {
+    return null;
+  }
+
+  return (
+    <Alert tone="warning" title="Chưa kiểm tra được thời tiết">
+      <ul className="ml-4 list-disc">
+        {notices.map((notice) => (
+          <li key={notice}>{notice}</li>
+        ))}
+      </ul>
+    </Alert>
+  );
+}
+
 /** What the backend actually confirmed, told apart per outcome. */
 function SavedPanel({ state }: { state: SaveState }) {
   const saved = state.kind === "created";
@@ -256,6 +277,8 @@ function SavedPanel({ state }: { state: SaveState }) {
           </p>
         )}
       </Alert>
+
+      <WeatherNotice notices={state.warnings} />
 
       <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {state.groupId !== null && (

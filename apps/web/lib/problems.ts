@@ -58,6 +58,9 @@ const MESSAGES: Record<string, string> = {
   INVALID_IDEMPOTENCY_KEY: "Mã chống gửi trùng không hợp lệ. Hãy thử lại.",
   UNSUPPORTED_MEDIA_TYPE: "Định dạng dữ liệu gửi lên không được hỗ trợ.",
 
+  WEATHER_PROVIDER_UNAVAILABLE:
+    "Dịch vụ dự báo thời tiết đang gián đoạn nên chưa kiểm tra được mưa. Chưa có gì được lưu; hãy thử lại sau ít phút.",
+
   // Agent
   AGENT_RUN_FAILED:
     "Agent không chạy được lần này. Kiểm tra cấu hình rồi thử lại.",

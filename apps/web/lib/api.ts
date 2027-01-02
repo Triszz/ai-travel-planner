@@ -1043,6 +1043,13 @@ export async function revokePlanEditor(
 export interface SavePublication {
   readonly publicationId: string;
   readonly planRevision: number;
+  /** `warnings` is absent from a publication saved before it existed. */
+  readonly validator?: {
+    readonly warnings?: readonly {
+      readonly code: string;
+      readonly date: string;
+    }[];
+  };
 }
 
 /**

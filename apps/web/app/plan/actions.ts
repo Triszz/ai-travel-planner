@@ -17,7 +17,7 @@ import { initialPlanFormState, validatePlanForm } from "../../lib/plan-form";
 import type { PlanFormState, PlanFormValues } from "../../lib/plan-form";
 import { todayInVietnam } from "../../lib/validation";
 import { getAccessToken } from "../../lib/session";
-import { initialSaveState } from "../../lib/save-state";
+import { initialSaveState, saveWarnings } from "../../lib/save-state";
 import type { SaveState } from "../../lib/save-state";
 import { sameSchedule, scheduleFromForm } from "../../lib/schedule-view";
 
@@ -434,7 +434,13 @@ function savedState(
   etag: string,
 ): SaveState {
   const { publicationId } = result.publication;
-  const base = { ...initialSaveState, groupId, etag, publicationId };
+  const base = {
+    ...initialSaveState,
+    groupId,
+    etag,
+    publicationId,
+    warnings: saveWarnings(result.publication),
+  };
 
   switch (result.outcome) {
     case "created":

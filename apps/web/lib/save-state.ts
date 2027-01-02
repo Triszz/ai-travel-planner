@@ -10,6 +10,8 @@
  * that this press made a new publication.
  */
 
+import type { SavePublication } from "./api";
+import { formatDate } from "./format";
 import type { ViolationView } from "./problems";
 
 export type SaveKind =
@@ -37,6 +39,8 @@ export interface SaveState {
   readonly retryAfter: string | null;
   /** The backend's validator violations, kept as returned. */
   readonly violations: readonly ViolationView[];
+  /** Checks the backend could not run on a saved plan, in Vietnamese. */
+  readonly warnings: readonly string[];
   /** The backend's cost extension of a `422`, kept as returned. */
   readonly cost: Record<string, unknown> | null;
   /** The publication this attempt resolved, if the backend returned one. */
@@ -66,6 +70,7 @@ export const initialSaveState: SaveState = {
   message: null,
   retryAfter: null,
   violations: [],
+  warnings: [],
   cost: null,
   publicationId: null,
   groupId: null,
@@ -113,6 +118,8 @@ export function violationMessage(violation: ViolationView): string {
       return "Một địa điểm chưa có giờ mở cửa nên chưa kiểm tra được.";
     case "TRAVEL_TIME":
       return "Khoảng cách giữa hai điểm dừng ngắn hơn thời gian di chuyển, hoặc chưa biết đường đi.";
+    case "OUTSIDE_REQUEST":
+      return "Một điểm dừng nằm ngoài khung giờ bạn đã yêu cầu cho chuyến đi.";
     case "RAIN":
       return "Một điểm dừng ngoài trời rơi vào giờ có khả năng mưa cao.";
     case "WEATHER_DATA_MISSING":
@@ -120,4 +127,39 @@ export function violationMessage(violation: ViolationView): string {
     default:
       return `Lịch trình chưa vượt qua kiểm tra (${violation.code}).`;
   }
+}
+
+/** Never says "dry" or "checked": outside the forecast, rain is unknown. */
+function rainNotChecked(date: string): string {
+  return `Ngày ${formatDate(date)} nằm ngoài dự báo 7 ngày nên chưa kiểm tra được mưa. Hãy xem lại dự báo khi gần đến ngày đi.`;
+}
+
+/** The sentences for the warnings stored with a publication. */
+export function saveWarnings(publication: SavePublication): string[] {
+  return (publication.validator?.warnings ?? []).map(({ code, date }) =>
+    code === "WEATHER_OUT_OF_RANGE"
+      ? rainNotChecked(date)
+      : `Có một mục chưa kiểm tra được (${code}).`,
+  );
+}
+
+/**
+ * The days of a draft whose rain Save will not be able to check.
+ *
+ * Day 1 of the forecast is `today` (Vietnam), so day 7 is the last one. It is
+ * only a notice before pressing Save: the backend decides with its own clock.
+ */
+export function forecastNotices(
+  today: string,
+  dates: readonly string[],
+): string[] {
+  const start = Date.parse(`${today}T00:00:00Z`);
+
+  return [...new Set(dates)]
+    .filter((date) => {
+      const offset = (Date.parse(`${date}T00:00:00Z`) - start) / 86_400_000;
+
+      return offset < 0 || offset > 6;
+    })
+    .map(rainNotChecked);
 }

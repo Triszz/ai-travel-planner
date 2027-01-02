@@ -22,7 +22,9 @@ import {
   scheduleProblems,
   weekdayOf,
 } from "../../../../lib/schedule-view";
+import { forecastNotices } from "../../../../lib/save-state";
 import { requireAccessToken } from "../../../../lib/session";
+import { todayInVietnam } from "../../../../lib/validation";
 import { StopRow } from "../../../../components/stop-row";
 import { EditorSharingPanel } from "../../../../components/travel/editor-sharing-panel";
 import { SaveForm } from "../../../../components/travel/save-form";
@@ -228,6 +230,10 @@ export default async function ReviewPage({
           canSave={canSave}
           blockers={blockers}
           caution={caution}
+          notices={forecastNotices(
+            todayInVietnam(),
+            days.map((day) => day.date),
+          )}
         >
           <ul className="flex flex-col gap-4">
             {days.map((day) => (
