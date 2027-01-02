@@ -95,10 +95,12 @@ export class DefaultPlanValidator implements PlanValidator {
     // An unpriceable plan is not a valid plan: when a place or an item is not
     // trusted data, the budget calculator has no price to use and would throw.
     // Reporting the existence violation is the honest answer, and it keeps
-    // Save at 422 instead of a 500.
+    // Save at 422 instead of a 500. A stop refused as `SCHEDULE_INVALID` never
+    // had its place and items looked up, so it is not priced either.
     if (
       violations.some(
         (violation) =>
+          violation.code === 'SCHEDULE_INVALID' ||
           violation.code === 'PLACE_NOT_FOUND' ||
           violation.code === 'ITEM_NOT_FOUND',
       )
@@ -121,6 +123,28 @@ export class DefaultPlanValidator implements PlanValidator {
       schedule,
       context,
     );
+
+    // A member can leave after the plan was made. Nobody can be charged for
+    // their items, so there is no cost to compare: name the rule and stop.
+    const inactive = inactiveMemberViolations(
+      schedule,
+      new Set(budgetInput.members.map((member) => member.memberId)),
+    );
+
+    if (inactive.length > 0) {
+      return {
+        scheduleStatus: 'invalid',
+        validation: {
+          status: 'failed',
+          validatedRevision: context.revisionNumber,
+          validatedAt: new Date(),
+          violations: [...violations, ...inactive],
+          warnings,
+          weather,
+        },
+        budget: null,
+      };
+    }
 
     const budget = calculateBudget({
       schedule,
@@ -201,6 +225,29 @@ export class DefaultPlanValidator implements PlanValidator {
       },
     };
   }
+}
+
+/** One violation per item assigned to someone outside the active members. */
+function inactiveMemberViolations(
+  schedule: Schedule,
+  active: ReadonlySet<string>,
+): ValidationViolation[] {
+  return schedule.days.flatMap((day, dayIndex) =>
+    day.stops.flatMap((stop, stopIndex) =>
+      stop.selectedItems.flatMap((item, itemIndex) =>
+        item.memberIds.every((memberId) => active.has(memberId))
+          ? []
+          : [
+              {
+                code: 'MEMBER_NOT_ACTIVE' as const,
+                path: `days[${dayIndex}].stops[${stopIndex}].selectedItems[${itemIndex}].memberIds`,
+                message:
+                  'The item is assigned to someone who is not an active member of the group.',
+              },
+            ],
+      ),
+    ),
+  );
 }
 
 /** Every Vietnam date a stop touches; an overnight stop touches two. */
