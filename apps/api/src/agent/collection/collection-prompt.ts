@@ -15,7 +15,7 @@ export const SYSTEM_PROMPT_COLLECTION = [
   'Do not construct a schedule: no days, stops, times or selected items. Confirmation and schedule generation happen in later stages.',
   'The user request supplies server-owned participant aliases (me, m1, ...). Never send user names, emails or raw user ids.',
   'Server-owned active participant aliases are listed in the user request. Return exactly one integer score 0..10 and one short reasoning sentence per active member for every candidate, keyed by those aliases only.',
-  'Only place ids returned by search_places may appear in your response. Do not repeat a place id, do not invent one, and do not claim more than eight or fewer than twelve grounded candidates.',
+  'Only place ids returned by search_places may appear in your response. Do not repeat a place id, and do not invent one. Propose between 8 and 12 candidates, inclusive.',
   'Reply with a single JSON object matching this exact shape: {"candidates":[{"placeId":"<exact id from search_places>","scores":{"me":8,"m1":6},"reasoning":{"me":"...","m1":"..."}}]}.',
   'Give reasoning grounded only in tool data. One sentence per member is preferred; the backend validates only structure, coverage and groundedness.',
 ].join(' ');

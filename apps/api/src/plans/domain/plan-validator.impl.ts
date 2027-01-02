@@ -1,16 +1,25 @@
 import { calculateBudget } from './budget-calculator.js';
 import type { BudgetDataProvider } from './budget-data-provider.js';
 import { InvalidScheduleError, parseSchedule } from './schedule.js';
-import { checkScheduleRules, parseClockTime } from './schedule-rules.js';
+import {
+  checkScheduleRules,
+  parseClockTime,
+  vietnamDateOf,
+} from './schedule-rules.js';
 import type { TripContext } from './schedule-rules.js';
 import type {
   PlanRuleSources,
   PlanValidator,
+  ProviderRuleSources,
   PlanValidationOutput,
   ValidationContext,
 } from './plan-validator.js';
-import type { ValidationViolation } from './validation-result.js';
+import type { ValidationViolation, WeatherCheck } from './validation-result.js';
 import type { Schedule } from './schedule.js';
+import {
+  outOfRangeWarnings,
+  WeatherProviderError,
+} from '../../weather/forecast.js';
 
 /**
  * The backend plan validator.
@@ -32,7 +41,7 @@ import type { Schedule } from './schedule.js';
 export class DefaultPlanValidator implements PlanValidator {
   constructor(
     private readonly budgetDataProvider: BudgetDataProvider,
-    private readonly ruleSources: PlanRuleSources,
+    private readonly ruleSources: PlanRuleSources | ProviderRuleSources,
   ) {}
 
   async validate(
@@ -61,19 +70,24 @@ export class DefaultPlanValidator implements PlanValidator {
               message: error.issues[0]?.message ?? 'Invalid schedule',
             },
           ],
+          warnings: [],
+          weather: null,
         },
         budget: null,
       };
     }
 
     const violations: ValidationViolation[] = [];
+    const dates = datesOf(schedule);
+    const warnings = outOfRangeWarnings(context.asOf, dates);
+    const { sources, weather } = await this.resolveWeather(context.asOf, dates);
 
     // V1, V2, V3, V5.
     violations.push(
       ...(await checkScheduleRules(
         schedule,
-        this.ruleSources,
-        context.asOf ?? earliestDate(schedule),
+        sources,
+        context.asOf,
         tripContextOf(context),
       )),
     );
@@ -96,6 +110,8 @@ export class DefaultPlanValidator implements PlanValidator {
           validatedRevision: context.revisionNumber,
           validatedAt: new Date(),
           violations,
+          warnings,
+          weather,
         },
         budget: null,
       };
@@ -136,26 +152,80 @@ export class DefaultPlanValidator implements PlanValidator {
         validatedRevision: context.revisionNumber,
         validatedAt: new Date(),
         violations,
+        warnings,
+        weather,
       },
       budget,
     };
   }
+
+  /**
+   * Asks the provider once for the plan's dates, bypassing the cache: a Save
+   * never relies on the forecast that was used when the plan was made.
+   *
+   * A provider failure only throws when an outdoor stop needs the answer, so
+   * an outage does not block a plan the rain rule never looks at.
+   */
+  private async resolveWeather(
+    asOf: string,
+    dates: readonly string[],
+  ): Promise<{ sources: PlanRuleSources; weather: WeatherCheck | null }> {
+    if (!('weather' in this.ruleSources)) {
+      return { sources: this.ruleSources, weather: null };
+    }
+
+    const { weather: provider, ...rest } = this.ruleSources;
+    const days = await Promise.all(
+      dates.map((date) => provider.day({ asOf, date, fresh: true })),
+    );
+    const byDate = new Map(days.map((day) => [day.date, day]));
+
+    return {
+      sources: {
+        ...rest,
+        rainAt: async (date, hour) => {
+          const day = byDate.get(date);
+
+          if (day?.outcome === 'PROVIDER_ERROR') {
+            throw new WeatherProviderError(date);
+          }
+
+          return day?.outcome === 'AVAILABLE' ? (day.rain[hour] ?? null) : null;
+        },
+      },
+      weather: {
+        asOf,
+        evaluatedAt: new Date().toISOString(),
+        source: provider.source,
+        days: days.map(({ date, outcome }) => ({ date, outcome })),
+      },
+    };
+  }
 }
 
-/**
- * The anchor of the 7-day forecast window: the first day of the plan.
- *
- * A saved plan carries no request date, and the rain rule only applies to a
- * stop inside the forecast window. Anchoring on the plan's own first day
- * means the rule judges the trip against the forecast that covers it, and a
- * stop outside the window is simply not a rain risk the data can speak about.
- * A plan created from a planning run persists the requested trip date, and
- * then `ValidationContext.asOf` is used instead (see `validate`).
- */
-function earliestDate(schedule: Schedule): string {
-  return schedule.days
-    .map((day) => day.date)
-    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))[0]!;
+/** Every Vietnam date a stop touches; an overnight stop touches two. */
+function datesOf(schedule: Schedule): string[] {
+  const dates = new Set<string>();
+
+  for (const stop of schedule.days.flatMap((day) => day.stops)) {
+    const start = vietnamDateOf(stop.startAt);
+    // A stop ending exactly at midnight does not touch the next day.
+    const end = vietnamDateOf(
+      new Date(Date.parse(stop.endAt) - 1).toISOString(),
+    );
+
+    for (
+      let date = start;
+      date !== null && end !== null && date <= end;
+      date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000)
+        .toISOString()
+        .slice(0, 10)
+    ) {
+      dates.add(date);
+    }
+  }
+
+  return [...dates].sort();
 }
 
 /**

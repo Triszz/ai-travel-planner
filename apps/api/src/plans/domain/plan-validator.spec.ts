@@ -52,6 +52,7 @@ const context: ValidationContext = {
   planId: 'plan-001',
   revisionId: 'revision-001',
   revisionNumber: 12,
+  asOf: '2026-11-28',
 };
 
 describe('DefaultPlanValidator', () => {

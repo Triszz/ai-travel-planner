@@ -63,7 +63,8 @@ const actions = readSource("app/plan/actions.ts");
 const form = readSource("components/travel/planning-form.tsx");
 const { newPlanningIdempotencyKey } = loadModule("lib/api.ts");
 
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Invoke the exported `runAgent` with a deterministic fetch fake. */
 async function callRunAgent(idempotencyKey, responses) {
@@ -172,25 +173,20 @@ describe("OD-5 mandatory Idempotency-Key in the browser planning flow", () => {
     assert.equal(callsB[0].init.headers["Idempotency-Key"], keyB);
   });
 
-  it("OD5-05: form mints a fresh key only on run submit and never on rerender", () => {
-    assert.match(form, /name="idempotencyKey"/);
-    assert.match(form, /newPlanningIdempotencyKey\(\)/);
-    assert.match(form, /data\.set\("idempotencyKey", key\)/);
-    assert.match(form, /const isRun =/);
-    assert.match(form, /if \(isRun\) \{/);
-    // The initial state key is stable across renders; only onSubmit replaces it.
-    assert.match(form, /setIdempotencyKey\(key\)/);
-    assert.equal(
-      (form.match(/newPlanningIdempotencyKey\(\)/g) ?? []).length,
-      2,
-    );
+  // F5 moved the browser flow to `POST /planning-runs/shortlists`, which has no
+  // Idempotency-Key in its contract. The duplicate protection is therefore that
+  // one submit makes exactly one call, and nothing resends it.
+  it("OD5-05: the form blocks a second submit while one is pending", () => {
+    assert.match(form, /if \(pending\) \{\s*return;/);
+    assert.match(form, /disabled=\{pending\}/);
+    assert.equal((form.match(/formAction\(data\)/g) ?? []).length, 1);
+    assert.doesNotMatch(form, /idempotencyKey/i);
   });
 
-  it("OD5-06: every runAgent caller forwards the submitted key", () => {
-    assert.equal((actions.match(/runAgent\(/g) ?? []).length, 1);
-    assert.match(actions, /formData\.get\("idempotencyKey"\)/);
-    assert.match(actions, /IDEMPOTENCY_KEY_PATTERN/);
-    assert.match(actions, /idempotencyKey,\s*\n\s*\);/);
+  it("OD5-06: the action creates one shortlist and never the legacy run", () => {
+    assert.equal((actions.match(/createShortlist\(/g) ?? []).length, 1);
+    assert.doesNotMatch(actions, /runAgent|createDraft/);
+    assert.match(actions, /phase: "timed-out"/);
     assert.equal(actions.includes("logicalRunId"), false);
   });
 });

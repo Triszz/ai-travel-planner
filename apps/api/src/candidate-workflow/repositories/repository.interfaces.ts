@@ -28,10 +28,18 @@ export type { IdempotencyRepository } from './idempotency.port.js';
 /// Exists for C2-B/C3/C4 transactional state transitions and If-Match version
 /// checks; no state-machine service exists in C2-A.
 export interface CandidateShortlistRepository {
-  create(input: NewCandidateShortlist): Promise<CandidateShortlistRecord>;
+  create(
+    input: NewCandidateShortlist,
+    client?: unknown,
+  ): Promise<CandidateShortlistRecord>;
   findByRunId(runId: string): Promise<CandidateShortlistRecord | null>;
   findById(id: string): Promise<CandidateShortlistRecord | null>;
-  loadWithItems(runId: string): Promise<CandidateShortlistWithItems | null>;
+  loadWithItems(
+    runId: string,
+    client?: unknown,
+  ): Promise<CandidateShortlistWithItems | null>;
+  /// Runs `work` in one transaction; pass the client to every call inside it.
+  inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T>;
   /// Acquires SELECT ... FOR UPDATE on the CandidateShortlist row inside an
   /// existing transaction and returns the locked row.
   lockByRunId(
@@ -50,7 +58,10 @@ export interface CandidateShortlistRepository {
 
 /// Persistence primitive for stable candidate rows.
 export interface CandidateItemRepository {
-  createMany(items: NewCandidateItem[]): Promise<CandidateItemRecord[]>;
+  createMany(
+    items: NewCandidateItem[],
+    client?: unknown,
+  ): Promise<CandidateItemRecord[]>;
   findByCandidateId(candidateId: string): Promise<CandidateItemRecord | null>;
   updateSelectionAndPin(
     input: CandidateItemUpdate,

@@ -61,6 +61,12 @@ import type { IdempotencyRepository } from '../../candidate-workflow/repositorie
 import { BUDGET_PERSISTENCE_REPOSITORY } from '../../candidate-workflow/repositories/repository.tokens.js';
 import type { BudgetPersistenceRepository } from '../../candidate-workflow/repositories/budget-ledger.port.js';
 import { CandidateWorkflowModule } from '../../candidate-workflow/candidate-workflow.module.js';
+import { CLOCK, type Clock } from '../../common/clock.js';
+import {
+  WEATHER_PROVIDER,
+  type WeatherProvider,
+} from '../../weather/weather-provider.js';
+import { WeatherModule } from '../../weather/weather.module.js';
 
 export const AGENT_MODEL = Symbol('AGENT_MODEL');
 export const AGENT_LOOP_FOR = Symbol('AGENT_LOOP_FOR');
@@ -74,8 +80,8 @@ export const AGENT_WORKER_ID = Symbol('AGENT_WORKER_ID');
 /**
  * The one reference-data loader of the process.
  *
- * The tools and the planning prompt both read weather from it, so a holiday
- * notice and `get_weather` always agree, and the frozen files are read once.
+ * It serves the travel matrix and the holiday notice. Live rain comes from
+ * `WEATHER_PROVIDER`, never from the frozen `weather.json`.
  */
 export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
 
@@ -91,6 +97,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
     PlanningRunsModule,
     TelemetryModule,
     CandidateWorkflowModule,
+    WeatherModule,
   ],
   controllers: [PlanningRunsController],
   providers: [
@@ -175,6 +182,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         referenceData: () => Promise<AgentReferenceData>,
         budgetRepository: BudgetPersistenceRepository,
         nextWorkerId: () => string,
+        weather: WeatherProvider,
       ) => {
         const runLogPath =
           process.env.AGENT_RUN_LOG_PATH ??
@@ -208,6 +216,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
               validator,
               model,
               referenceData,
+              weather,
               now: () => Date.now(),
               profiles,
               checkIns,
@@ -232,6 +241,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         AGENT_REFERENCE_DATA,
         BUDGET_PERSISTENCE_REPOSITORY,
         AGENT_WORKER_ID,
+        WEATHER_PROVIDER,
       ],
     },
     {
@@ -261,6 +271,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         nextWorkerId: () => string,
         telemetrySink: TelemetrySink,
         prismaProvider: PrismaClientProvider,
+        clock: Clock,
       ) =>
         new PlanningRunService({
           groups,
@@ -270,6 +281,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
           budgetRepository,
           idempotency,
           nextWorkerId,
+          clock,
           telemetry: createTelemetryRecorder({ sink: telemetrySink }),
           // Single shared Prisma transaction client for B3a claim, PlanningRun
           // creation, guarded bind and locked recovery reads.
@@ -286,6 +298,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         AGENT_WORKER_ID,
         TELEMETRY_SINK,
         PrismaClientProvider,
+        CLOCK,
       ],
     },
   ],

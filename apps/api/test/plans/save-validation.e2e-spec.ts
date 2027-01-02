@@ -123,6 +123,8 @@ describe('POST /api/v1/plans/:planId/save — validation', () => {
       planId,
       revisionId: revision.id,
       revisionNumber: revision.revisionNumber,
+      // The Vietnam date of the test clock, not a date of the plan.
+      asOf: '2026-12-14',
     });
   });
 

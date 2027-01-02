@@ -19,6 +19,7 @@ export function StopRow({
   date,
   stop,
   placeName,
+  location,
   itemNames,
   memberNames,
 }: {
@@ -28,6 +29,8 @@ export function StopRow({
   date: string;
   stop: ScheduleStop;
   placeName: string;
+  /** District and address, or `null` when the place could not be read. */
+  location: string | null;
   /** Menu item id to name; an id missing here is shown as the id. */
   itemNames: ReadonlyMap<string, string>;
   /** User id to display name; an id missing here is shown as the id. */
@@ -69,7 +72,9 @@ export function StopRow({
                   giữ điểm này
                 </span>
               </label>
-              <p className="text-xs text-muted-foreground">{stop.placeId}</p>
+              {location !== null && (
+                <p className="text-xs text-muted-foreground">{location}</p>
+              )}
 
               <div className="mt-2 flex flex-wrap items-end gap-x-3 gap-y-2 text-sm">
                 <label className="flex items-center gap-1.5">

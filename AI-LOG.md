@@ -2452,6 +2452,30 @@ the test harness only; production still composes the Prisma repository.
 - **Remaining limitations:** CI-green is unproven until the fix is committed/pushed and GitHub Actions runs; other unresolved CI/test issues (5 legacy planning-run E2E assertions, 5 keyless requests in other suites, OD-1..OD-7, Gate A migration HOLD) were intentionally not addressed; `apps/api/src/debug-recovery.spec.ts` remains a pre-existing Prettier failure in the workspace.
 - **Repository safety:** Branch `phase-b-implementation`, starting/ending HEAD `869057b0b6c6807c6307c2bc9573512de1d4922b`; staged diff empty at all times. Gate A migration SHA-256 unchanged: `f7249ae334bd82e8bdd90aece977623fcda115b678ed0a0bea76292c119354a5`. All pre-existing changes preserved (2 tracked deletions, Gate A migration delta on HOLD, untracked artifacts). No database, migration, Docker, external model API, staging, commit, push, merge, or PR creation.
 
+## 2026-12-31 - P-F5 Stage 1 - Create a shortlist from F4 collection
+
+- **Tool:** CentriX AI
+- **Asked for:** Continue F5: `POST /api/v1/planning-runs/shortlists`, with the small F4 change made on `phase-b-implementation` and merged back.
+- **Kept:** The route runs the existing F4 collection and stores only its validated result. A shortlist and its items commit in one transaction. Client-supplied identity, candidates, scores and provenance are rejected as unknown fields.
+- **Changed:** `AgentModule` now exports `PlanningRunService` and `AGENT_LOOP_FOR` (no F4 logic change; Tri still has to review it). The route lives in its own module, because `AgentModule` already imports `CandidateWorkflowModule` and the reverse import would be a cycle.
+- **Rejected:** Storing a `COLLECTION_FAILED` row for a failed run. Nothing is stored, so no partial shortlist can be read later.
+- **Verification:** typecheck, format and `git diff --check` pass; lint 0 errors, 30 warnings; unit 1713 passed, 1 expected fail; shortlist and binding E2E 52/52; candidate-workflow integration 66/66 on a throwaway local PostgreSQL 17 container, including a new rollback test.
+- **Known failures, not fixed here:** the full E2E run still fails the same 6 F4 tests as before this work (EP-02, EP-07, EP-08, EP-12, EP-16, P3-D).
+- **Not done:** Stage 2 schedule routes, the shortlist UI, and a run with a real model.
+
+## 2026-12-31 - P-F5 Stage 2 - Generate a schedule from a confirmed shortlist
+
+- **Tool:** CentriX AI
+- **Asked for:** Finish the F5 schedule API: `POST` and `GET /api/v1/planning-runs/:runId/schedule`. The UI is left for later.
+- **Kept:** The plan goes through `PlanDraftService.create`, so the H1 gate is shared with `POST /plans`. The plan, `SCHEDULE_GENERATED` and the completed key commit in one transaction. The server rejects any stop outside the selected candidates.
+- **Changed:** New additive migration `20261231000000_shortlist_schedule_input` (`planningInput`, `schedulePlanId`). `AgentModule` also exports `AGENT_REFERENCE_DATA` (no F4 logic change; Tri still has to review it). An individual shortlist now requires `amountVnd`.
+- **Found by testing on PostgreSQL:** `PrismaIdempotencyRepository.claim` failed with `22P02` for every string fingerprint, so the already pushed shortlist confirm route returned 500 on a real database. The in-memory E2E tests could not see it. Fixed by serializing the fingerprint as `jsonb`. This repository is shared with F4.
+- **Rejected:** Asking the client to send the trip details again in the schedule body. They are stored by the server when the shortlist is created.
+- **Verification:** typecheck, format and `git diff --check` pass; lint 0 errors; unit 1713 passed, 1 expected fail; shortlist, schedule and binding E2E 64/64; candidate-workflow integration 69/69 on a throwaway PostgreSQL 17 container, including rollback, replay and simultaneous requests.
+- **Known failures, not fixed here:** full E2E 1266 passed, 6 failed (EP-02, EP-07, EP-08, EP-12, EP-16, P3-D), the same as before. Full integration with the dataset imported 213 passed, 3 failed (ACC-18..22, ACC-23, E2E-01..10); the same 3 fail at `451770c`, because they call `POST /planning-runs` without an `Idempotency-Key`.
+- **F4 defect confirmed, not fixed:** `POST /planning-runs` with a key returns 500 on PostgreSQL. After the fingerprint fix it still violates `IdempotencyRecord_runId_fkey`, because `claim` stores a new `runId` that has no `CandidateShortlist` row.
+- **Not done:** the migration has not been applied to the shared database, no real model was called, and the shortlist UI does not exist yet.
+
 ## 2026-12-31 - T-PB-CI-E2E-REMEDIATION-02 - Adversarial CI Failure Diagnosis and Minimal Remediation
 
 - **Verdict: CONDITIONAL PASS.** All 12 baseline CI assertion failures are resolved with verified current-contract behavior; full API E2E exits 0, but root `npm test` still exits 1 solely on `IG-06` (`cannot reach the database at DATABASE_URL (REQUIRE_INTEGRATION=1)`), a pre-existing environment limitation (no database authorized), and `npm run format:check` exits 1 solely on the pre-existing untracked `apps/api/src/debug-recovery.spec.ts`. GitHub Actions itself was not run; CI-green is not claimed.

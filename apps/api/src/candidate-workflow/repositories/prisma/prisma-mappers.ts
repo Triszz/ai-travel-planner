@@ -90,6 +90,8 @@ export function toShortlist(row: {
   confirmedAt: Date | null;
   confirmedBy: string | null;
   expiresAt: Date | null;
+  planningInput: Prisma.JsonValue | null;
+  schedulePlanId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }): CandidateShortlistRecord {
@@ -105,6 +107,10 @@ export function toShortlist(row: {
     confirmedAt: row.confirmedAt,
     confirmedBy: row.confirmedBy,
     expiresAt: row.expiresAt,
+    // Written only by the collection service, from an already validated body.
+    planningInput:
+      row.planningInput as unknown as CandidateShortlistRecord['planningInput'],
+    schedulePlanId: row.schedulePlanId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

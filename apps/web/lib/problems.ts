@@ -58,6 +58,9 @@ const MESSAGES: Record<string, string> = {
   INVALID_IDEMPOTENCY_KEY: "Mã chống gửi trùng không hợp lệ. Hãy thử lại.",
   UNSUPPORTED_MEDIA_TYPE: "Định dạng dữ liệu gửi lên không được hỗ trợ.",
 
+  WEATHER_PROVIDER_UNAVAILABLE:
+    "Dịch vụ dự báo thời tiết đang gián đoạn nên chưa kiểm tra được mưa. Chưa có gì được lưu; hãy thử lại sau ít phút.",
+
   // Agent
   AGENT_RUN_FAILED:
     "Agent không chạy được lần này. Kiểm tra cấu hình rồi thử lại.",
@@ -67,6 +70,30 @@ const MESSAGES: Record<string, string> = {
   UNKNOWN_FIELD: "Yêu cầu có trường không được hỗ trợ.",
   INVALID_REQUEST_BODY: "Dữ liệu gửi lên chưa hợp lệ.",
   INVALID_SCHEDULE: "Lịch trình chưa đúng cấu trúc.",
+
+  INVALID_AMOUNT: "Ngân sách phải là số nguyên VND, không âm.",
+  INVALID_HOURS: "Khung giờ không hợp lệ: giờ kết thúc phải sau giờ bắt đầu.",
+  DURABLE_LEDGER_UNAVAILABLE:
+    "Hệ thống tạm thời chưa nhận được yêu cầu lập lịch. Hãy thử lại sau.",
+
+  // Candidate shortlist
+  SHORTLIST_NOT_FOUND: "Không tìm thấy danh sách địa điểm này.",
+  SHORTLIST_INVALID:
+    "Danh sách địa điểm chưa hợp lệ: cần từ 8 đến 12 địa điểm có đủ điểm và lý do cho từng thành viên.",
+  SHORTLIST_COLLECTION_FAILED:
+    "Chưa thu thập đủ địa điểm trong giới hạn cho phép. Hãy tạo một yêu cầu mới.",
+  SHORTLIST_VERSION_CONFLICT:
+    "Danh sách đã thay đổi ở nơi khác. Hãy tải lại và xem bản mới nhất.",
+  SHORTLIST_STATE_CONFLICT:
+    "Danh sách không còn ở trạng thái cho phép thao tác này.",
+  SHORTLIST_ALREADY_CONFIRMED: "Danh sách này đã được xác nhận trước đó.",
+  SHORTLIST_NOT_CONFIRMED: "Hãy xác nhận danh sách trước khi tạo lịch trình.",
+  INVALID_SHORTLIST_OPERATION:
+    "Thao tác trên danh sách không hợp lệ. Hãy tải lại trang.",
+  SCHEDULE_NOT_GENERATED: "Lịch trình chưa được tạo.",
+  SCHEDULE_ALREADY_GENERATED: "Lịch trình của danh sách này đã được tạo.",
+  SCHEDULE_GENERATION_FAILED:
+    "Chưa tạo được lịch trình từ danh sách đã xác nhận.",
 
   // Transport
   HTTP_ERROR: "Không kết nối được tới máy chủ.",

@@ -1,3 +1,6 @@
+import type { WeatherWarning } from '../../weather/forecast.js';
+import type { WeatherOutcome } from '../../weather/weather-provider.js';
+
 /**
  * The validator's violation vocabulary.
  *
@@ -48,9 +51,22 @@ export interface ValidationViolation {
   message: string;
 }
 
+/** Which forecast a validation judged, kept so a Save can be traced. */
+export interface WeatherCheck {
+  /** The Vietnam date of the validation: day 1 of the 7-day window. */
+  asOf: string;
+  evaluatedAt: string;
+  source: string;
+  days: { date: string; outcome: WeatherOutcome }[];
+}
+
 export interface ValidationResult {
   status: 'passed' | 'failed';
   validatedRevision: number;
   validatedAt: Date;
   violations: ValidationViolation[];
+  /** Things the rules could not check. They do not fail the plan. */
+  warnings: WeatherWarning[];
+  /** `null` when no provider was asked (fixtures, or an unreadable schedule). */
+  weather: WeatherCheck | null;
 }

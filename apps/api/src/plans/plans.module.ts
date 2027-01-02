@@ -16,7 +16,6 @@ import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { createReferenceDataLoader } from '../agent/http/reference-data.js';
 import { defaultReferenceDataDir } from '../agent/http/reference-data-path.js';
 import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-matrix.js';
-import { rainAt as lookupRain } from '../agent/domain/weather.js';
 import { PlansController } from './plans.controller.js';
 import { GroupPublicationsController } from './group-publications.controller.js';
 import { RequestLifecycleController } from './request-lifecycle.controller.js';
@@ -62,8 +61,13 @@ import type { PlanEditorRepository } from './repositories/plan-editor.repository
 
 import { DefaultPlanValidator } from './domain/plan-validator.impl.js';
 import type { BudgetDataProvider } from './domain/budget-data-provider.js';
-import type { PlanRuleSources } from './domain/plan-validator.js';
+import type { ProviderRuleSources } from './domain/plan-validator.js';
 import { PlanDraftService } from './plan-draft.service.js';
+import {
+  WEATHER_PROVIDER,
+  type WeatherProvider,
+} from '../weather/weather-provider.js';
+import { WeatherModule } from '../weather/weather.module.js';
 import { USER_REPOSITORY } from '../auth/users/user.repository.js';
 import type { UserDirectory } from '../auth/users/user-directory.js';
 
@@ -74,6 +78,7 @@ import type { UserDirectory } from '../auth/users/user-directory.js';
     PlacesModule,
     DatabaseModule,
     TelemetryModule,
+    WeatherModule,
   ],
   controllers: [
     PlansController,
@@ -169,7 +174,10 @@ import type { UserDirectory } from '../auth/users/user-directory.js';
     },
     {
       provide: PLAN_RULE_SOURCES,
-      useFactory: (places: PlaceRepository): PlanRuleSources => {
+      useFactory: (
+        places: PlaceRepository,
+        weather: WeatherProvider,
+      ): ProviderRuleSources => {
         const referenceData = createReferenceDataLoader(
           defaultReferenceDataDir(),
         );
@@ -187,26 +195,16 @@ import type { UserDirectory } from '../auth/users/user-directory.js';
 
             return found.kind === 'found' ? found.minutes : null;
           },
-          rainAt: async (date, hour) => {
-            const { weather } = await referenceData();
-
-            if (!weather) {
-              return null;
-            }
-
-            const found = lookupRain(weather, date, hour);
-
-            return found.kind === 'found' ? found.percent : null;
-          },
+          weather,
         };
       },
-      inject: [PLACE_REPOSITORY],
+      inject: [PLACE_REPOSITORY, WEATHER_PROVIDER],
     },
     {
       provide: DefaultPlanValidator,
       useFactory: (
         budgetDataProvider: BudgetDataProvider,
-        ruleSources: PlanRuleSources,
+        ruleSources: ProviderRuleSources,
       ) => new DefaultPlanValidator(budgetDataProvider, ruleSources),
       inject: [BUDGET_DATA_PROVIDER, PLAN_RULE_SOURCES],
     },
@@ -250,6 +248,7 @@ import type { UserDirectory } from '../auth/users/user-directory.js';
     },
   ],
   // The agent's `validate_plan` tool uses the same validator as Save.
-  exports: [DefaultPlanValidator],
+  // F5 Stage 2 creates its plan through the same draft service as POST /plans.
+  exports: [DefaultPlanValidator, PlanDraftService],
 })
 export class PlansModule {}

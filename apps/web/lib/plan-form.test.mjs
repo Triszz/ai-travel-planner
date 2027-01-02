@@ -158,7 +158,7 @@ describe("planning form: limit-reached red warning (PA#6 F4)", () => {
     assert.equal(limitAlertView(state), null);
   });
 
-  it("LF-05: the planning form renders red for limit stops and keeps the draft flow", () => {
+  it("LF-05: the planning form renders red for limit stops and failed requests", () => {
     const form = readSource("components/travel/planning-form.tsx");
     const alert = readSource("components/ui/alert.tsx");
 
@@ -168,12 +168,9 @@ describe("planning form: limit-reached red warning (PA#6 F4)", () => {
     assert.ok(
       form.includes('tone={banner.reason !== null ? "error" : "warning"}'),
     );
-    assert.ok(
-      form.includes("<Confirmation state={state} pending={pending} />"),
-    );
-    assert.ok(
-      form.includes("state.awaitingConfirmation && state.draft !== null"),
-    );
+    // F5: no draft exists before the shortlist is confirmed, so the form must
+    // not offer to store one.
+    assert.ok(!form.includes('name="draft"'));
     // Ordinary error handling is untouched.
     assert.ok(
       form.includes('tone={state.phase === "timed-out" ? "warning" : "error"}'),

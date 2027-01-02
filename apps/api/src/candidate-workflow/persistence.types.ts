@@ -53,6 +53,17 @@ export const OPERATION_STATUSES = {
 
 export const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 
+/// The validated request a shortlist was collected for. The group is not part
+/// of it: the shortlist row already owns that association.
+export interface ShortlistPlanningInput {
+  readonly prompt: string;
+  readonly date: string;
+  readonly hoursFrom: string;
+  readonly hoursTo: string;
+  readonly startingPoint: string;
+  readonly amountVnd: number | null;
+}
+
 export interface CandidateShortlistRecord {
   id: string;
   runId: string;
@@ -65,6 +76,9 @@ export interface CandidateShortlistRecord {
   confirmedAt: Date | null;
   confirmedBy: string | null;
   expiresAt: Date | null;
+  /// Null or absent for shortlists created before the column existed.
+  planningInput?: ShortlistPlanningInput | null;
+  schedulePlanId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -95,6 +109,7 @@ export interface NewCandidateShortlist {
   status: string;
   stage?: string | null;
   expiresAt?: Date | null;
+  planningInput?: ShortlistPlanningInput;
 }
 
 export interface NewCandidateItem {
@@ -115,6 +130,7 @@ export interface ShortlistStateUpdate {
   stage?: string | null;
   attempt?: number;
   expiresAt?: Date | null;
+  schedulePlanId?: string;
 }
 
 export interface ShortlistConfirmation {

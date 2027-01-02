@@ -1,3 +1,4 @@
+import type { CandidateShortlistRecord } from '../../../candidate-workflow/persistence.types.js';
 import type { Plan } from '../../domain/plan.js';
 import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { Publication } from '../../domain/publication.js';
@@ -42,6 +43,9 @@ export class InMemoryStore {
   readonly itemPrices = new Map<string, PricedScheduleItem>();
 
   readonly idempotencyRecords = new Map<string, IdempotencyRecord>();
+
+  /** The candidate shortlists used by the in-memory test harness. */
+  readonly candidateShortlists = new Map<string, CandidateShortlistRecord>();
 
   /** The planning requests the server minted, by request id. */
   readonly planningRequests = new Map<string, PlanningRequest>();

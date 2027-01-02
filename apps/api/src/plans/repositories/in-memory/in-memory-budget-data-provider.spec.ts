@@ -4,11 +4,11 @@ import type { GroupRepository } from '../group.repository.js';
 import type { GroupMemberRepository } from '../group-member.repository.js';
 import type { PricedItemProvider } from '../../domain/priced-item-provider.js';
 import type { Schedule } from '../../domain/schedule.js';
-import type { ValidationContext } from '../../domain/plan-validator.js';
+import type { BudgetContext } from '../../domain/budget-data-provider.js';
 import { InMemoryBudgetDataProvider } from './in-memory-budget-data-provider.js';
 
 describe('InMemoryBudgetDataProvider', () => {
-  const context: ValidationContext = {
+  const context: BudgetContext = {
     planId: 'plan-1',
     revisionId: 'revision-1',
     revisionNumber: 1,

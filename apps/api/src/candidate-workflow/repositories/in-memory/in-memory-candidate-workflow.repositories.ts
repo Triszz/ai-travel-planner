@@ -99,7 +99,17 @@ function clone<T>(value: T): T {
 }
 
 export class InMemoryCandidateShortlistRepository implements CandidateShortlistRepository {
+  private tail: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly store: CandidateWorkflowMemoryStore) {}
+
+  /// Serializes work like the PostgreSQL row lock does. It does not roll back,
+  /// so callers must validate before their first write.
+  async inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T> {
+    const result = this.tail.then(() => work(undefined));
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
 
   async create(
     input: NewCandidateShortlist,
@@ -122,6 +132,8 @@ export class InMemoryCandidateShortlistRepository implements CandidateShortlistR
       confirmedAt: null,
       confirmedBy: null,
       expiresAt: input.expiresAt ?? null,
+      planningInput: input.planningInput ?? null,
+      schedulePlanId: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -176,6 +188,7 @@ export class InMemoryCandidateShortlistRepository implements CandidateShortlistR
       attempt: input.attempt ?? row.attempt,
       expiresAt:
         input.expiresAt !== undefined ? input.expiresAt : row.expiresAt,
+      schedulePlanId: input.schedulePlanId ?? row.schedulePlanId ?? null,
       version: row.version + 1,
       updatedAt: new Date(),
     };

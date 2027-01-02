@@ -6,7 +6,8 @@ import type {
 } from '../../domain/plan.js';
 import type { PlanRevision } from '../../domain/plan-revision.js';
 import type { PrismaClientSource } from '../../../places/repositories/prisma-client.js';
-import type { PlanRepository } from '../plan.repository.js';
+import type { PlanRepository, ScheduleGeneration } from '../plan.repository.js';
+import { assertShortlistBinding } from '../plan.repository.js';
 
 const PLAN_STATUSES: readonly PlanStatus[] = [
   'draft',
@@ -162,12 +163,32 @@ export class PrismaPlanRepository implements PlanRepository {
    * the revision, so the plan is inserted without a current revision, the
    * revision is inserted, and the pointer is set inside the same transaction.
    * A failure at any step rolls the whole draft back.
+   *
+   * A bound shortlist is locked first, so its status cannot change between the
+   * gate and the commit.
    */
   async createWithFirstRevision(
     plan: Plan,
     revision: PlanRevision,
+    generation?: ScheduleGeneration,
   ): Promise<void> {
     await this.clientSource().$transaction(async (tx) => {
+      if (plan.shortlistRunId !== undefined && plan.shortlistRunId !== null) {
+        const [shortlist] = await tx.$queryRaw<
+          {
+            ownerId: string;
+            groupId: string | null;
+            status: string;
+            attempt: number;
+            confirmedBy: string | null;
+            confirmedAt: Date | null;
+          }[]
+        >`SELECT "ownerId", "groupId", "status", "attempt", "confirmedBy", "confirmedAt"
+          FROM "CandidateShortlist" WHERE "runId" = ${plan.shortlistRunId} FOR UPDATE`;
+
+        assertShortlistBinding(plan, shortlist, generation);
+      }
+
       await tx.plan.create({
         data: {
           id: plan.id,
@@ -201,6 +222,8 @@ export class PrismaPlanRepository implements PlanRepository {
         where: { id: plan.id },
         data: { currentRevisionId: revision.id },
       });
+
+      await generation?.commit(plan.id, tx);
     });
   }
 

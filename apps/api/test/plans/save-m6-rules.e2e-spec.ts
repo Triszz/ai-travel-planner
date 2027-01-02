@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createTestApp } from '../support/create-test-app.js';
 import { createTestRuleSources, testPlace } from '../support/rule-sources.js';
+import { TestClock } from '../support/test-clock.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
@@ -62,8 +63,10 @@ describe('POST /api/v1/plans/:planId/save — the M6 rules', () => {
     places?: readonly PlaceWithMenu[];
     sources?: Partial<Parameters<typeof createTestRuleSources>[0]>;
     key: string;
+    clock?: TestClock;
   }) => {
     app = await createTestApp({
+      clock: options.clock,
       ruleSources: createTestRuleSources({
         places: options.places ?? [
           testPlace('p1', {
@@ -456,10 +459,9 @@ describe('POST /api/v1/plans/:planId/save — the M6 rules', () => {
   });
 
   it('M6-SAVE-V5c: an outdoor stop outside the forecast window is not published as checked', async () => {
-    // The forecast is anchored on the plan's first day, so day 1 is always
-    // inside the window and a later day can fall outside it. Outside, the
-    // evaluator (eval.mjs:478 `inForecast`) applies no rain rule, so the stop
-    // is published only because every other rule passes.
+    // Saved on day 1 of the plan, so day 1 is inside the window and the later
+    // day is outside it. Outside, the evaluator (eval.mjs:478 `inForecast`)
+    // applies no rain rule, so the stop is published with a warning.
     const response = await start({
       content: {
         days: [
@@ -511,9 +513,16 @@ describe('POST /api/v1/plans/:planId/save — the M6 rules', () => {
         rainAt: (date) => (date === '2027-06-01' ? 0 : null),
       },
       key: 'm6-v5-outside-window',
+      clock: new TestClock(new Date('2027-06-01T08:00:00+07:00')),
     });
 
     expect(response.status).toBe(201);
+    expect(response.body.validator.warnings).toEqual([
+      expect.objectContaining({
+        code: 'WEATHER_OUT_OF_RANGE',
+        date: '2027-06-20',
+      }),
+    ]);
     expect(store.publications.size).toBe(1);
   });
 

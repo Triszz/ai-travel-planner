@@ -22,7 +22,9 @@ import {
   scheduleProblems,
   weekdayOf,
 } from "../../../../lib/schedule-view";
+import { forecastNotices } from "../../../../lib/save-state";
 import { requireAccessToken } from "../../../../lib/session";
+import { todayInVietnam } from "../../../../lib/validation";
 import { StopRow } from "../../../../components/stop-row";
 import { EditorSharingPanel } from "../../../../components/travel/editor-sharing-panel";
 import { SaveForm } from "../../../../components/travel/save-form";
@@ -70,6 +72,7 @@ export default async function ReviewPage({
   );
 
   const names = new Map<string, string>();
+  const locations = new Map<string, string>();
   const itemNames = new Map<string, string>();
   await Promise.all(
     [...new Set(rows.map((row) => row.stop.placeId))].map(async (placeId) => {
@@ -77,6 +80,10 @@ export default async function ReviewPage({
         const detail = await getPlace(placeId);
 
         names.set(placeId, detail.place.name);
+        locations.set(
+          placeId,
+          `${detail.place.district} · ${detail.place.address}`,
+        );
 
         for (const item of detail.menuItems) {
           itemNames.set(item.itemId, item.name);
@@ -228,6 +235,10 @@ export default async function ReviewPage({
           canSave={canSave}
           blockers={blockers}
           caution={caution}
+          notices={forecastNotices(
+            todayInVietnam(),
+            days.map((day) => day.date),
+          )}
         >
           <ul className="flex flex-col gap-4">
             {days.map((day) => (
@@ -254,6 +265,7 @@ export default async function ReviewPage({
                       placeName={
                         names.get(view.stop.placeId) ?? view.stop.placeId
                       }
+                      location={locations.get(view.stop.placeId) ?? null}
                       itemNames={itemNames}
                       memberNames={memberNames}
                     />

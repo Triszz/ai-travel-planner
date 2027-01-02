@@ -20,7 +20,11 @@ import type { CreatePlanInput, UpdatePlanInput } from './plan-draft.request.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
 import type { PlanEditorRepository } from './repositories/plan-editor.repository.js';
 import type { GroupRepository } from './repositories/group.repository.js';
-import type { PlanRepository } from './repositories/plan.repository.js';
+import type {
+  PlanRepository,
+  ScheduleGeneration,
+} from './repositories/plan.repository.js';
+import { ShortlistBindingError } from './repositories/plan.repository.js';
 import type { PlanRevisionRepository } from './repositories/plan-revision.repository.js';
 import type { PublicationRepository } from './repositories/publication.repository.js';
 
@@ -165,7 +169,12 @@ function etagOf(revision: PlanRevision): string {
 export class PlanDraftService {
   constructor(private readonly dependencies: PlanDraftDependencies) {}
 
-  async create(userId: string, input: CreatePlanInput): Promise<PlanDraftView> {
+  /** `generation` is server-only: F5 Stage 2 creating its own plan. */
+  async create(
+    userId: string,
+    input: CreatePlanInput,
+    generation?: ScheduleGeneration,
+  ): Promise<PlanDraftView> {
     // A requested group must exist and the caller must be an active member,
     // otherwise another user's group data could be reached through a draft.
     if (input.groupId !== null) {
@@ -204,13 +213,42 @@ export class PlanDraftService {
       ...(lifecycle === null
         ? {}
         : { requestId: lifecycle.requestId, mode: lifecycle.mode }),
+      ...(input.shortlistRunId === undefined || input.shortlistRunId === null
+        ? {}
+        : { shortlistRunId: input.shortlistRunId }),
     };
 
     // One write: a revision belongs to a plan, so neither row can be stored
     // alone. A failure leaves no half-created draft.
     try {
-      await this.dependencies.plans.createWithFirstRevision(plan, revision);
+      await this.dependencies.plans.createWithFirstRevision(
+        plan,
+        revision,
+        generation,
+      );
     } catch (error) {
+      if (error instanceof ShortlistBindingError) {
+        if (error.reason === 'not-confirmed') {
+          throw new ProblemDetailsException({
+            status: 409,
+            type: 'shortlist-not-confirmed',
+            code: 'SHORTLIST_NOT_CONFIRMED',
+            title: 'Conflict',
+            detail:
+              'The candidate shortlist must be confirmed before a schedule can be created.',
+          });
+        }
+
+        throw new ProblemDetailsException({
+          status: 404,
+          type: 'shortlist-not-found',
+          code: 'SHORTLIST_NOT_FOUND',
+          title: 'Not Found',
+          detail:
+            'The requested shortlist was not found for this owner and group.',
+        });
+      }
+
       // A concurrent create with the same request id loses on the unique
       // index. It is the same answer as the sequential case: one request,
       // one plan. Anything else is rethrown unchanged.

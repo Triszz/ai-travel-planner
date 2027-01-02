@@ -161,10 +161,10 @@ export function CandidateEditor({
                   window.location.reload();
                 }}
               >
-                T?i l?i b?n nh�p m?i nh?t
+                Tải lại bản nháp mới nhất
               </Button>
               <span className="ml-2 text-xs">
-                Xem l?i l?ch tr�nh r?i g?i l?i thay d?i c?a b?n.
+                Xem lại lịch trình rồi gửi lại thay đổi của bạn.
               </span>
             </span>
           )}

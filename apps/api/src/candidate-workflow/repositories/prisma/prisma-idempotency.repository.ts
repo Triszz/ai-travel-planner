@@ -47,6 +47,8 @@ export class PrismaIdempotencyRepository implements IdempotencyRepository {
       input.idempotencyKey,
     );
     const run = async (tx: DbClient): Promise<IdempotencyRecord> => {
+      // Serialized here: a raw query sends a bare string as text, which is not
+      // valid JSON, and every endpoint uses a hex digest as its fingerprint.
       const inserted = await tx.$queryRaw<
         Array<{ scope: string }>
       >`INSERT INTO "IdempotencyRecord"

@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
 import { DatabaseModule } from '../database/database.module.js';
+import { GroupsModule } from '../groups/groups.module.js';
 import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { BUDGET_PERSISTENCE_REPOSITORY } from './repositories/repository.tokens.js';
 import { CANDIDATE_ITEM_REPOSITORY } from './repositories/repository.tokens.js';
@@ -17,12 +19,15 @@ import {
   PrismaCandidateItemRepository,
   PrismaCandidateShortlistRepository,
 } from './repositories/prisma/prisma-shortlist.repositories.js';
+import { CandidateShortlistController } from './candidate-shortlist.controller.js';
+import { CandidateShortlistService } from './candidate-shortlist.service.js';
 
-/// DI providers for the C2-A persistence primitives only. No controllers,
-/// services or runtime policy are wired here yet.
+/// Candidate workflow persistence plus the owner-only shortlist API (F5).
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, AuthModule, GroupsModule],
+  controllers: [CandidateShortlistController],
   providers: [
+    CandidateShortlistService,
     {
       provide: CANDIDATE_SHORTLIST_REPOSITORY,
       useFactory: (
@@ -53,6 +58,7 @@ import {
     },
   ],
   exports: [
+    CandidateShortlistService,
     CANDIDATE_SHORTLIST_REPOSITORY,
     CANDIDATE_ITEM_REPOSITORY,
     BUDGET_PERSISTENCE_REPOSITORY,

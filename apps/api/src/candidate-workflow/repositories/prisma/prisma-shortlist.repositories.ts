@@ -32,9 +32,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
 
   async create(
     input: NewCandidateShortlist,
+    client?: unknown,
   ): Promise<CandidateShortlistRecord> {
-    const client = this.clientSource();
-    return client.$transaction(async (tx) => {
+    const insert = async (tx: DbClient): Promise<CandidateShortlistRecord> => {
       const run = await tx.planningRun.findUnique({
         where: { id: input.runId },
         select: { id: true, ownerId: true, groupId: true },
@@ -50,10 +50,16 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
           status: input.status,
           stage: input.stage ?? null,
           expiresAt: input.expiresAt ?? null,
+          ...(input.planningInput !== undefined
+            ? { planningInput: input.planningInput as never }
+            : {}),
         },
       });
       return toShortlist(row);
-    });
+    };
+    return client === undefined
+      ? this.clientSource().$transaction(insert)
+      : insert(asDbClient(client));
   }
 
   async findByRunId(runId: string): Promise<CandidateShortlistRecord | null> {
@@ -70,10 +76,16 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
     return row === null ? null : toShortlist(row);
   }
 
+  async inTransaction<T>(work: (client: unknown) => Promise<T>): Promise<T> {
+    return this.clientSource().$transaction((tx) => work(tx));
+  }
+
   async loadWithItems(
     runId: string,
+    client?: unknown,
   ): Promise<CandidateShortlistWithItems | null> {
-    const row = await this.clientSource().candidateShortlist.findUnique({
+    const db = client === undefined ? this.clientSource() : asDbClient(client);
+    const row = await db.candidateShortlist.findUnique({
       where: { runId },
       include: { items: { orderBy: { ordinal: 'asc' } } },
     });
@@ -102,6 +114,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
         confirmedAt: Date | null;
         confirmedBy: string | null;
         expiresAt: Date | null;
+        planningInput:
+          import('../../../generated/prisma/client.js').Prisma.JsonValue | null;
+        schedulePlanId: string | null;
         createdAt: Date;
         updatedAt: Date;
       }>
@@ -129,6 +144,9 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
           ...(input.attempt !== undefined ? { attempt: input.attempt } : {}),
           ...(input.expiresAt !== undefined
             ? { expiresAt: input.expiresAt }
+            : {}),
+          ...(input.schedulePlanId !== undefined
+            ? { schedulePlanId: input.schedulePlanId }
             : {}),
           version: { increment: 1 },
         },
@@ -176,10 +194,14 @@ export class PrismaCandidateShortlistRepository implements CandidateShortlistRep
 export class PrismaCandidateItemRepository implements CandidateItemRepository {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
-  async createMany(items: NewCandidateItem[]): Promise<CandidateItemRecord[]> {
+  async createMany(
+    items: NewCandidateItem[],
+    client?: unknown,
+  ): Promise<CandidateItemRecord[]> {
     if (items.length === 0) return [];
+    const db = client === undefined ? this.clientSource() : asDbClient(client);
     try {
-      const rows = await this.clientSource().candidateItem.createManyAndReturn({
+      const rows = await db.candidateItem.createManyAndReturn({
         data: items.map((item) => ({
           ...(item.candidateId !== undefined
             ? { candidateId: item.candidateId }
@@ -218,13 +240,13 @@ export class PrismaCandidateItemRepository implements CandidateItemRepository {
   ): Promise<CandidateItemRecord> {
     const run = async (tx: DbClient): Promise<CandidateItemRecord> => {
       const locked = await tx.$queryRaw<
-        Array<{ id: string; version: number; shortlistId: string }>
-      >`SELECT "shortlistId", "version" FROM "CandidateShortlist" WHERE "id" = (SELECT "shortlistId" FROM "CandidateItem" WHERE "candidateId" = ${input.candidateId}) FOR UPDATE`;
+        Array<{ id: string; version: number }>
+      >`SELECT "id", "version" FROM "CandidateShortlist" WHERE "id" = (SELECT "shortlistId" FROM "CandidateItem" WHERE "candidateId" = ${input.candidateId}) FOR UPDATE`;
       if (locked.length === 0) {
         throw new Error(`Candidate does not exist: ${input.candidateId}`);
       }
       if (locked[0]!.version !== input.expectedVersion) {
-        throw new ShortlistVersionConflictError(locked[0]!.shortlistId);
+        throw new ShortlistVersionConflictError(locked[0]!.id);
       }
       const updated = await tx.candidateItem.updateMany({
         where: { candidateId: input.candidateId },

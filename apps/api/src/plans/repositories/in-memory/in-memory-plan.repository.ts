@@ -1,6 +1,7 @@
 import type { Plan } from '../../domain/plan.js';
 import type { PlanRevision } from '../../domain/plan-revision.js';
-import type { PlanRepository } from '../plan.repository.js';
+import type { PlanRepository, ScheduleGeneration } from '../plan.repository.js';
+import { assertShortlistBinding } from '../plan.repository.js';
 import { InMemoryStore } from './in-memory.store.js';
 
 export class InMemoryPlanRepository implements PlanRepository {
@@ -25,6 +26,7 @@ export class InMemoryPlanRepository implements PlanRepository {
   async createWithFirstRevision(
     plan: Plan,
     revision: PlanRevision,
+    generation?: ScheduleGeneration,
   ): Promise<void> {
     if (this.store.plans.has(plan.id)) {
       throw new Error(`Plan ID already exists: ${plan.id}`);
@@ -32,6 +34,14 @@ export class InMemoryPlanRepository implements PlanRepository {
 
     if (this.store.revisions.has(revision.id)) {
       throw new Error(`Revision ID already exists: ${revision.id}`);
+    }
+
+    if (plan.shortlistRunId !== undefined && plan.shortlistRunId !== null) {
+      assertShortlistBinding(
+        plan,
+        this.store.candidateShortlists.get(plan.shortlistRunId),
+        generation,
+      );
     }
 
     // Both rows or neither, matching the PostgreSQL transaction.
@@ -42,6 +52,14 @@ export class InMemoryPlanRepository implements PlanRepository {
     };
     this.store.plans.set(plan.id, stored);
     this.store.revisions.set(revision.id, structuredClone(revision));
+
+    try {
+      await generation?.commit(plan.id, undefined);
+    } catch (error) {
+      this.store.plans.delete(plan.id);
+      this.store.revisions.delete(revision.id);
+      throw error;
+    }
   }
 
   async update(plan: Plan): Promise<Plan> {
@@ -49,14 +67,19 @@ export class InMemoryPlanRepository implements PlanRepository {
       throw new Error(`Plan does not exist: ${plan.id}`);
     }
 
+    const existing = this.store.plans.get(plan.id);
+    if (existing === undefined) {
+      throw new Error(`Plan does not exist: ${plan.id}`);
+    }
+
     // C2-A: shortlistRunId is immutable after creation, matching the bound path.
     const stored: Plan = {
       ...structuredClone(plan),
-      shortlistRunId: plan.shortlistRunId ?? null,
+      shortlistRunId: existing.shortlistRunId ?? null,
     };
     this.store.plans.set(plan.id, stored);
 
-    return structuredClone(plan);
+    return structuredClone(stored);
   }
 
   /**

@@ -9,7 +9,10 @@ import { USER_REPOSITORY } from '../../src/auth/users/user.repository.js';
 import { GROUP_STORE } from '../../src/groups/group.store.js';
 import { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { PLAN_RULE_SOURCES } from '../../src/plans/repositories/repository.tokens.js';
-import type { PlanRuleSources } from '../../src/plans/domain/plan-validator.js';
+import type {
+  PlanRuleSources,
+  ProviderRuleSources,
+} from '../../src/plans/domain/plan-validator.js';
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
 import { InMemoryStore } from '../../src/plans/repositories/in-memory/in-memory.store.js';
 import { InMemoryPlanRepository } from '../../src/plans/repositories/in-memory/in-memory-plan.repository.js';
@@ -29,6 +32,38 @@ import { createMemoryTelemetrySink } from '../../src/observability/sink.js';
 import type { TelemetryEvent } from '../../src/observability/event.js';
 import { TELEMETRY_SINK } from '../../src/observability/telemetry.module.js';
 import { configureApp } from '../../src/configure-app.js';
+import { CLOCK, type Clock } from '../../src/common/clock.js';
+import { WEATHER_PROVIDER } from '../../src/weather/weather-provider.js';
+import { TestClock } from './test-clock.js';
+import { fixtureWeatherProvider } from './weather.js';
+import type { CandidateShortlistRecord } from '../../src/candidate-workflow/persistence.types.js';
+import {
+  createCandidateWorkflowMemoryStore,
+  InMemoryCandidateItemRepository,
+  InMemoryCandidateShortlistRepository,
+  InMemoryIdempotencyRepository,
+} from '../../src/candidate-workflow/repositories/in-memory/in-memory-candidate-workflow.repositories.js';
+import {
+  CANDIDATE_ITEM_REPOSITORY,
+  CANDIDATE_SHORTLIST_REPOSITORY,
+  IDEMPOTENCY_REPOSITORY,
+} from '../../src/candidate-workflow/repositories/repository.tokens.js';
+
+/**
+ * Production has one CandidateShortlist table. In memory, the plan adapters
+ * read shortlists by run id from their own store, so every shortlist write is
+ * mirrored there.
+ */
+export class MirroredShortlists extends Map<string, CandidateShortlistRecord> {
+  constructor(private readonly plans: InMemoryStore) {
+    super();
+  }
+
+  override set(id: string, row: CandidateShortlistRecord): this {
+    this.plans.candidateShortlists.set(row.runId, row);
+    return super.set(id, row);
+  }
+}
 
 /**
  * The telemetry events one test app recorded.
@@ -53,9 +88,13 @@ export function telemetryEventsOf(app: INestApplication): TelemetryEvent[] {
  *
  * `ruleSources` replaces the M6 rule lookups (places, travel time, rain) when
  * a test needs controlled data; the real `DefaultPlanValidator` still runs.
+ * `clock` decides the day a Save happens on, so which dates have a forecast.
  */
 export async function createTestApp(
-  options: { readonly ruleSources?: PlanRuleSources } = {},
+  options: {
+    readonly ruleSources?: PlanRuleSources | ProviderRuleSources;
+    readonly clock?: Clock;
+  } = {},
 ) {
   // The one group store of the application, in memory for the HTTP tests.
   // Groups, drafts and Save all read it, so a group created through the API
@@ -64,6 +103,10 @@ export async function createTestApp(
   // The one in-memory store of these tests, shared by every plan adapter so
   // a draft written by one route is the draft Save reads.
   const store = new InMemoryStore();
+  const candidates = {
+    ...createCandidateWorkflowMemoryStore(),
+    shortlists: new MirroredShortlists(store),
+  };
   // One in-memory telemetry stream per test app: a test reads exactly the
   // events the running code emitted, and no test writes a log file.
   const memory = createMemoryTelemetrySink();
@@ -117,8 +160,20 @@ export async function createTestApp(
     // reads it from PostgreSQL.
     .overrideProvider(PLANNING_REQUEST_REPOSITORY)
     .useValue(new InMemoryPlanningRequestRepository(store))
+    .overrideProvider(CANDIDATE_SHORTLIST_REPOSITORY)
+    .useValue(new InMemoryCandidateShortlistRepository(candidates))
+    .overrideProvider(CANDIDATE_ITEM_REPOSITORY)
+    .useValue(new InMemoryCandidateItemRepository(candidates))
+    .overrideProvider(IDEMPOTENCY_REPOSITORY)
+    .useValue(new InMemoryIdempotencyRepository(candidates))
     .overrideProvider(PRICED_ITEM_PROVIDER)
     .useValue(new InMemoryPricedItemProvider(store))
+    .overrideProvider(CLOCK)
+    .useValue(
+      options.clock ?? new TestClock(new Date('2026-12-14T08:00:00+07:00')),
+    )
+    .overrideProvider(WEATHER_PROVIDER)
+    .useValue(fixtureWeatherProvider())
     .overrideProvider(PLAN_RULE_SOURCES)
     .useValue(options.ruleSources ?? createDefaultRuleSources())
     // One in-memory telemetry stream per test app: a test reads exactly the

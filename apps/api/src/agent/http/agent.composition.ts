@@ -24,7 +24,13 @@ import {
 import { parseClockTime } from '../../places/domain/opening-hours.js';
 import { travelMinutes } from '../domain/travel-matrix.js';
 import { IncompleteRequestContextError } from '../domain/request-context.js';
-import { missingRainCoverage, rainAt } from '../domain/weather.js';
+import {
+  missingRainCoverage,
+  rainAt,
+  type Weather,
+} from '../domain/weather.js';
+import { loadForecast, WeatherProviderError } from '../../weather/forecast.js';
+import type { WeatherProvider } from '../../weather/weather-provider.js';
 import type { ModelProvider } from '../port/model-provider.js';
 import {
   AgentLoop,
@@ -107,6 +113,11 @@ export interface AgentDependencies {
   readonly validator: PlanValidator;
   readonly model: ModelProvider;
   readonly referenceData: () => Promise<AgentReferenceData>;
+  /**
+   * The shared weather provider. Absent in the eval and the CLI, which read
+   * the frozen `referenceData.weather` and never touch the network.
+   */
+  readonly weather?: WeatherProvider;
   readonly now: () => number;
   /**
    * The member profile store (T-A2-F2).
@@ -162,6 +173,27 @@ async function participantAliases(
   return buildParticipantAliases(userId, group?.members ?? []);
 }
 
+/** The weather the rules judge this request with; a failure is `NO_DATA`. */
+async function weatherFor(
+  deps: AgentDependencies,
+  request: PlanRuleRequest,
+  frozen: Weather | null,
+): Promise<Weather | null> {
+  if (deps.weather === undefined) {
+    return frozen;
+  }
+
+  try {
+    return await loadForecast(deps.weather, request.asOf, request.dates);
+  } catch (error) {
+    if (error instanceof WeatherProviderError) {
+      throw new IncompleteRequestContextError(error.message);
+    }
+
+    throw error;
+  }
+}
+
 /**
  * R-7: the request needs rain data the weather cannot supply.
  *
@@ -177,7 +209,7 @@ async function participantAliases(
  */
 function assertRainCoverage(
   request: PlanRuleRequest,
-  weather: Awaited<ReturnType<AgentDependencies['referenceData']>>['weather'],
+  weather: Weather | null,
 ): void {
   const fromMinute = parseClockTime(request.hours.from);
   const toMinute = parseClockTime(request.hours.to);
@@ -236,6 +268,15 @@ function planRuleRequest(
     };
   }
 
+  // The forecast window starts on the planning date. The trip date is not a
+  // substitute: it would move the window onto days nobody can forecast.
+  if (context.asOf === undefined) {
+    return {
+      ok: false,
+      reason: 'The request has no planning date, so the rain rule cannot run.',
+    };
+  }
+
   // An individual request is limited by its amount; an individual request with
   // no amount is incomplete data, not a plan without a limit.
   let budget: PlanRuleBudget;
@@ -260,7 +301,7 @@ function planRuleRequest(
   return {
     ok: true,
     request: {
-      asOf: context.asOf ?? context.dates?.[0] ?? '',
+      asOf: context.asOf,
       dates: [...(context.dates ?? [])],
       hours: context.hours,
       startingPoint: context.startingPoint ?? null,
@@ -376,7 +417,9 @@ export function buildToolRegistry(
   );
 
   registry.register(
-    getWeatherTool(async () => (await referenceData()).weather),
+    getWeatherTool(
+      deps.weather ?? (async () => (await referenceData()).weather),
+    ),
   );
 
   registry.register(
@@ -410,7 +453,7 @@ export function buildToolRegistry(
         // The rules run against this request's own context, never a
         // fabricated plan id: there is no persisted plan to look up.
         const members = await planRuleMembers(groups, context);
-        const { travelMatrix, weather } = await referenceData();
+        const { travelMatrix, weather: frozen } = await referenceData();
         const group =
           context.groupId === null
             ? null
@@ -431,6 +474,7 @@ export function buildToolRegistry(
 
         // R-7: the same boundary answers for weather the request needs and the
         // data cannot decide. Reported as `NO_DATA`, never as a silent pass.
+        const weather = await weatherFor(deps, prepared.request, frozen);
         assertRainCoverage(prepared.request, weather);
 
         const outcome = await checkPlanRules(stops, prepared.request, {
@@ -541,7 +585,7 @@ export function buildDraftValidator(
       // tools see, so `memberIds` resolve and the budget rules actually run.
       const requestContext: ToolContext = { ...context, groupId };
       const members = await planRuleMembers(deps.groups, requestContext);
-      const { travelMatrix, weather } = await deps.referenceData();
+      const { travelMatrix, weather: frozen } = await deps.referenceData();
       const group =
         groupId === null ? null : await deps.groups.findById(groupId);
 
@@ -560,7 +604,10 @@ export function buildDraftValidator(
 
       // R-7: weather the request needs and the data cannot decide is the same
       // kind of data error as a missing budget: `incomplete`, never a pass.
+      let weather: Weather | null;
+
       try {
+        weather = await weatherFor(deps, prepared.request, frozen);
         assertRainCoverage(prepared.request, weather);
       } catch (error) {
         if (error instanceof IncompleteRequestContextError) {
