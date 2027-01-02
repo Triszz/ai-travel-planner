@@ -10,6 +10,7 @@ import {
 } from '../../check-ins/check-in.repository.js';
 import { CheckInsModule } from '../../check-ins/check-ins.module.js';
 import { DatabaseModule } from '../../database/database.module.js';
+import { PrismaClientProvider } from '../../places/repositories/prisma-client.js';
 import { GROUP_STORE } from '../../groups/group.store.js';
 import { GroupsModule } from '../../groups/groups.module.js';
 import { PlansModule } from '../../plans/plans.module.js';
@@ -259,6 +260,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         idempotency: IdempotencyRepository,
         nextWorkerId: () => string,
         telemetrySink: TelemetrySink,
+        prismaProvider: PrismaClientProvider,
       ) =>
         new PlanningRunService({
           groups,
@@ -269,6 +271,10 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
           idempotency,
           nextWorkerId,
           telemetry: createTelemetryRecorder({ sink: telemetrySink }),
+          // Single shared Prisma transaction client for B3a claim, PlanningRun
+          // creation, guarded bind and locked recovery reads.
+          runTransaction: (work) =>
+            prismaProvider.getClient().$transaction((tx) => work(tx)),
         }),
       inject: [
         GROUP_STORE,
@@ -279,6 +285,7 @@ export const AGENT_REFERENCE_DATA = Symbol('AGENT_REFERENCE_DATA');
         IDEMPOTENCY_REPOSITORY,
         AGENT_WORKER_ID,
         TELEMETRY_SINK,
+        PrismaClientProvider,
       ],
     },
   ],

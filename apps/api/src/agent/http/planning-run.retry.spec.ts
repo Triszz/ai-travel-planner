@@ -15,6 +15,10 @@ import {
   InMemoryIdempotencyRepository,
 } from '../../candidate-workflow/repositories/in-memory/in-memory-candidate-workflow.repositories.js';
 import { InMemoryGroupStore } from '../../groups/in-memory-group.store.js';
+import {
+  buildTestOpeningHours,
+  InMemoryPlaceRepository,
+} from '../../places/repositories/in-memory/in-memory-place.repository.js';
 import { InMemoryPlanningRunRepository } from '../../planning-runs/in-memory-planning-run.repository.js';
 import { createTelemetryRecorder } from '../../observability/recorder.js';
 import {
@@ -32,7 +36,7 @@ import type {
   ModelResponse,
 } from '../port/model-provider.js';
 import type { AgentReferenceData } from './reference-data.js';
-import type { PlaceRepository } from '../../places/repositories/place.repository.js';
+import type { PlaceWithMenu } from '../../places/repositories/place.repository.js';
 import type { MemberProfileRepository } from '../../profile/member-profile.repository.js';
 import type { CheckInRepository } from '../../check-ins/check-in.repository.js';
 import type { PlanValidator } from '../../plans/domain/plan-validator.js';
@@ -48,11 +52,28 @@ const input: PlanningRunInput = {
 };
 
 /**
+ * The shortest valid collection draft: eight tool-grounded candidates with
+ * exact participant-alias coverage for the single-member test fixtures.
+ */
+const FINAL_DRAFT = JSON.stringify({
+  candidates: Array.from({ length: 8 }, (_, index) => ({
+    placeId: `p00${index + 1}`,
+    scores: { me: 8 },
+    reasoning: { me: 'collected' },
+  })),
+});
+
+/**
  * An endless sequence of `search_places` tool calls. The last scripted item
  * repeats, so the run continues until the authoritative durable budget
  * (tool calls, repair rounds or active duration) stops it.
  */
-function toolCalls(n: number): ModelResponse[] {
+/**
+ * Endless `search_places` tool calls until the authoritative durable tool-call
+ * budget stops the run. The last scripted item repeats. A valid final draft is
+ * appended only when a test needs a completed run.
+ */
+function toolCalls(n: number, finalDraft?: string): ModelResponse[] {
   const script: ModelResponse[] = [];
   for (let i = 1; i <= n; i += 1) {
     script.push({
@@ -60,17 +81,22 @@ function toolCalls(n: number): ModelResponse[] {
       calls: [{ id: `call-${i}`, name: 'search_places', arguments: {} }],
     });
   }
+  if (finalDraft !== undefined) {
+    script.push({ kind: 'final', content: finalDraft });
+  }
   return script;
 }
 
-function scriptedModel(script: readonly ModelResponse[]) {
+function scriptedModel(script: readonly ModelResponse[], cycleScript = false) {
   const requests: ModelRequest[] = [];
   let index = 0;
   const provider: ModelProvider = {
     id: 'fixture-retry-model',
     complete: async (request) => {
       requests.push(request);
-      const next = script[index] ?? script[script.length - 1]!;
+      const next = cycleScript
+        ? script[index % script.length]!
+        : (script[index] ?? script[script.length - 1]!);
       index += 1;
       return next;
     },
@@ -81,6 +107,7 @@ function scriptedModel(script: readonly ModelResponse[]) {
 interface HarnessOptions {
   readonly clock?: () => number;
   readonly failLedgerOpen?: boolean;
+  readonly cycleScript?: boolean;
 }
 
 function retryHarness(
@@ -95,7 +122,7 @@ function retryHarness(
   const telemetry = createTelemetryRecorder({
     sink: (event) => events.push(event),
   });
-  const model = scriptedModel(script);
+  const model = scriptedModel(script, options.cycleScript);
   const uncappedSpend = createSpendLedger({
     capMicros: 0,
     currency: 'USD',
@@ -124,7 +151,43 @@ function retryHarness(
   }
 
   const deps: AgentDependencies = {
-    places: { findById: async () => null } as unknown as PlaceRepository,
+    places: new InMemoryPlaceRepository(
+      Array.from({ length: 12 }, (_, index): PlaceWithMenu => {
+        const placeId = `p00${index + 1}`;
+        return {
+          id: placeId,
+          name: `Place ${placeId}`,
+          nameEn: null,
+          category: 'museum',
+          categoryVi: 'B?o t?ng',
+          district: 'Qu?n 3',
+          address: '28 Vo Van Tan',
+          lat: 10.7795,
+          lon: 106.692,
+          coordPrecision: 'poi',
+          description: 'Fixture place',
+          indoorOutdoor: 'indoor',
+          ticketPriceVnd: 60_000,
+          priceLevel: 2,
+          typicalDurationMin: 120,
+          openingHours: buildTestOpeningHours({
+            mon: [{ startMinute: 540, endMinute: 1020 }],
+          }),
+          openingHoursNote: null,
+          interests: ['history'],
+          sources: [],
+          menuItems: [
+            {
+              itemId: `${placeId}-ticket`,
+              placeId,
+              name: 'Ticket',
+              kind: 'ticket',
+              priceVnd: 60_000,
+            },
+          ],
+        };
+      }),
+    ),
     groups: new InMemoryGroupStore(),
     validator: {} as PlanValidator,
     model: model.provider,
@@ -208,24 +271,23 @@ afterEach(() => {
 });
 
 describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => {
-  it('same Idempotency-Key reuses one server-owned logicalRunId, allocates monotonic attempts, and never resets the 12-call budget', async () => {
-    const h = retryHarness(toolCalls(12));
+  it('same completed Idempotency-Key reuses one server-owned logicalRunId and one COLLECTION attempt', async () => {
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT));
     const key = 'retry-key-1';
 
     const first = await h.service.run('u1', input, { idempotencyKey: key });
-    expect(first.limitReached).toBe('TOOL_CALLS');
+    expect(first.status).toBe('completed');
     const firstSnapshot = await h.repository.snapshot(first.runId);
-    expect(firstSnapshot?.account.toolCallsUsed).toBe(12);
+    expect(firstSnapshot?.account.toolCallsUsed).toBe(1);
 
-    // A retry of the same logical request gets the exact same run id and a
-    // strictly greater COLLECTION attempt, against the same BudgetAccount.
+    // A retry of the same logical request replays the exact same run id
+    // without allocating a second COLLECTION attempt or a second BudgetAccount.
     const retry = await h.service.run('u1', input, { idempotencyKey: key });
     expect(retry.runId).toBe(first.runId);
     const retrySnapshot = await h.repository.snapshot(retry.runId);
-    expect(retrySnapshot?.account.toolCallsUsed).toBe(12);
+    expect(retrySnapshot?.account.toolCallsUsed).toBe(1);
 
-    // Both requests are separate server-owned identities; the retry still has
-    // a distinct monotonic COLLECTION attempt row and shares the same account.
+    // The completed run has exactly one durable COLLECTION attempt row.
     const attempts = [...h.store.attempts.values()]
       .filter((a) => a.logicalRunId === first.runId && a.stage === 'COLLECTION')
       .map((a) => a.attempt);
@@ -233,7 +295,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
   });
 
   it('distinct Idempotency-Keys are isolated', async () => {
-    const h = retryHarness(toolCalls(2));
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT), { cycleScript: true });
     const a = await h.service.run('u1', input, { idempotencyKey: 'key-a' });
     const b = await h.service.run('u1', input, { idempotencyKey: 'key-b' });
 
@@ -241,11 +303,11 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
     const snapshots = await Promise.all(
       [a.runId, b.runId].map((id) => h.repository.snapshot(id)),
     );
-    expect(snapshots.every((s) => s?.account.toolCallsUsed === 12)).toBe(true);
+    expect(snapshots.every((s) => s?.account.toolCallsUsed === 1)).toBe(true);
   });
 
   it('reusing an Idempotency-Key with a different payload is rejected with 409', async () => {
-    const h = retryHarness(toolCalls(1));
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT));
     await h.service.run('u1', input, { idempotencyKey: 'key-conflict' });
 
     await expect(
@@ -261,7 +323,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
   });
 
   it('invalid Idempotency-Key is rejected before any run work', async () => {
-    const h = retryHarness(toolCalls(1));
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT));
     await expect(
       h.service.run('u1', input, { idempotencyKey: 'bad\nkey' }),
     ).rejects.toMatchObject({
@@ -279,7 +341,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
         kind: 'tool-calls',
         calls: [{ id: 'call-1', name: 'search_places', arguments: {} }],
       },
-      { kind: 'final', content: '{"candidates":[]}' },
+      { kind: 'final', content: FINAL_DRAFT },
     ]);
     const first = await h.service.run('u1', input, {
       idempotencyKey: 'key-replay',
@@ -299,7 +361,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
   });
 
   it('concurrent same-key retries cannot both acquire valid ownership or double-spend', async () => {
-    const h = retryHarness(toolCalls(1));
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT));
     const originalClaim = h.idempotency.claim.bind(h.idempotency);
     let claims = 0;
     (h.idempotency as unknown as { claim: typeof originalClaim }).claim =
@@ -339,7 +401,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
     });
     const durablySpentToolCalls = (await h.repository.snapshot(winner.runId))
       ?.account.toolCallsUsed;
-    expect(durablySpentToolCalls).toBeGreaterThanOrEqual(12);
+    expect(durablySpentToolCalls).toBe(1);
     expect([...h.store.idempotency.values()]).toHaveLength(1);
   });
 
@@ -353,6 +415,12 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
         },
         { kind: 'final', content: 'not-json' },
         { kind: 'final', content: 'not-json' },
+        { kind: 'final', content: FINAL_DRAFT },
+        {
+          kind: 'tool-calls',
+          calls: [{ id: 'call-2', name: 'search_places', arguments: {} }],
+        },
+        { kind: 'final', content: FINAL_DRAFT },
       ],
       { clock: () => clockMs },
     );
@@ -360,11 +428,9 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
 
     const first = await h.service.run('u1', input, { idempotencyKey: key });
     const before = await h.repository.snapshot(first.runId);
-    // The final response in this script violates shortlist provenance rules,
-    // so the real validator exercised the durable repair budget on the first
-    // attempt.
-    // Simulate an interrupted response: the claim stayed in-progress with an
-    // expired lease, while the durable ledger already charged two repairs.
+    // The first two invalid responses exhaust the durable 2-repair budget
+    // before the valid final draft; the takeover attempt then produces a
+    // grounded draft without further repairs.
     const scope = JSON.stringify(['u1', 'POST /api/v1/planning-runs', key]);
     const row = h.store.idempotency.get(scope)!;
     row.status = 'in-progress';
@@ -389,7 +455,7 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
   });
 
   it('ledger initialization failure does not emit duplicate run.failed telemetry', async () => {
-    const h = retryHarness(toolCalls(1), { failLedgerOpen: true });
+    const h = retryHarness(toolCalls(1, FINAL_DRAFT), { failLedgerOpen: true });
     await expect(
       h.service.run('u1', input, { idempotencyKey: 'key-ledger-down' }),
     ).rejects.toMatchObject({
@@ -401,5 +467,40 @@ describe('T-PB-TRI-PHASE-1 retry identity and cumulative durable budget', () => 
       (e) => e.eventName === 'run.failed' && e.errorCode === 'LEDGER_REJECTED',
     );
     expect(failures).toHaveLength(1);
+  });
+
+  it('a provider failure throws 502 AGENT_RUN_FAILED and replays the same failure', async () => {
+    const h = retryHarness([
+      { kind: 'error', message: 'The Gemini request failed (UNAVAILABLE).' },
+    ]);
+    const key = 'key-provider-failure';
+
+    await expect(
+      h.service.run('u1', input, { idempotencyKey: key }),
+    ).rejects.toMatchObject({
+      status: 502,
+      type: 'agent-run-failed',
+      code: 'AGENT_RUN_FAILED',
+      title: 'Bad Gateway',
+    });
+
+    const scope = JSON.stringify(['u1', 'POST /api/v1/planning-runs', key]);
+    expect(h.store.idempotency.get(scope)).toMatchObject({
+      status: 'completed',
+      responseStatus: 502,
+    });
+    expect(JSON.stringify(h.store.idempotency.get(scope))).not.toContain(
+      'UNAVAILABLE',
+    );
+
+    // The same key replays the recorded failure; a provider failure is never
+    // turned into a successful empty plan on retry either.
+    await expect(
+      h.service.run('u1', input, { idempotencyKey: key }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'AGENT_RUN_FAILED',
+    });
+    expect(h.model.calls()).toBe(1);
   });
 });

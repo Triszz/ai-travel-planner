@@ -19,7 +19,9 @@ import {
 } from '../auth/authentication.guard.js';
 import { callerId } from '../groups/caller-id.js';
 import { GroupsModule } from '../groups/groups.module.js';
+import { TelemetryModule } from '../observability/telemetry.module.js';
 import { PlacesModule } from '../places/places.module.js';
+import { PlanningRunsModule } from '../planning-runs/planning-runs.module.js';
 import { PlansModule } from '../plans/plans.module.js';
 import { CandidateWorkflowModule } from './candidate-workflow.module.js';
 import { ShortlistCollectionService } from './shortlist-collection.service.js';
@@ -89,7 +91,9 @@ export class ShortlistScheduleController {
     CandidateWorkflowModule,
     GroupsModule,
     PlacesModule,
+    PlanningRunsModule,
     PlansModule,
+    TelemetryModule,
   ],
   controllers: [ShortlistCollectionController, ShortlistScheduleController],
   providers: [ShortlistCollectionService, ShortlistScheduleService],

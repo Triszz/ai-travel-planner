@@ -12,6 +12,7 @@ import type {
   ModelRequest,
 } from '../../src/agent/port/model-provider.js';
 import { configureApp } from '../../src/configure-app.js';
+import { collectionModelResponses } from '../support/collection-model-fixture.js';
 
 /**
  * The two-account acceptance test (B-02), against a real PostgreSQL database.
@@ -42,22 +43,11 @@ const JWT_ENV_NAMES = [
 
 const PROBLEM = 'urn:ai-travel-planner:problems:';
 
-/** The one stop the fake model always proposes. */
-const DRAFT = JSON.stringify({
-  days: [
-    {
-      date: '2026-12-14',
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: '2026-12-14T09:00:00+07:00',
-          endAt: '2026-12-14T10:00:00+07:00',
-          selectedItems: [],
-        },
-      ],
-    },
-  ],
-});
+/**
+ * The 8 tool-grounded collection candidates the fake model proposes in
+ * Stage 1. Schedules belong to later workflow stages and are forbidden here.
+ */
+const COLLECTION_RESPONSE = collectionModelResponses(['me', 'm1'])[1]!.content;
 
 const INTENT = {
   prompt: 'A museum day',
@@ -66,6 +56,20 @@ const INTENT = {
   hoursTo: '17:00',
   startingPoint: 'p001',
 };
+
+/**
+ * A one-line view of the `get_profile` tool answer, used only to correlate a
+ * captured answer with its originating planning run. Never shown to the model.
+ */
+function parseRequestId(toolContent: string): string {
+  const parsed: unknown = JSON.parse(toolContent);
+  const requestId = (parsed as { data?: { requestId?: unknown } })?.data
+    ?.requestId;
+  if (typeof requestId !== 'string' || requestId.length === 0) {
+    throw new Error('get_profile answer has no requestId');
+  }
+  return requestId;
+}
 
 async function connect() {
   if (!connectionString) {
@@ -117,9 +121,10 @@ describe.skipIf(prisma === null)(
         complete: async (request_) => {
           modelRequests.push(request_);
 
-          // First call of a run: ask for the caller's own profile, which is
-          // where the persisted group budget and member cap reach the agent.
-          // After the tool answered: finish with the draft.
+          // First call of a run: ask for the caller's own profile (which is
+          // where the persisted group budget and member cap reach the agent),
+          // then read the checked places through the real search_places tool.
+          // On the final turn: return the grounded candidate list.
           const answered = request_.messages.some(
             (message) => message.role === 'tool',
           );
@@ -137,7 +142,25 @@ describe.skipIf(prisma === null)(
             };
           }
 
-          return { kind: 'final', content: DRAFT };
+          const hasSearch = request_.messages.some(
+            (message) =>
+              message.role === 'tool' && message.toolName === 'search_places',
+          );
+
+          if (!hasSearch) {
+            return {
+              kind: 'tool-calls',
+              calls: [
+                {
+                  id: 'search-places',
+                  name: 'search_places',
+                  arguments: {},
+                },
+              ],
+            };
+          }
+
+          return { kind: 'final', content: COLLECTION_RESPONSE };
         },
       };
 
@@ -405,35 +428,77 @@ describe.skipIf(prisma === null)(
 
       modelRequests = [];
 
+      const runIds: string[] = [];
+      const callsByRunId = new Map<string, number>();
+
       for (const account_ of [A, B]) {
         const response = await request(server())
           .post('/api/v1/planning-runs')
           .set('Authorization', account_.bearer)
+          .set('Idempotency-Key', randomUUID())
           .send({ ...INTENT, groupId: group.id });
 
         expect(response.status).toBe(201);
         expect(response.body.draft).toBeTruthy();
+        expect(response.body.draft.candidates).toHaveLength(8);
+        expect(response.body.draft).not.toHaveProperty('days');
         // The run never echoes the caller's identity back.
         expect(JSON.stringify(response.body)).not.toContain(account_.userId);
+        runIds.push(response.body.runId as string);
       }
 
       // The backend read the group and its members from PostgreSQL for each
       // run: the get_profile tool answer carries the persisted total and the
-      // caller's own persisted cap, and no user id or email reaches the model.
-      expect(modelRequests.length).toBeGreaterThanOrEqual(2);
+      // caller's own persisted cap, while search_places answers carry only
+      // place summaries. No user id or email reaches the model.
+      // Agent-loop turns replay earlier tool messages, so each run's profile
+      // answer appears in every later turn: correlate by the requestId the
+      // production get_profile tool copies from the planning request, not by
+      // array length.
+      expect(new Set(runIds).size).toBe(2);
 
-      const toolAnswers = modelRequests
+      const profileAnswers = new Map<string, string>();
+      const profileRequestIds = new Set<string>();
+      for (const entry of modelRequests) {
+        for (const message of entry.messages) {
+          if (message.role !== 'tool') {
+            continue;
+          }
+          if (message.toolName === 'get_profile') {
+            const requestId = parseRequestId(message.content);
+            profileRequestIds.add(requestId);
+            if (!profileAnswers.has(requestId)) {
+              profileAnswers.set(requestId, message.content);
+            }
+            callsByRunId.set(requestId, (callsByRunId.get(requestId) ?? 0) + 1);
+          }
+        }
+      }
+
+      // Every planning run received its own profile answer with the persisted
+      // group budget, regardless of how many times the loop replayed it.
+      expect(profileRequestIds).toEqual(new Set(runIds));
+      expect([...profileAnswers.keys()].sort()).toEqual([...runIds].sort());
+      for (const runId of runIds) {
+        const answer = profileAnswers.get(runId);
+        expect(answer).toBeDefined();
+        expect(callsByRunId.get(runId)).toBeGreaterThanOrEqual(1);
+        expect(answer).toContain('3000000');
+        expect(answer).toContain('"budgetKind":"group"');
+      }
+
+      const placeAnswers = modelRequests
         .flatMap((entry) => entry.messages)
-        .filter((message) => message.role === 'tool')
+        .filter(
+          (message) =>
+            message.role === 'tool' && message.toolName === 'search_places',
+        )
         .map((message) => message.content);
 
-      expect(toolAnswers.length).toBeGreaterThanOrEqual(2);
-      expect(toolAnswers.every((answer) => answer.includes('3000000'))).toBe(
+      expect(placeAnswers.length).toBeGreaterThanOrEqual(2);
+      expect(placeAnswers.every((answer) => answer.includes('"items":'))).toBe(
         true,
       );
-      expect(
-        toolAnswers.every((answer) => answer.includes('"budgetKind":"group"')),
-      ).toBe(true);
 
       // The prompt the model receives names the trip, never the caller: no
       // user id and no email. (The get_profile answer does echo the caller's
@@ -484,10 +549,12 @@ describe.skipIf(prisma === null)(
       const run = await request(server())
         .post('/api/v1/planning-runs')
         .set('Authorization', B.bearer)
+        .set('Idempotency-Key', randomUUID())
         .send({ ...INTENT, groupId: group.id });
 
       expect(read.status).toBe(404);
       expect(run.status).toBe(404);
+      expect(run.body.code).toBe('GROUP_NOT_FOUND');
       expect(
         (
           await request(server())

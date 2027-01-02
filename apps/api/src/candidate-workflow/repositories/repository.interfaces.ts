@@ -9,7 +9,6 @@ import type {
   ExecutionWindowRecord,
   NewCandidateItem,
   NewCandidateShortlist,
-  NewIdempotencyRecord,
   RepairRoundRequest,
   ReservationFinalization,
   ReservationRequest,
@@ -17,9 +16,12 @@ import type {
   ShortlistConfirmation,
   ShortlistStateUpdate,
   CandidateItemUpdate,
-  IdempotencyCompletion,
-  IdempotencyRecord,
 } from '../persistence.types.js';
+
+/// Canonical durable idempotency contract (owned by F4).
+/// Re-exported here so legacy importers of `repository.interfaces.ts` share
+/// the single authoritative definition; no competing declaration exists.
+export type { IdempotencyRepository } from './idempotency.port.js';
 
 /// Persistence primitive for one shortlist per logical PlanningRun.
 ///
@@ -111,34 +113,4 @@ export interface BudgetPersistenceRepository {
     windows: ExecutionWindowRecord[];
     attempts: ExecutionAttemptRecord[];
   }>;
-}
-
-/// Persistence primitive for durable idempotency keys.
-export interface IdempotencyRepository {
-  /// Inserts the unique (ownerId, endpoint, idempotencyKey) scope or returns
-  /// null when another caller already claimed it.
-  claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord | null>;
-  findByScope(scope: string): Promise<IdempotencyRecord | null>;
-  /// Locks the record with SELECT ... FOR UPDATE inside an existing
-  /// transaction; returns null if absent.
-  lockByScope(
-    client: unknown,
-    scope: string,
-  ): Promise<IdempotencyRecord | null>;
-  /// Rejects reuse of an existing scope with a different fingerprint.
-  assertFingerprint(
-    scope: string,
-    fingerprint: unknown,
-    client?: unknown,
-  ): Promise<IdempotencyRecord>;
-  /// Rejects a different fingerprint for the same scope.
-  complete(
-    input: IdempotencyCompletion,
-    client?: unknown,
-  ): Promise<IdempotencyRecord>;
-  reclaimExpiredLease(
-    scope: string,
-    newLeaseExpiresAt: Date,
-    client?: unknown,
-  ): Promise<IdempotencyRecord | null>;
 }

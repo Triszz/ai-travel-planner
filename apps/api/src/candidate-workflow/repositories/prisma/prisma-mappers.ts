@@ -41,6 +41,35 @@ export function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+/**
+ * Canonical JSON representation for semantic fingerprint equality.
+ *
+ * PostgreSQL `jsonb` normalizes object key order on write, while JavaScript
+ * request objects preserve insertion order. Canonicalizing object keys makes
+ * `sameJson` independent of insertion order (DQ-06) without normalizing,
+ * defaulting or coercing any values: `null`, missing keys, `""`, `0`, `false`,
+ * numbers and numeric strings all remain distinct. Arrays keep their order.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const keys = Object.keys(value as Record<string, unknown>).sort();
+    return `{${keys
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`,
+      )
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function sameJson(left: unknown, right: unknown): boolean {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
 export function idempotencyScope(
   ownerId: string,
   endpoint: string,
@@ -317,8 +346,23 @@ export function asJson(value: unknown): Prisma.InputJsonValue {
   return value as Prisma.InputJsonValue;
 }
 
-export function sameJson(left: Prisma.JsonValue, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+/**
+ * Encodes any JSON value for a `::jsonb` raw-parameter placeholder.
+ *
+ * Prisma 7.10.1's tagged `$queryRaw` pipeline serializes plain objects to a
+ * JSON string but passes arrays as `arity: "list"` (which `pg` expands into a
+ * PostgreSQL array literal) and leaves primitive strings unchanged. Binding
+ * those raw values directly into a `JSONB` column therefore fails with
+ * `22P02 invalid input syntax for type json` for arrays and unquoted strings.
+ *
+ * `JSON.stringify` here produces the exact PostgreSQL JSONB text
+ * representation for every JSON type — object, array, string (quoted),
+ * number, boolean and JSON `null` (`"null"` text, distinct from SQL NULL) —
+ * and the caller appends `::jsonb` so PostgreSQL parses the bound text as
+ * JSONB. The value remains a bound parameter, never interpolated SQL.
+ */
+export function asJsonbParameter(value: unknown): string {
+  return JSON.stringify(value);
 }
 
 export function asDbClient(client?: unknown): DbClient {

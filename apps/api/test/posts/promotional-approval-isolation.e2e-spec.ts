@@ -11,12 +11,20 @@ import type {
   ModelRequest,
   ModelResponse,
 } from '../../src/agent/port/model-provider.js';
+import {
+  COLLECTION_DISALLOWED_TOOL_NAMES,
+  COLLECTION_TOOL_NAMES,
+} from '../../src/agent/collection/collection-tools.js';
 import { SEVEN_TOOL_NAMES } from '../../src/agent/tools/registry.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { InMemoryPostRepository } from '../../src/posts/in-memory-post.repository.js';
 import { POST_REPOSITORY } from '../../src/posts/post.repository.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
+import {
+  collectionResponseJson,
+  COLLECTION_RESPONSE_JSON,
+} from '../support/collection-model-fixture.js';
 import { testPlace } from '../support/rule-sources.js';
 
 /**
@@ -51,23 +59,16 @@ const SENTINEL_REJECTED = 'PROMO_SENTINEL_REJECTED_5E8D';
 const SENTINEL_MOMENT = 'MOMENT_SENTINEL_CONTROL_3C7E';
 const PROMO_PLACE_ID = 'promo-place-sentinel';
 
-const validDraft = JSON.stringify({
-  days: [
-    {
-      date: DATE,
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: `${DATE}T09:00:00+07:00`,
-          endAt: `${DATE}T10:00:00+07:00`,
-          selectedItems: [
-            { itemId: 'p001-item', quantity: 1, memberIds: ['me'] },
-          ],
-        },
-      ],
-    },
-  ],
-});
+const COLLECTION_PLACE_IDS = [
+  'p001',
+  'p002',
+  'p003',
+  'p004',
+  'p005',
+  'p006',
+  'p007',
+  'p008',
+] as const;
 
 const intent = {
   prompt: 'A museum day',
@@ -116,13 +117,17 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
     script = [];
     modelRequests = [];
     posts = new InMemoryPostRepository();
-    places = new InMemoryPlaceRepository([testPlace('p001')]);
+    places = new InMemoryPlaceRepository(
+      COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+    );
 
     const fake: ModelProvider = {
       id: 'fake-model',
       complete: async (request_) => {
         modelRequests.push(request_ as ModelRequest);
-        return script.shift() ?? { kind: 'final', content: validDraft };
+        return (
+          script.shift() ?? { kind: 'final', content: COLLECTION_RESPONSE_JSON }
+        );
       },
     };
 
@@ -239,7 +244,7 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
         kind: 'tool-calls',
         calls: [{ id: 'c2', name: 'get_menu', arguments: { place: 'p001' } }],
       },
-      { kind: 'final', content: validDraft },
+      { kind: 'final', content: collectionResponseJson(['me']) },
     ];
     modelRequests = [];
 
@@ -496,11 +501,26 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
     expect(serialized).not.toContain(SENTINEL_PENDING);
     expect(serialized).not.toContain(PROMO_PLACE_ID);
 
-    // The model saw exactly the seven contract tools — no posts tool.
+    // The global registry has exactly the seven contract tools and no posts
+    // tool; the collection stage exposes only its four allowed tools.
+    expect([...SEVEN_TOOL_NAMES].sort()).toEqual(
+      [
+        'compute_cost',
+        'get_menu',
+        'get_profile',
+        'get_travel_time',
+        'get_weather',
+        'search_places',
+        'validate_plan',
+      ].sort(),
+    );
     const toolNames = (modelRequests[0]?.tools ?? [])
       .map((tool) => tool.name)
       .sort();
-    expect(toolNames).toEqual([...SEVEN_TOOL_NAMES].sort());
+    expect(toolNames).toEqual([...COLLECTION_TOOL_NAMES].sort());
+    for (const disallowed of COLLECTION_DISALLOWED_TOOL_NAMES) {
+      expect(toolNames).not.toContain(disallowed);
+    }
 
     // Trusted data still flowed: search found the seeded place and the
     // menu tool returned its stored item.
@@ -527,7 +547,9 @@ describe('P3 promotional approval and agent isolation (T-A5)', () => {
     // Approval did not add a place or alter the trusted repository.
     expect(await places.findById(PROMO_PLACE_ID)).toBeNull();
     const search = await places.search({});
-    expect(search.items.map((place) => place.id)).toEqual(['p001']);
+    expect(search.items.map((place) => place.id)).toEqual([
+      ...COLLECTION_PLACE_IDS,
+    ]);
 
     await runAgent(member.token);
     const serialized = serializedModelInput();

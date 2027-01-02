@@ -50,7 +50,7 @@ import type {
 } from '../repository.interfaces.js';
 import type { BudgetPersistenceRepository } from '../budget-ledger.port.js';
 import type { IdempotencyRepository } from '../idempotency.port.js';
-import { idempotencyScope } from '../prisma/prisma-mappers.js';
+import { idempotencyScope, sameJson } from '../prisma/prisma-mappers.js';
 
 /// D4 ratified settlement outcomes (mirrors PrismaBudgetPersistenceRepository).
 const VALID_OUTCOMES = [
@@ -1416,7 +1416,10 @@ export class InMemoryBudgetPersistenceRepository implements BudgetPersistenceRep
 export class InMemoryIdempotencyRepository implements IdempotencyRepository {
   constructor(private readonly store: CandidateWorkflowMemoryStore) {}
 
-  async claim(input: NewIdempotencyRecord): Promise<IdempotencyRecord> {
+  async claim(
+    input: NewIdempotencyRecord,
+    _client?: unknown,
+  ): Promise<IdempotencyRecord> {
     const scope = idempotencyScope(
       input.ownerId,
       input.endpoint,
@@ -1463,16 +1466,20 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
   async assertFingerprint(
     scope: string,
     fingerprint: unknown,
+    _client?: unknown,
   ): Promise<IdempotencyRecord> {
     const row = this.store.idempotency.get(scope);
     if (!row) throw new Error(`Idempotency record does not exist: ${scope}`);
-    if (JSON.stringify(row.fingerprint) !== JSON.stringify(fingerprint)) {
+    if (!sameJson(row.fingerprint, fingerprint)) {
       throw new IdempotencyFingerprintConflictError(scope);
     }
     return clone(row);
   }
 
-  async complete(input: IdempotencyCompletion): Promise<IdempotencyRecord> {
+  async complete(
+    input: IdempotencyCompletion,
+    _client?: unknown,
+  ): Promise<IdempotencyRecord> {
     const row = this.store.idempotency.get(input.scope);
     if (!row)
       throw new Error(`Idempotency record does not exist: ${input.scope}`);
@@ -1482,8 +1489,7 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     if (row.status === 'completed') {
       if (
         row.responseStatus === input.responseStatus &&
-        JSON.stringify(row.responseBody) ===
-          JSON.stringify(input.responseBody) &&
+        sameJson(row.responseBody, input.responseBody) &&
         row.resultRef === (input.resultRef ?? null)
       ) {
         return clone(row);
@@ -1505,7 +1511,36 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     this.store.idempotency.set(input.scope, clone(updated));
     return clone(updated);
   }
-  async markRetryable(scope: string, workerId: string): Promise<boolean> {
+  async bindRunId(
+    scope: string,
+    runId: string,
+    workerId: string,
+    _client?: unknown,
+  ): Promise<boolean> {
+    const row = this.store.idempotency.get(scope);
+    if (
+      row === undefined ||
+      row.runId !== null ||
+      row.status !== 'in-progress' ||
+      row.workerId !== workerId ||
+      row.leaseExpiresAt <= new Date()
+    ) {
+      return false;
+    }
+    const updated: IdempotencyRecord = {
+      ...row,
+      runId,
+      updatedAt: new Date(),
+    };
+    this.store.idempotency.set(scope, clone(updated));
+    return true;
+  }
+
+  async markRetryable(
+    scope: string,
+    workerId: string,
+    _client?: unknown,
+  ): Promise<boolean> {
     const row = this.store.idempotency.get(scope);
     if (row?.status !== 'in-progress' || row.workerId !== workerId) {
       return false;
@@ -1524,6 +1559,7 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
     scope: string,
     newLeaseExpiresAt: Date,
     workerId: string,
+    _client?: unknown,
   ): Promise<IdempotencyRecord | null> {
     const row = this.store.idempotency.get(scope);
     if (!row || row.status === 'completed' || row.leaseExpiresAt > new Date()) {
