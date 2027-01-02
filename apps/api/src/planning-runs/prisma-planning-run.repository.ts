@@ -1,4 +1,5 @@
 import type { PrismaClientSource } from '../places/repositories/prisma-client.js';
+import type { DbClient } from '../candidate-workflow/repositories/prisma/prisma-mappers.js';
 import type {
   PlanningRunRepository,
   RecordedPlanningRun,
@@ -18,9 +19,15 @@ const UNIQUE_VIOLATION = 'P2002';
 export class PrismaPlanningRunRepository implements PlanningRunRepository {
   constructor(private readonly clientSource: PrismaClientSource) {}
 
-  async record(run: RecordedPlanningRun): Promise<void> {
+  /**
+   * When `client` is supplied (B3a creation transaction), the insert runs on
+   * that exact transaction client so a failed guarded bind rolls it back.
+   */
+  async record(run: RecordedPlanningRun, client?: unknown): Promise<void> {
+    const db =
+      client === undefined ? this.clientSource() : (client as DbClient);
     try {
-      await this.clientSource().planningRun.create({
+      await db.planningRun.create({
         data: {
           id: run.runId,
           ownerId: run.ownerId,

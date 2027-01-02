@@ -25,6 +25,15 @@ import { MEMBER_PROFILE_REPOSITORY } from '../../src/profile/member-profile.repo
 import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
 import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import {
+  createCandidateWorkflowMemoryStore,
+  InMemoryBudgetPersistenceRepository,
+  InMemoryIdempotencyRepository,
+} from '../../src/candidate-workflow/repositories/in-memory/in-memory-candidate-workflow.repositories.js';
+import {
+  BUDGET_PERSISTENCE_REPOSITORY,
+  IDEMPOTENCY_REPOSITORY,
+} from '../../src/candidate-workflow/repositories/repository.tokens.js';
+import {
   PLAN_EDITOR_REPOSITORY,
   PLAN_REPOSITORY,
   PLAN_REVISION_REPOSITORY,
@@ -130,6 +139,10 @@ export async function createAuthTestApp(
   };
   const clock = new TestClock();
   const store = new InMemoryStore();
+  // The F4 durable ledger and idempotency repositories are PostgreSQL-backed
+  // in production. This harness has no database, so the same interfaces are
+  // served from memory; production composition is unchanged.
+  const workflowStore = createCandidateWorkflowMemoryStore();
   const moduleFixture = await Test.createTestingModule({
     imports: [AppModule],
   })
@@ -166,7 +179,11 @@ export async function createAuthTestApp(
     // Post persistence is PostgreSQL in production; in memory here so no
     // DATABASE_URL is needed for the real JWT + guard HTTP tests.
     .overrideProvider(POST_REPOSITORY)
-    .useValue(new InMemoryPostRepository());
+    .useValue(new InMemoryPostRepository())
+    .overrideProvider(BUDGET_PERSISTENCE_REPOSITORY)
+    .useValue(new InMemoryBudgetPersistenceRepository(workflowStore))
+    .overrideProvider(IDEMPOTENCY_REPOSITORY)
+    .useValue(new InMemoryIdempotencyRepository(workflowStore));
 
   for (const override of options.overrides ?? []) {
     moduleFixture.overrideProvider(override.token).useValue(override.value);

@@ -19,6 +19,12 @@ export interface ValidationContext {
   /** The requested hours start (`HH:MM`), used with `startingPoint`. */
   hoursFrom?: string;
   /**
+   * The requested hours end (`HH:MM`), used with `hoursFrom` for the
+   * requested-window rule. Save passes it only from the plan's persisted
+   * trip context, never from the request body.
+   */
+  hoursTo?: string;
+  /**
    * The anchor of the 7-day forecast window, when the request date is known.
    *
    * A saved plan revision carries stops only, so Save falls back to the plan's

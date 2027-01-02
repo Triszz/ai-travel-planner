@@ -103,7 +103,14 @@ const RULE_CODES = [
 /** How a structure verdict is recorded. `not_checked` is never `valid`. */
 const STRUCTURE = ['valid', 'invalid', 'not_checked'] as const;
 
-const LIMITS = ['REPAIR_ROUNDS', 'TOOL_CALLS', 'TIMEOUT'] as const;
+const LIMITS = [
+  'REPAIR_ROUNDS',
+  'TOOL_CALLS',
+  'TIMEOUT',
+  'SPEND_CAP',
+  'LEDGER_REJECTED',
+  'WORKER_FENCED',
+] as const;
 
 interface EventSpec {
   readonly level: TelemetryLevel;

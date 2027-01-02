@@ -52,6 +52,12 @@ export interface Plan {
    */
   mode?: PlanMode | null;
   /**
+   * C2-A: nullable binding to the server-owned PlanningRun of a confirmed
+   * shortlist workflow. Absent/null for all legacy and Manual-mode plans.
+   * Immutable after creation; the H1 gate is not implemented in C2-A.
+   */
+  shortlistRunId?: string | null;
+  /**
    * The trip context the plan was planned with, or null/absent when it has
    * none. Optional so a plan created before the context was stored, and every
    * caller that does not plan a trip window, stays valid: absent and null both

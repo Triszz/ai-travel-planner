@@ -1,0 +1,105 @@
+import type {
+  BudgetAccountRecord,
+  BudgetReservationRecord,
+  CandidateItemRecord,
+  CandidateShortlistRecord,
+  CandidateShortlistWithItems,
+  ExpiredLeaseRecovery,
+  ExecutionAttemptRecord,
+  ExecutionWindowRecord,
+  NewCandidateItem,
+  NewCandidateShortlist,
+  RepairRoundRequest,
+  ReservationFinalization,
+  ReservationRequest,
+  ReservationResult,
+  ShortlistConfirmation,
+  ShortlistStateUpdate,
+  CandidateItemUpdate,
+} from '../persistence.types.js';
+
+/// Canonical durable idempotency contract (owned by F4).
+/// Re-exported here so legacy importers of `repository.interfaces.ts` share
+/// the single authoritative definition; no competing declaration exists.
+export type { IdempotencyRepository } from './idempotency.port.js';
+
+/// Persistence primitive for one shortlist per logical PlanningRun.
+///
+/// Exists for C2-B/C3/C4 transactional state transitions and If-Match version
+/// checks; no state-machine service exists in C2-A.
+export interface CandidateShortlistRepository {
+  create(input: NewCandidateShortlist): Promise<CandidateShortlistRecord>;
+  findByRunId(runId: string): Promise<CandidateShortlistRecord | null>;
+  findById(id: string): Promise<CandidateShortlistRecord | null>;
+  loadWithItems(runId: string): Promise<CandidateShortlistWithItems | null>;
+  /// Acquires SELECT ... FOR UPDATE on the CandidateShortlist row inside an
+  /// existing transaction and returns the locked row.
+  lockByRunId(
+    client: unknown,
+    runId: string,
+  ): Promise<CandidateShortlistRecord | null>;
+  updateState(
+    input: ShortlistStateUpdate & { runId: string },
+    client?: unknown,
+  ): Promise<CandidateShortlistRecord>;
+  recordConfirmation(
+    input: ShortlistConfirmation & { runId: string },
+    client?: unknown,
+  ): Promise<CandidateShortlistRecord>;
+}
+
+/// Persistence primitive for stable candidate rows.
+export interface CandidateItemRepository {
+  createMany(items: NewCandidateItem[]): Promise<CandidateItemRecord[]>;
+  findByCandidateId(candidateId: string): Promise<CandidateItemRecord | null>;
+  updateSelectionAndPin(
+    input: CandidateItemUpdate,
+    client?: unknown,
+  ): Promise<CandidateItemRecord>;
+}
+
+/// Persistence primitive for the shared durable budget counters.
+///
+/// All methods are called by C2-B, not by AgentLoop in C2-A.
+export interface BudgetPersistenceRepository {
+  getOrCreateAccount(logicalRunId: string): Promise<BudgetAccountRecord>;
+  lockAccount(
+    client: unknown,
+    logicalRunId: string,
+  ): Promise<BudgetAccountRecord | null>;
+  /// Atomically locks the account row, increments tool-call/time counters and
+  /// sequence numbers, and inserts reservation + execution window rows.
+  reserveToolCall(
+    request: ReservationRequest,
+    client?: unknown,
+  ): Promise<ReservationResult>;
+  /// Finalizes only when workerId still matches the current fencing token and
+  /// the lease has not been superseded.
+  finalizeReservation(
+    input: ReservationFinalization,
+    client?: unknown,
+  ): Promise<BudgetReservationRecord>;
+  incrementRepairRound(
+    input: RepairRoundRequest,
+    client?: unknown,
+  ): Promise<BudgetAccountRecord>;
+  createAttempt(
+    input: {
+      logicalRunId: string;
+      stage: string;
+      attempt: number;
+      workerId: string;
+      idempotencyScope?: string | null;
+      leaseExpiresAt: Date;
+    },
+    client?: unknown,
+  ): Promise<ExecutionAttemptRecord>;
+  recoverExpiredLeases(
+    input: ExpiredLeaseRecovery,
+    client?: unknown,
+  ): Promise<{
+    reservations: BudgetReservationRecord[];
+    windows: ExecutionWindowRecord[];
+    attempts: ExecutionAttemptRecord[];
+  }>;
+}

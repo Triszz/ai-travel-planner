@@ -128,6 +128,18 @@ export async function startPlanning(
     mode: String(formData.get("mode") ?? ""),
   };
 
+  // Old browser sessions or direct POSTs without a valid key are refused
+  // before the expensive run; the backend validation is the same pattern.
+  const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,128}$/;
+  const idempotencyKey = String(formData.get("idempotencyKey") ?? "");
+  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    return {
+      ...initialPlanFormState(values),
+      phase: "failed",
+      error: "Invalid or missing Idempotency-Key.",
+    };
+  }
+
   // The second step: the user confirmed an incomplete draft. Nothing is
   // re-run, the draft the first step produced is stored as it is. `intent` is
   // what decides it: the hidden draft field is in the same form as the primary
@@ -215,14 +227,20 @@ export async function startPlanning(
   let run: PlanningRunResult;
 
   try {
-    run = await runAgent(token, {
-      prompt,
-      date: values.date,
-      groupId,
-      hoursFrom: values.hoursFrom,
-      hoursTo: values.hoursTo,
-      startingPoint: values.startingPoint.trim(),
-    });
+    // `idempotencyKey` came from the submitted FormData. A transport retry of
+    // the same operation resubmits the same FormData and reuses this exact key.
+    run = await runAgent(
+      token,
+      {
+        prompt,
+        date: values.date,
+        groupId,
+        hoursFrom: values.hoursFrom,
+        hoursTo: values.hoursTo,
+        startingPoint: values.startingPoint.trim(),
+      },
+      idempotencyKey,
+    );
   } catch (error) {
     // A deadline is not an HTTP answer: the run may have completed on the
     // server, so the user is told to wait, not to press the button again.

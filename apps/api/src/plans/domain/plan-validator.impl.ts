@@ -177,5 +177,15 @@ function tripContextOf(context: ValidationContext): TripContext | undefined {
     return undefined;
   }
 
-  return { startingPoint: context.startingPoint, fromMinute };
+  // The requested end is optional and independent: an unparsable end means
+  // "no claimed window check", never an invented one. Save only ever passes
+  // the persisted pair together, already validated at draft creation.
+  const toMinute =
+    context.hoursTo === undefined ? undefined : parseClockTime(context.hoursTo);
+
+  return {
+    startingPoint: context.startingPoint,
+    fromMinute,
+    ...(toMinute === null || toMinute === undefined ? {} : { toMinute }),
+  };
 }

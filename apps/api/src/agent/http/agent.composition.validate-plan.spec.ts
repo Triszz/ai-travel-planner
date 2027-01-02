@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { InMemoryCheckInRepository } from '../../check-ins/in-memory-check-in.repository.js';
+import { InMemoryMemberProfileRepository } from '../../profile/in-memory-member-profile.repository.js';
 import { InMemoryGroupStore } from '../../groups/in-memory-group.store.js';
 import { buildOpeningHours } from '../../places/domain/opening-hours.js';
 import { DefaultPlanValidator } from '../../plans/domain/plan-validator.impl.js';
@@ -208,6 +210,12 @@ function buildHarness(
         }),
       }),
       now: () => Date.parse('2026-12-14T00:00:00+07:00'),
+      // T-A2-F1: a supplied (empty) repository is the successful-empty case;
+      // omitting it is NO_DATA (see agent.composition.missing-checkins.spec.ts).
+      checkIns: new InMemoryCheckInRepository(),
+      // T-A2-F2: a supplied (empty) profile repository is the successful-empty
+      // case; omitting it is NO_DATA (see agent.composition.missing-profiles.spec.ts).
+      profiles: new InMemoryMemberProfileRepository(),
     },
     groupId,
   );

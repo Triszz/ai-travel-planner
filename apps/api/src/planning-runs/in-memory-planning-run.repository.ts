@@ -12,7 +12,7 @@ import type {
 export class InMemoryPlanningRunRepository implements PlanningRunRepository {
   private readonly runs = new Map<string, RecordedPlanningRun>();
 
-  async record(run: RecordedPlanningRun): Promise<void> {
+  async record(run: RecordedPlanningRun, _client?: unknown): Promise<void> {
     // The first record wins, exactly as the primary key does in the database.
     if (!this.runs.has(run.runId)) {
       this.runs.set(run.runId, run);

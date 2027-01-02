@@ -62,6 +62,14 @@ function event(
   };
 }
 
+async function recordRun(
+  runs: InMemoryPlanningRunRepository,
+  runId: string,
+  ownerId = 'member-1',
+) {
+  await runs.record({ runId, ownerId, groupId: null, createdAt: new Date() });
+}
+
 function build(options: { readonly events?: readonly MetricEvent[] } = {}) {
   const places = new PlacesService(new InMemoryPlaceRepository([place]));
   const reports = new InMemoryProblemReportRepository(
@@ -141,7 +149,8 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-05: the same report twice is one row, and says it was not created again', async () => {
-    const service = build().service;
+    const { service, runs } = build();
+    await recordRun(runs, 'run-1');
     const input = {
       placeId: 'p001',
       category: 'closed' as const,
@@ -159,7 +168,9 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-06: the same category on the same place in a different run is a separate report', async () => {
-    const service = build().service;
+    const { service, runs } = build();
+    await recordRun(runs, 'run-1');
+    await recordRun(runs, 'run-2');
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -178,7 +189,8 @@ describe('ProblemReportsService', () => {
   });
 
   it('PS-07: a report without a run is distinct from one with it', async () => {
-    const service = build().service;
+    const { service, runs } = build();
+    await recordRun(runs, 'run-1');
 
     await service.submit('member-1', {
       placeId: 'p001',
@@ -196,8 +208,9 @@ describe('ProblemReportsService', () => {
     expect((await service.list('member-1')).total).toBe(2);
   });
 
-  it('PS-08: the run id is kept as given, and the list filters by it', async () => {
-    const service = build().service;
+  it('PS-08: a verified owned run id is kept, and the list filters by it', async () => {
+    const { service, runs } = build();
+    await recordRun(runs, 'run-abc');
 
     const stored = await service.submit('member-1', {
       placeId: 'p001',
@@ -337,31 +350,30 @@ describe('ProblemReportsService', () => {
       createdAt: new Date(),
     });
 
-    const report = await service.submit('member-1', {
-      placeId: 'p001',
-      category: 'closed',
-      detail: 'Trỏ tới run của người khác.',
-      runId: 'run-2',
-    });
-
+    // T-A8: the association itself is refused at submit; nothing persists.
     await expect(
-      service.runLog('member-1', report.report.id),
-    ).rejects.toMatchObject({ status: 404, code: 'RUN_LOG_NOT_FOUND' });
+      service.submit('member-1', {
+        placeId: 'p001',
+        category: 'closed',
+        detail: 'Trỏ tới run của người khác.',
+        runId: 'run-2',
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_NOT_FOUND' });
+    expect((await service.list('member-1')).total).toBe(0);
   });
 
   it('PS-14: an unrecorded run id is refused like one owned by someone else', async () => {
     const { service } = build();
 
-    const report = await service.submit('member-1', {
-      placeId: 'p001',
-      category: 'closed',
-      detail: 'Run không tồn tại.',
-      runId: 'run-never-recorded',
-    });
-
     await expect(
-      service.runLog('member-1', report.report.id),
-    ).rejects.toMatchObject({ status: 404, code: 'RUN_LOG_NOT_FOUND' });
+      service.submit('member-1', {
+        placeId: 'p001',
+        category: 'closed',
+        detail: 'Run không tồn tại.',
+        runId: 'run-never-recorded',
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_NOT_FOUND' });
+    expect((await service.list('member-1')).total).toBe(0);
   });
 
   it('PS-15: the safe view carries no prompt, model output or member identity', async () => {
@@ -399,5 +411,19 @@ describe('ProblemReportsService', () => {
     expect(serialized).not.toContain('promptTokens');
     expect(serialized).not.toContain('attributes');
     expect(serialized).not.toContain('Kiểm tra dữ liệu an toàn.');
+  });
+
+  it('PS-16/T-A8: a fabricated run id is refused at submit and persists nothing', async () => {
+    const { service } = build();
+
+    await expect(
+      service.submit('member-1', {
+        placeId: 'p001',
+        category: 'closed',
+        detail: 'Run bịa.',
+        runId: 'run-fabricated',
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'RUN_NOT_FOUND' });
+    expect((await service.list('member-1')).total).toBe(0);
   });
 });

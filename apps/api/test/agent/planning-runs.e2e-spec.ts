@@ -12,35 +12,51 @@ import type {
   ModelRequest,
   ModelResponse,
 } from '../../src/agent/port/model-provider.js';
+import {
+  COLLECTION_DISALLOWED_TOOL_NAMES,
+  COLLECTION_TOOL_NAMES,
+} from '../../src/agent/collection/collection-tools.js';
 import { SEVEN_TOOL_NAMES } from '../../src/agent/tools/registry.js';
 import type { InMemoryGroupStore } from '../../src/groups/in-memory-group.store.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { registerUser } from '../support/register-user.js';
+import {
+  collectionModelResponses,
+  collectionResponseJson,
+} from '../support/collection-model-fixture.js';
 import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
 import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import { testPlace } from '../support/rule-sources.js';
 
 const DATE = '2026-12-14';
 
-const validDraft = JSON.stringify({
-  days: [
-    {
-      date: DATE,
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: `${DATE}T09:00:00+07:00`,
-          endAt: `${DATE}T10:00:00+07:00`,
-          selectedItems: [
-            { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
-          ],
-        },
-      ],
-    },
-  ],
-});
+let keySeq = 0;
+
+/** A distinct deterministic key for each independent logical operation. */
+const nextKey = (): string => `e2e-planning-${++keySeq}`;
+
+const COLLECTION_PLACE_IDS = [
+  'p001',
+  'p002',
+  'p003',
+  'p004',
+  'p005',
+  'p006',
+  'p007',
+  'p008',
+] as const;
+
+/**
+ * A valid collection-stage response: 8 tool-grounded, eligible candidates with
+ * exact active-alias score/reasoning coverage. No schedule keys (`days`,
+ * `stops`, ...) are allowed in this stage (`collection-response.ts`).
+ * Stage 1 responses must also be grounded in an observed `search_places` tool
+ * result, so the fake model emits `collectionModelResponses` before returning
+ * this payload.
+ */
+const validCollection = collectionResponseJson(['me']);
 
 /** The planning intent every request needs, on top of its own fields. */
 const intent = {
@@ -57,22 +73,37 @@ describe('POST /api/v1/planning-runs', () => {
   let groups: InMemoryGroupStore;
   let script: ModelResponse[];
   let modelRequests: ModelRequest[];
+  let defaultTurn: number;
 
   beforeAll(async () => {
     script = [];
     modelRequests = [];
+    defaultTurn = 0;
 
     const fake: ModelProvider = {
       id: 'fake-model',
       complete: async (request_) => {
         modelRequests.push(request_);
-
-        return script.shift() ?? { kind: 'final', content: validDraft };
+        // Default to a two-turn grounded collection exchange unless the test
+        // supplies an explicit script; Stage 1 requires an observed
+        // search_places tool result before any candidate response.
+        const fallback = collectionModelResponses(['me']);
+        return script.shift() ?? fallback[Math.min(defaultTurn++, 1)];
       },
     };
 
     const created = await createAuthTestApp({
-      overrides: [{ token: AGENT_MODEL, value: fake }],
+      // PostgreSQL is unavailable in this harness; use eligible in-memory
+      // places so the real collection validator can ground all 8 candidates.
+      overrides: [
+        { token: AGENT_MODEL, value: fake },
+        {
+          token: PLACE_REPOSITORY,
+          value: new InMemoryPlaceRepository(
+            COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+          ),
+        },
+      ],
     });
 
     app = created.app;
@@ -87,6 +118,7 @@ describe('POST /api/v1/planning-runs', () => {
   beforeEach(() => {
     script = [];
     modelRequests = [];
+    defaultTurn = 0;
   });
 
   async function token(): Promise<string> {
@@ -98,30 +130,47 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-01: an unauthenticated request is rejected', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .send(intent);
 
     expect(response.status).toBe(401);
   });
 
-  it('EP-02: a valid request returns a private draft, never a false completion', async () => {
+  it('EP-02: a valid request returns a private candidate draft, never a false completion', async () => {
+    // Collection provenance is built only from observed successful tool
+    // results, so the model must actually call search_places before returning
+    // its grounded candidate list.
+    script = [...collectionModelResponses(['me'])];
+
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
     expect(response.status).toBe(201);
+    // The real collection validator ran: 8 tool-grounded candidates with
+    // provenance and eligibility, never a fabricated schedule.
     expect(response.body.draft).toBeTruthy();
-    // The draft validator runs the real rules; the reference data has no
-    // opening hours for this fixture place, so the run reports its warnings
-    // instead of claiming completion.
-    expect(response.body.status).not.toBe('completed');
-    expect(response.body.validated).toBe(false);
-    expect(response.body.warnings.length).toBeGreaterThan(0);
+    expect(response.body.draft.candidates).toHaveLength(
+      COLLECTION_PLACE_IDS.length,
+    );
+    expect(response.body.draft.provenance).toBeTruthy();
+    expect(
+      response.body.draft.provenance.p001.references.length,
+    ).toBeGreaterThan(0);
+    expect(response.body.draft.eligibilityByPlace.p001).toBe(true);
+    expect(response.body.status).toBe('completed');
+    expect(response.body.validated).toBe(true);
+    expect(response.body.warnings).toEqual([]);
+    expect(response.body.draft).not.toHaveProperty('days');
+    expect(response.body.draft).not.toHaveProperty('stops');
   });
 
   it('EP-03: the session user reaches the tool context, not a body field', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, userId: 'someone-else' });
 
@@ -134,6 +183,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(withoutPrompt);
 
@@ -144,6 +194,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-05: an invalid date is rejected', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, date: '2026-02-30' });
 
@@ -154,6 +205,7 @@ describe('POST /api/v1/planning-runs', () => {
   it('EP-06: a group the caller does not belong to is a 404', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send({ ...intent, groupId: '00000000-0000-4000-8000-000000000000' });
 
@@ -161,9 +213,22 @@ describe('POST /api/v1/planning-runs', () => {
     expect(response.body.code).toBe('GROUP_NOT_FOUND');
   });
 
-  it('EP-07: the seven-tool registry is complete and the model sees exactly them', async () => {
+  it('EP-07: the global seven-tool registry is complete while collection exposes only its allowed four', async () => {
+    expect([...SEVEN_TOOL_NAMES].sort()).toEqual(
+      [
+        'compute_cost',
+        'get_menu',
+        'get_profile',
+        'get_travel_time',
+        'get_weather',
+        'search_places',
+        'validate_plan',
+      ].sort(),
+    );
+
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -171,7 +236,11 @@ describe('POST /api/v1/planning-runs', () => {
       .map((tool) => tool.name)
       .sort();
 
-    expect(names).toEqual([...SEVEN_TOOL_NAMES].sort());
+    expect(names).toEqual([...COLLECTION_TOOL_NAMES].sort());
+    expect(names).not.toEqual([...SEVEN_TOOL_NAMES].sort());
+    for (const disallowed of COLLECTION_DISALLOWED_TOOL_NAMES) {
+      expect(names).not.toContain(disallowed);
+    }
   });
 
   it('EP-08: a provider failure is never a successful plan', async () => {
@@ -181,16 +250,20 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
     expect(response.status).toBe(502);
     expect(response.body.code).toBe('AGENT_RUN_FAILED');
+    expect(response.body.draft).toBeUndefined();
+    expect(JSON.stringify(response.body)).not.toContain('Gemini');
   });
 
   it('EP-09: no provider secret appears in the response', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -205,6 +278,7 @@ describe('POST /api/v1/planning-runs', () => {
     // Nothing is persisted, so there is no retrieval route for anyone.
     const first = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', await token())
       .send(intent);
 
@@ -222,6 +296,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send(intent);
 
@@ -244,14 +319,25 @@ describe('POST /api/v1/planning-runs', () => {
     process.env.AGENT_RUN_LOG_PATH = logPath;
 
     // The sink path is read when the module is built, so this needs its own app.
+    let logTurn = 0;
     const created = await createAuthTestApp({
       overrides: [
         {
           token: AGENT_MODEL,
           value: {
             id: 'fake-model',
-            complete: async () => ({ kind: 'final', content: validDraft }),
+            complete: async (request_) => {
+              modelRequests.push(request_);
+              const fallback = collectionModelResponses(['me']);
+              return fallback[Math.min(logTurn++, 1)];
+            },
           } satisfies ModelProvider,
+        },
+        {
+          token: PLACE_REPOSITORY,
+          value: new InMemoryPlaceRepository(
+            COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+          ),
         },
       ],
     });
@@ -262,6 +348,7 @@ describe('POST /api/v1/planning-runs', () => {
 
       const response = await request(created.app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', auth.bearer)
         .send(intent);
 
@@ -323,11 +410,12 @@ describe('POST /api/v1/planning-runs', () => {
           },
         ],
       },
-      { kind: 'final', content: validDraft },
+      ...collectionModelResponses(['me', 'm1']),
     ];
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({
         ...intent,
@@ -345,7 +433,12 @@ describe('POST /api/v1/planning-runs', () => {
       .find((message) => message.role === 'tool');
 
     expect(toolMessage?.content).toMatch(/INVALID_ARGUMENTS/);
-    expect(toolMessage?.content).toMatch(/Unknown argument/);
+    expect(toolMessage?.content).toMatch(/not allowed in the collection stage/);
+    // The smuggled identity/role/budget/window/start values never appear in
+    // the tool's response, and the run itself still completes normally.
+    expect(toolMessage?.content).not.toContain('someone-else');
+    expect(toolMessage?.content).not.toContain('999999999');
+    expect(response.body.runId).toBeTruthy();
   });
 
   it('EP-13: a body cannot raise the group budget or the member cap', async () => {
@@ -364,6 +457,7 @@ describe('POST /api/v1/planning-runs', () => {
     ]) {
       const response = await request(app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', caller.bearer)
         .send({ ...intent, groupId: group.id, ...field });
 
@@ -388,6 +482,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', stranger.bearer)
       .send({ ...intent, groupId: group.id });
 
@@ -409,6 +504,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', member.bearer)
       .send({ ...intent, groupId: group.id });
 
@@ -417,13 +513,13 @@ describe('POST /api/v1/planning-runs', () => {
   });
 
   /**
-   * The trusted values really reach the rules.
-   *
-   * The model calls validate_plan for one stop, and the answer is checked for
-   * the violation only the real context can produce: the requested window
-   * (V2/OUTSIDE_REQUEST) and the starting point's first leg (V3/TRAVEL_TIME).
+   * The requested window and starting point are server-owned context. In the
+   * collection stage `validate_plan` is forbidden before argument parsing, so
+   * this HTTP boundary must prove the prohibition; report-window/start-point
+   * propagation into the rules is covered at the supported boundaries by
+   * EP-17 (prompt context) and the rule/dispatcher tests.
    */
-  it('EP-16: the requested hours and starting point reach validate_plan', async () => {
+  it('EP-16: requested hours and starting point stay server-owned and validate_plan is forbidden in collection', async () => {
     // This harness boots without a database, so the place data is an
     // in-memory fixture: the production place repository is PostgreSQL.
     // Everything else on the path (context builder, loop, registry, rules)
@@ -437,7 +533,9 @@ describe('POST /api/v1/planning-runs', () => {
             complete: async (request_: ModelRequest) => {
               modelRequests.push(request_);
 
-              return script.shift() ?? { kind: 'final', content: validDraft };
+              return (
+                script.shift() ?? { kind: 'final', content: validCollection }
+              );
             },
           } satisfies ModelProvider,
         },
@@ -484,11 +582,12 @@ describe('POST /api/v1/planning-runs', () => {
             },
           ],
         },
-        { kind: 'final', content: validDraft },
+        ...collectionModelResponses(['me']),
       ];
 
       await request(withPlaces.app.getHttpServer())
         .post('/api/v1/planning-runs')
+        .set('Idempotency-Key', nextKey())
         .set('Authorization', caller.bearer)
         .send({
           ...intent,
@@ -502,15 +601,22 @@ describe('POST /api/v1/planning-runs', () => {
         .flatMap((entry) => entry.messages)
         .find((message) => message.role === 'tool');
 
-      // V2: the stop is outside the request's own window, and it names it.
-      expect(toolMessage?.content).toContain('OUTSIDE_REQUEST');
-      expect(toolMessage?.content).toContain('12:00-17:00');
-      // V3: there is exactly one stop, so the only leg that can be checked is
-      // the first one, from the starting point. It is reported as unknown,
-      // which only happens when a starting point reached the rules: with no
-      // starting point the first leg is skipped and no TRAVEL_TIME appears.
-      expect(toolMessage?.content).toContain('TRAVEL_TIME');
-      expect(toolMessage?.content).toContain('"stop":1');
+      // The collection stage rejects disallowed tools before parsing any
+      // arguments, so no smuggled window or starting point can reach them.
+      expect(toolMessage?.content).toBe(
+        JSON.stringify({
+          ok: false,
+          code: 'INVALID_ARGUMENTS',
+          message:
+            'Tool "validate_plan" is not allowed in the collection stage.',
+        }),
+      );
+      // The server-owned request context still reaches the model prompt.
+      const prompt = JSON.stringify(modelRequests[0]?.messages ?? []);
+
+      expect(prompt).toContain('12:00');
+      expect(prompt).toContain('17:00');
+      expect(prompt).toContain('start-not-in-matrix');
     } finally {
       await withPlaces.close();
     }
@@ -521,6 +627,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({ ...intent, hoursFrom: '10:30', hoursTo: '16:45' });
 
@@ -539,6 +646,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send(intent);
 
@@ -561,6 +669,7 @@ describe('POST /api/v1/planning-runs', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
+      .set('Idempotency-Key', nextKey())
       .set('Authorization', caller.bearer)
       .send({ ...intent, groupId: group.id });
 

@@ -177,7 +177,39 @@ export function limitSummary(limitReached: string | null): string | null {
       return "Agent đã dùng hết 12 lượt gọi công cụ.";
     case "REPAIR_ROUNDS":
       return "Agent đã dùng hết 2 vòng sửa lỗi.";
+    case "SPEND_CAP":
+      return "Agent đã đạt tới giới hạn chi phí của lần chạy.";
     default:
       return null;
   }
+}
+
+/**
+ * The red limit-stop treatment of the planning form, shared by the component
+ * and its regression tests.
+ *
+ * `error` is the existing red `Alert` tone: PA#6 F4 asks for a red warning when
+ * a limit stops the run, distinct from the amber tone of ordinary warnings.
+ * The limit reason is written in text as well as carried by colour, so screen
+ * readers and colour-blind users get the same information.
+ */
+export function limitAlertView(state: PlanFormState): {
+  readonly title: string;
+  readonly reason: string | null;
+  readonly warnings: readonly string[];
+} | null {
+  const reason = limitSummary(state.limitReached);
+
+  if (reason === null && state.warnings.length === 0) {
+    return null;
+  }
+
+  return {
+    title:
+      reason !== null
+        ? "Agent đã dừng vì chạm giới hạn — bản nháp tốt nhất được giữ lại"
+        : "Agent chưa hoàn tất lịch trình",
+    reason,
+    warnings: state.warnings,
+  };
 }

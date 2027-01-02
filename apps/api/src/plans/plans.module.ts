@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { join } from 'node:path';
 
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthenticationGuard } from '../auth/authentication.guard.js';
@@ -15,6 +14,7 @@ import type { PlaceRepository } from '../places/repositories/place.repository.js
 import type { MenuItemRepository } from '../places/repositories/place.repository.js';
 import { PrismaClientProvider } from '../places/repositories/prisma-client.js';
 import { createReferenceDataLoader } from '../agent/http/reference-data.js';
+import { defaultReferenceDataDir } from '../agent/http/reference-data-path.js';
 import { travelMinutes as lookupTravelMinutes } from '../agent/domain/travel-matrix.js';
 import { rainAt as lookupRain } from '../agent/domain/weather.js';
 import { PlansController } from './plans.controller.js';
@@ -66,18 +66,6 @@ import type { PlanRuleSources } from './domain/plan-validator.js';
 import { PlanDraftService } from './plan-draft.service.js';
 import { USER_REPOSITORY } from '../auth/users/user.repository.js';
 import type { UserDirectory } from '../auth/users/user-directory.js';
-
-/**
- * The trusted sources the M6 rules read at Save.
- *
- * The same repositories and reference files the agent tools use: places from
- * `PLACE_REPOSITORY`, travel time and weather from `data/*.json`. A missing
- * matrix entry or a missing rain hour answers `null`, which the rules report
- * as a violation rather than treating as zero.
- */
-function defaultDataDir(): string {
-  return process.env.DATA_DIR ?? join(process.cwd(), '..', '..', 'data');
-}
 
 @Module({
   imports: [
@@ -182,7 +170,9 @@ function defaultDataDir(): string {
     {
       provide: PLAN_RULE_SOURCES,
       useFactory: (places: PlaceRepository): PlanRuleSources => {
-        const referenceData = createReferenceDataLoader(defaultDataDir());
+        const referenceData = createReferenceDataLoader(
+          defaultReferenceDataDir(),
+        );
 
         return {
           findPlace: (placeId) => places.findById(placeId),

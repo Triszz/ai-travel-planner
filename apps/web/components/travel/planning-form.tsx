@@ -14,10 +14,11 @@ import { PLANNING_TIMEOUT_SECONDS } from "../../lib/constants";
 import type { GroupChoice } from "../../lib/group-selection";
 import {
   initialPlanFormState,
-  limitSummary,
+  limitAlertView,
   validatePlanForm,
 } from "../../lib/plan-form";
 import type { PlanField, PlanFormState } from "../../lib/plan-form";
+import { newPlanningIdempotencyKey } from "../../lib/api";
 
 /**
  * The planning form.
@@ -83,6 +84,14 @@ export function PlanningForm({
    * and they can take very different amounts of time.
    */
   const [pendingIntent, setPendingIntent] = useState<"run" | "confirm">("run");
+  /**
+   * The `Idempotency-Key` of the current run submit. A new key is minted when
+   * the user starts a new logical planning operation; rerenders and transport
+   * retries of that same submitted key never regenerate it.
+   */
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
+    newPlanningIdempotencyKey(),
+  );
 
   /**
    * Stops the submit when a field is invalid.
@@ -93,12 +102,18 @@ export function PlanningForm({
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     const data = new FormData(event.currentTarget);
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
-
-    setPendingIntent(
+    const isRun = !(
       submitter instanceof HTMLButtonElement && submitter.value === "confirm"
-        ? "confirm"
-        : "run",
     );
+
+    setPendingIntent(isRun ? "run" : "confirm");
+    if (isRun) {
+      // Fresh key for a new logical operation, captured in the submitted
+      // FormData. Any transport retry of this same submission reuses it.
+      const key = newPlanningIdempotencyKey();
+      setIdempotencyKey(key);
+      data.set("idempotencyKey", key);
+    }
 
     const errors = validatePlanForm(
       {
@@ -145,6 +160,14 @@ export function PlanningForm({
           */}
           <input type="hidden" name="requestId" value={requestId} />
           <input type="hidden" name="mode" value={mode} />
+          {/*
+            One key per logical planning operation. `onSubmit` mints a fresh
+            key for each run intent and keeps it in this hidden field, so a
+            transport retry of the same submitted FormData reuses the exact
+            same key while a new submit gets a distinct key. The confirm
+            intent does not run the agent and never uses the key.
+          */}
+          <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
           <Field
             label="Bạn muốn đi đâu, làm gì?"
             hint="Tối đa 2000 ký tự."
@@ -334,7 +357,7 @@ function Waiting({ intent }: { intent: "run" | "confirm" }) {
   );
 }
 
-/** The general error, and the agent's warnings with their limit. */
+/** The general error, the red limit stop, and the agent's amber warnings. */
 function Errors({
   state,
   waiting,
@@ -342,7 +365,7 @@ function Errors({
   state: PlanFormState;
   waiting: boolean;
 }) {
-  const limit = limitSummary(state.limitReached);
+  const banner = limitAlertView(state);
 
   // While a request runs, the waiting panel speaks for the page: an old
   // banner above it would describe a previous attempt.
@@ -350,7 +373,7 @@ function Errors({
     return null;
   }
 
-  if (state.error === null && state.warnings.length === 0 && limit === null) {
+  if (state.error === null && banner === null) {
     return null;
   }
 
@@ -362,12 +385,17 @@ function Errors({
         </Alert>
       )}
 
-      {(state.warnings.length > 0 || limit !== null) && (
-        <Alert tone="warning" title="Agent chưa hoàn tất lịch trình">
-          {limit !== null && <p>{limit}</p>}
-          {state.warnings.length > 0 && (
+      {banner !== null && (
+        <Alert
+          tone={banner.reason !== null ? "error" : "warning"}
+          title={banner.title}
+        >
+          {banner.reason !== null && (
+            <p className="font-semibold">{banner.reason}</p>
+          )}
+          {banner.warnings.length > 0 && (
             <ul className="ml-4 list-disc">
-              {state.warnings.map((warning) => (
+              {banner.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
             </ul>
