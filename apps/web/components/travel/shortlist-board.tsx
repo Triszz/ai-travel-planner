@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState } from "react";
+import { useActionState, useState, useTransition } from "react";
 
 import {
   confirmBlocker,
@@ -252,8 +252,12 @@ function ScheduleStep({
 
 function Feedback({ state }: { state: ShortlistActionState }) {
   const router = useRouter();
+  const [reloading, startReload] = useTransition();
+  // The answer the user already reloaded for. Every action returns a new
+  // object, so a later error is shown even when its text is the same.
+  const [dismissed, setDismissed] = useState<ShortlistActionState | null>(null);
 
-  if (state.error === null) {
+  if (state.error === null || state === dismissed) {
     return null;
   }
 
@@ -265,7 +269,14 @@ function Feedback({ state }: { state: ShortlistActionState }) {
           size="sm"
           variant="secondary"
           className="mt-2"
-          onClick={() => router.refresh()}
+          disabled={reloading}
+          onClick={() =>
+            // One transition, so the message leaves with the stale rows.
+            startReload(() => {
+              router.refresh();
+              setDismissed(state);
+            })
+          }
         >
           Tải trạng thái mới nhất
         </Button>
