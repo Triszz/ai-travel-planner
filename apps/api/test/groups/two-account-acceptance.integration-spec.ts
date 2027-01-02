@@ -431,21 +431,33 @@ describe.skipIf(prisma === null)(
 
       // The backend read the group and its members from PostgreSQL for each
       // run: the get_profile tool answer carries the persisted total and the
-      // caller's own persisted cap, and no user id or email reaches the model.
+      // caller's own persisted cap, while search_places answers carry only
+      // place summaries. No user id or email reaches the model.
       expect(modelRequests.length).toBeGreaterThanOrEqual(2);
 
-      const toolAnswers = modelRequests
+      const toolMessages = modelRequests
         .flatMap((entry) => entry.messages)
-        .filter((message) => message.role === 'tool')
+        .filter((message) => message.role === 'tool');
+      const profileAnswers = toolMessages
+        .filter((message) => message.toolName === 'get_profile')
+        .map((message) => message.content);
+      const placeAnswers = toolMessages
+        .filter((message) => message.toolName === 'search_places')
         .map((message) => message.content);
 
-      expect(toolAnswers.length).toBeGreaterThanOrEqual(2);
-      expect(toolAnswers.every((answer) => answer.includes('3000000'))).toBe(
+      expect(profileAnswers).toHaveLength(2);
+      expect(placeAnswers).toHaveLength(2);
+      expect(profileAnswers.every((answer) => answer.includes('3000000'))).toBe(
         true,
       );
       expect(
-        toolAnswers.every((answer) => answer.includes('"budgetKind":"group"')),
+        profileAnswers.every((answer) =>
+          answer.includes('"budgetKind":"group"'),
+        ),
       ).toBe(true);
+      expect(placeAnswers.every((answer) => answer.includes('"items":'))).toBe(
+        true,
+      );
 
       // The prompt the model receives names the trip, never the caller: no
       // user id and no email. (The get_profile answer does echo the caller's
