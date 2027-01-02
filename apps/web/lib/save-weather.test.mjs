@@ -42,6 +42,10 @@ describe("rule sentences at Save", () => {
   it("SR-02: a non-candidate place is not blamed on its hours alone", () => {
     assert.match(sentence("PLACE_NOT_CANDIDATE"), /giờ mở cửa, giá vé hoặc/);
   });
+
+  it("SR-03: a stop outside the request names both the date and the hours", () => {
+    assert.match(sentence("OUTSIDE_REQUEST"), /ngoài ngày hoặc khung giờ/);
+  });
 });
 
 describe("weather at Save", () => {
