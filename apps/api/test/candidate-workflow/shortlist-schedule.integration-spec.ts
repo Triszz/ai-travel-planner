@@ -19,6 +19,7 @@ import {
   CANDIDATE_SHORTLIST_REPOSITORY,
   IDEMPOTENCY_REPOSITORY,
 } from '../../src/candidate-workflow/repositories/repository.tokens.js';
+import { CLOCK } from '../../src/common/clock.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { createPrismaClient } from '../../src/places/repositories/prisma-client.js';
@@ -33,6 +34,7 @@ import {
 } from '../../src/plans/repositories/repository.tokens.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { registerUser, type RegisteredUser } from '../support/register-user.js';
+import { TestClock } from '../support/test-clock.js';
 import { testPlace } from '../support/rule-sources.js';
 
 /**
@@ -150,6 +152,10 @@ describe.skipIf(prisma === null)(
       const created = await createAuthTestApp({
         overrides: [
           { token: AGENT_MODEL, value: model },
+          {
+            token: CLOCK,
+            value: new TestClock(new Date('2026-12-14T08:00:00+07:00')),
+          },
           {
             token: PLACE_REPOSITORY,
             value: new InMemoryPlaceRepository(places),

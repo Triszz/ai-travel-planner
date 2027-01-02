@@ -20,6 +20,7 @@ import {
   CANDIDATE_SHORTLIST_REPOSITORY,
   IDEMPOTENCY_REPOSITORY,
 } from '../../src/candidate-workflow/repositories/repository.tokens.js';
+import { CLOCK } from '../../src/common/clock.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { PRICED_ITEM_PROVIDER } from '../../src/plans/domain/priced-item-provider.js';
@@ -39,6 +40,7 @@ import {
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { MirroredShortlists } from '../support/create-test-app.js';
 import { registerUser, type RegisteredUser } from '../support/register-user.js';
+import { TestClock } from '../support/test-clock.js';
 import { createTestRuleSources, testPlace } from '../support/rule-sources.js';
 
 /**
@@ -126,6 +128,10 @@ describe('F5 group shortlist through to Save', () => {
     const created = await createAuthTestApp({
       overrides: [
         { token: AGENT_MODEL, value: model },
+        {
+          token: CLOCK,
+          value: new TestClock(new Date(`${DATE}T08:00:00+07:00`)),
+        },
         { token: PLACE_REPOSITORY, value: new InMemoryPlaceRepository(places) },
         { token: PLAN_RULE_SOURCES, value: createTestRuleSources({ places }) },
         {

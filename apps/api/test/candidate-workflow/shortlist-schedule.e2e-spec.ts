@@ -19,6 +19,7 @@ import {
   CANDIDATE_SHORTLIST_REPOSITORY,
   IDEMPOTENCY_REPOSITORY,
 } from '../../src/candidate-workflow/repositories/repository.tokens.js';
+import { CLOCK } from '../../src/common/clock.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { InMemoryPlanRevisionRepository } from '../../src/plans/repositories/in-memory/in-memory-plan-revision.repository.js';
@@ -45,17 +46,17 @@ const placeIds = Array.from(
 );
 const selected = placeIds.slice(0, 9);
 
-const plan = (placeId: string): ModelResponse => ({
+const plan = (placeId: string, date = '2026-12-14'): ModelResponse => ({
   kind: 'final',
   content: JSON.stringify({
     days: [
       {
-        date: '2026-12-14',
+        date,
         stops: [
           {
             placeId,
-            startAt: '2026-12-14T11:00:00+07:00',
-            endAt: '2026-12-14T12:00:00+07:00',
+            startAt: `${date}T11:00:00+07:00`,
+            endAt: `${date}T12:00:00+07:00`,
             selectedItems: [
               { itemId: `${placeId}-item`, quantity: 1, memberIds: ['me'] },
             ],
@@ -93,8 +94,10 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
   let modelCalls: number;
   let lastPrompt: string;
   let runId: string;
+  let now: Date;
 
   beforeEach(async () => {
+    now = new Date('2026-12-14T08:00:00+07:00');
     modelCalls = 0;
     respond = collection;
     plans = new InMemoryStore();
@@ -112,6 +115,7 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
     const created = await createAuthTestApp({
       overrides: [
         { token: AGENT_MODEL, value: model },
+        { token: CLOCK, value: { now: () => now } },
         {
           token: PLACE_REPOSITORY,
           value: new InMemoryPlaceRepository(
@@ -379,6 +383,60 @@ describe('F5 /api/v1/planning-runs/:runId/schedule', () => {
     expect(res.body.code).toBe('SHORTLIST_STATE_CONFLICT');
     expect(modelCalls).toBe(0);
     expect(status()).toBe('CONFIRMED');
+  });
+
+  describe('forecast anchor', () => {
+    // data/weather.json has no entry for this date.
+    const TRIP = '2027-01-20';
+
+    beforeEach(async () => {
+      await confirm();
+      const row = [...store.shortlists.values()][0]!;
+      store.shortlists.set(row.id, {
+        ...row,
+        planningInput: { ...row.planningInput!, date: TRIP },
+      });
+      respond = () => plan('p002', TRIP);
+    });
+
+    it('counts the 7 days from the Vietnam date of the attempt', async () => {
+      // 23:59:59 on 13 January in Vietnam: the trip is day 8, so no forecast
+      // exists yet and the rain rule does not apply.
+      now = new Date('2027-01-13T16:59:59Z');
+      await generate().expect(201);
+    });
+
+    it('refuses day 7 when the weather data is missing', async () => {
+      // One second later it is 14 January in Vietnam: the trip is day 7.
+      now = new Date('2027-01-13T17:00:00Z');
+      const res = await generate();
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('SCHEDULE_GENERATION_FAILED');
+      expect(lastPrompt).toContain(`No weather data for ${TRIP}`);
+      expect(plans.plans.size).toBe(0);
+    });
+
+    it('refuses a trip date that has passed before any model call', async () => {
+      now = new Date('2027-01-20T17:00:00Z');
+      const res = await generate();
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('SHORTLIST_STATE_CONFLICT');
+      expect(modelCalls).toBe(0);
+      expect(status()).toBe('CONFIRMED');
+      expect(store.idempotency.size).toBe(1);
+    });
+
+    it('still replays a generated schedule after the trip date', async () => {
+      now = new Date('2027-01-10T05:00:00Z');
+      const first = await generate().expect(201);
+      now = new Date('2027-02-01T05:00:00Z');
+      const replay = await generate().expect(201);
+
+      expect(replay.headers['idempotency-replayed']).toBe('true');
+      expect(replay.body.planId).toBe(first.body.planId);
+    });
   });
 
   it('validates the request before any work', async () => {
