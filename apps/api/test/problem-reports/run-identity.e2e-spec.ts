@@ -3,10 +3,12 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { AGENT_MODEL } from '../../src/agent/http/agent.module.js';
-import type { ModelProvider } from '../../src/agent/port/model-provider.js';
+import type {
+  ModelProvider,
+  ModelResponse,
+} from '../../src/agent/port/model-provider.js';
 import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory/in-memory-place.repository.js';
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
-import type { PlaceWithMenu } from '../../src/places/repositories/place.repository.js';
 import { InMemoryProblemReportRepository } from '../../src/problem-reports/in-memory-problem-report.repository.js';
 import { PROBLEM_REPORT_REPOSITORY } from '../../src/problem-reports/problem-report.repository.js';
 import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
@@ -19,6 +21,8 @@ import type {
 import type { MetricEvent } from '../../src/observability/metrics.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { registerUser } from '../support/register-user.js';
+import { collectionModelResponses } from '../support/collection-model-fixture.js';
+import { testPlace } from '../support/rule-sources.js';
 
 /**
  * T-A8 (B-F9-001): server-bound run identity.
@@ -47,53 +51,23 @@ let keySeq = 0;
 /** A distinct deterministic key for each independent logical operation. */
 const nextKey = (): string => `e2e-run-identity-${++keySeq}`;
 
-const validDraft = JSON.stringify({
-  days: [
-    {
-      date: DATE,
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: `${DATE}T09:00:00+07:00`,
-          endAt: `${DATE}T10:00:00+07:00`,
-          selectedItems: [
-            { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
-          ],
-        },
-      ],
-    },
-  ],
-});
-
-function buildPlace(id: string): PlaceWithMenu {
-  return {
-    id,
-    name: `Place ${id}`,
-    nameEn: null,
-    category: 'museum',
-    categoryVi: 'Bảo tàng',
-    district: 'Quận 1',
-    address: '1 Street',
-    lat: 10.7,
-    lon: 106.7,
-    coordPrecision: 'poi',
-    description: 'A test place',
-    indoorOutdoor: 'indoor',
-    ticketPriceVnd: 0,
-    priceLevel: 1,
-    typicalDurationMin: 60,
-    openingHours: null,
-    openingHoursNote: null,
-    interests: [],
-    sources: [],
-    menuItems: [],
-  };
-}
+const COLLECTION_PLACE_IDS = [
+  'p001',
+  'p002',
+  'p003',
+  'p004',
+  'p005',
+  'p006',
+  'p007',
+  'p008',
+] as const;
 
 describe('T-A8 run identity: server-owned runId and report association', () => {
   let app: INestApplication;
   let close: () => Promise<void>;
   let runs: InMemoryPlanningRunRepository;
+  // Scripted grounded collection responses for each startRun call.
+  let script: ModelResponse[] = [];
   // Set once user A has a recorded run; the fake telemetry stream then
   // carries that run's events, exactly as the agent loop would emit them.
   let ownedRunId = '';
@@ -139,7 +113,7 @@ describe('T-A8 run identity: server-owned runId and report association', () => {
     runs = new InMemoryPlanningRunRepository();
     const fakeModel: ModelProvider = {
       id: 'fake-model',
-      complete: async () => ({ kind: 'final', content: validDraft }),
+      complete: async () => script.shift() ?? { kind: 'final', content: '{}' },
     };
 
     const created = await createAuthTestApp({
@@ -147,7 +121,9 @@ describe('T-A8 run identity: server-owned runId and report association', () => {
         { token: AGENT_MODEL, value: fakeModel },
         {
           token: PLACE_REPOSITORY,
-          value: new InMemoryPlaceRepository([buildPlace('p001')]),
+          value: new InMemoryPlaceRepository(
+            COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+          ),
         },
         {
           token: PROBLEM_REPORT_REPOSITORY,
@@ -170,12 +146,14 @@ describe('T-A8 run identity: server-owned runId and report association', () => {
 
   const http = () => request(app.getHttpServer());
 
-  const startRun = (bearer: string, extra: Record<string, unknown> = {}) =>
-    http()
+  const startRun = (bearer: string, extra: Record<string, unknown> = {}) => {
+    script = [...collectionModelResponses(['me'])];
+    return http()
       .post('/api/v1/planning-runs')
       .set('Authorization', bearer)
       .set('Idempotency-Key', nextKey())
       .send({ ...intent, ...extra });
+  };
 
   const submitReport = (bearer: string, body: Record<string, unknown>) =>
     http()

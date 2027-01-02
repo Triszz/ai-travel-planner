@@ -22,6 +22,10 @@ import { InMemoryPlaceRepository } from '../../src/places/repositories/in-memory
 import { PLACE_REPOSITORY } from '../../src/places/repositories/repository.tokens.js';
 import { createAuthTestApp } from '../support/create-auth-test-app.js';
 import { registerUser } from '../support/register-user.js';
+import {
+  collectionModelResponses,
+  collectionResponseJson,
+} from '../support/collection-model-fixture.js';
 import { InMemoryPlanningRunRepository } from '../../src/planning-runs/in-memory-planning-run.repository.js';
 import { PLANNING_RUN_REPOSITORY } from '../../src/planning-runs/planning-run.repository.js';
 import { testPlace } from '../support/rule-sources.js';
@@ -32,24 +36,6 @@ let keySeq = 0;
 
 /** A distinct deterministic key for each independent logical operation. */
 const nextKey = (): string => `e2e-planning-${++keySeq}`;
-
-const validDraft = JSON.stringify({
-  days: [
-    {
-      date: DATE,
-      stops: [
-        {
-          placeId: 'p001',
-          startAt: `${DATE}T09:00:00+07:00`,
-          endAt: `${DATE}T10:00:00+07:00`,
-          selectedItems: [
-            { itemId: 'p001-m1', quantity: 1, memberIds: ['u1'] },
-          ],
-        },
-      ],
-    },
-  ],
-});
 
 const COLLECTION_PLACE_IDS = [
   'p001',
@@ -66,14 +52,11 @@ const COLLECTION_PLACE_IDS = [
  * A valid collection-stage response: 8 tool-grounded, eligible candidates with
  * exact active-alias score/reasoning coverage. No schedule keys (`days`,
  * `stops`, ...) are allowed in this stage (`collection-response.ts`).
+ * Stage 1 responses must also be grounded in an observed `search_places` tool
+ * result, so the fake model emits `collectionModelResponses` before returning
+ * this payload.
  */
-const validCollection = JSON.stringify({
-  candidates: COLLECTION_PLACE_IDS.map((placeId) => ({
-    placeId,
-    scores: { me: 8 },
-    reasoning: { me: 'A grounded indoor museum close to the centre.' },
-  })),
-});
+const validCollection = collectionResponseJson(['me']);
 
 /** The planning intent every request needs, on top of its own fields. */
 const intent = {
@@ -90,17 +73,22 @@ describe('POST /api/v1/planning-runs', () => {
   let groups: InMemoryGroupStore;
   let script: ModelResponse[];
   let modelRequests: ModelRequest[];
+  let defaultTurn: number;
 
   beforeAll(async () => {
     script = [];
     modelRequests = [];
+    defaultTurn = 0;
 
     const fake: ModelProvider = {
       id: 'fake-model',
       complete: async (request_) => {
         modelRequests.push(request_);
-
-        return script.shift() ?? { kind: 'final', content: validCollection };
+        // Default to a two-turn grounded collection exchange unless the test
+        // supplies an explicit script; Stage 1 requires an observed
+        // search_places tool result before any candidate response.
+        const fallback = collectionModelResponses(['me']);
+        return script.shift() ?? fallback[Math.min(defaultTurn++, 1)];
       },
     };
 
@@ -130,6 +118,7 @@ describe('POST /api/v1/planning-runs', () => {
   beforeEach(() => {
     script = [];
     modelRequests = [];
+    defaultTurn = 0;
   });
 
   async function token(): Promise<string> {
@@ -151,13 +140,7 @@ describe('POST /api/v1/planning-runs', () => {
     // Collection provenance is built only from observed successful tool
     // results, so the model must actually call search_places before returning
     // its grounded candidate list.
-    script = [
-      {
-        kind: 'tool-calls',
-        calls: [{ id: 'search-1', name: 'search_places', arguments: {} }],
-      },
-      { kind: 'final', content: validCollection },
-    ];
+    script = [...collectionModelResponses(['me'])];
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/planning-runs')
@@ -336,14 +319,25 @@ describe('POST /api/v1/planning-runs', () => {
     process.env.AGENT_RUN_LOG_PATH = logPath;
 
     // The sink path is read when the module is built, so this needs its own app.
+    let logTurn = 0;
     const created = await createAuthTestApp({
       overrides: [
         {
           token: AGENT_MODEL,
           value: {
             id: 'fake-model',
-            complete: async () => ({ kind: 'final', content: validCollection }),
+            complete: async (request_) => {
+              modelRequests.push(request_);
+              const fallback = collectionModelResponses(['me']);
+              return fallback[Math.min(logTurn++, 1)];
+            },
           } satisfies ModelProvider,
+        },
+        {
+          token: PLACE_REPOSITORY,
+          value: new InMemoryPlaceRepository(
+            COLLECTION_PLACE_IDS.map((id) => testPlace(id)),
+          ),
         },
       ],
     });
@@ -416,7 +410,7 @@ describe('POST /api/v1/planning-runs', () => {
           },
         ],
       },
-      { kind: 'final', content: validCollection },
+      ...collectionModelResponses(['me', 'm1']),
     ];
 
     const response = await request(app.getHttpServer())
@@ -588,7 +582,7 @@ describe('POST /api/v1/planning-runs', () => {
             },
           ],
         },
-        { kind: 'final', content: validCollection },
+        ...collectionModelResponses(['me']),
       ];
 
       await request(withPlaces.app.getHttpServer())
