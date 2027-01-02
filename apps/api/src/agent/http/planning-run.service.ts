@@ -21,6 +21,8 @@ import {
   PlanningRunTransactionAbortError,
 } from './planning-run.transaction.js';
 import type { TelemetryRecorder } from '../../observability/recorder.js';
+import { systemClock, type Clock } from '../../common/clock.js';
+import { vietnamDateOf } from '../../plans/domain/schedule-rules.js';
 import type { GroupStore } from '../../groups/group.store.js';
 import type { PlanningRunRepository } from '../../planning-runs/planning-run.repository.js';
 import { PrismaPlanningRunRepository } from '../../planning-runs/prisma-planning-run.repository.js';
@@ -134,6 +136,8 @@ export interface PlanningRunDependencies {
   ) => Promise<T>;
   /** Optional injected wall clock for deterministic lease expiry in tests. */
   readonly now?: () => number;
+  /** Decides the planning date (`asOf`) of a run. */
+  readonly clock?: Clock;
   /** Telemetry for pre-run / initialization outcomes. */
   readonly telemetry?: TelemetryRecorder;
   /**
@@ -172,10 +176,13 @@ function idempotencyProblem(
  * `amountVnd` is set for an individual request with its own amount, and absent
  * otherwise. A group request carries no amount at all, so the group's persisted
  * total is the only budget the rules can see.
+ *
+ * `asOf` is the Vietnam date the planning happens on, never the trip date.
  */
 export function toolContextOf(
   context: TrustedPlanningContext,
   requestId: string,
+  asOf: string,
 ): ToolContext {
   return {
     userId: context.userId,
@@ -184,7 +191,7 @@ export function toolContextOf(
     dates: [...context.dates],
     hours: { from: context.hoursFrom, to: context.hoursTo },
     startingPoint: context.startingPoint,
-    asOf: context.date,
+    asOf,
     ...(context.amountVnd === null ? {} : { amountVnd: context.amountVnd }),
   };
 }
@@ -749,7 +756,11 @@ export class PlanningRunService {
     }
 
     requestId = runId;
-    const context = toolContextOf(trusted, requestId);
+    const context = toolContextOf(
+      trusted,
+      requestId,
+      vietnamDateOf((this.deps.clock ?? systemClock).now().toISOString())!,
+    );
 
     // Recorded before the loop runs, so a run that is reported later can be
     // proved to belong to this member. A failure to record is not ignored:

@@ -7,7 +7,7 @@ import type {
   PricedItemProvider,
 } from '../../domain/priced-item-provider.js';
 import type { Schedule } from '../../domain/schedule.js';
-import type { ValidationContext } from '../../domain/plan-validator.js';
+import type { BudgetContext } from '../../domain/budget-data-provider.js';
 
 import type { PlanRepository } from '../plan.repository.js';
 import type { GroupRepository } from '../group.repository.js';
@@ -23,7 +23,7 @@ export class InMemoryBudgetDataProvider implements BudgetDataProvider {
 
   async loadBudgetInput(
     schedule: Schedule,
-    context: ValidationContext,
+    context: BudgetContext,
   ): Promise<BudgetData> {
     const plan = await this.planRepository.findById(context.planId);
 

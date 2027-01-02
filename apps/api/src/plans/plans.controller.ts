@@ -17,7 +17,10 @@ import { AuthenticationGuard } from '../auth/authentication.guard.js';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
+import { CLOCK, type Clock } from '../common/clock.js';
 import { callerId } from '../groups/caller-id.js';
+import { WeatherProviderError } from '../weather/forecast.js';
+import { vietnamDateOf } from './domain/schedule-rules.js';
 
 import type { PlanRepository } from './repositories/plan.repository.js';
 import type { GroupMemberRepository } from './repositories/group-member.repository.js';
@@ -81,6 +84,7 @@ export class PlansController {
 
     private readonly planDrafts: PlanDraftService,
     @Inject(TELEMETRY_SINK) sink: TelemetrySink,
+    @Inject(CLOCK) private readonly clock: Clock,
   ) {
     this.telemetry = telemetryRecorderFor(sink);
   }
@@ -646,8 +650,9 @@ export class PlansController {
       // Validate the exact revision identified by If-Match.
       //
       // The trip context is the plan's own persisted request intent, so V2
-      // (requested window), V3 (first leg from the starting point) and V5 (the
-      // forecast anchor) judge the revision against the trip it was made for.
+      // (requested window) and V3 (first leg from the starting point) judge
+      // the revision against the trip it was made for. V5 is anchored on the
+      // date of this Save instead: that is the forecast that exists now.
       // It is *not* authorization: the owner, the membership and the budget
       // were re-read from the database above, and are read again below.
       const validationResult = await this.planValidator.validate(
@@ -656,13 +661,13 @@ export class PlansController {
           planId,
           revisionId: revision.id,
           revisionNumber: revision.revisionNumber,
+          asOf: vietnamDateOf(this.clock.now().toISOString())!,
           ...(plan.trip === null || plan.trip === undefined
             ? {}
             : {
                 startingPoint: plan.trip.startingPoint,
                 hoursFrom: plan.trip.hoursFrom,
                 hoursTo: plan.trip.hoursTo,
-                asOf: plan.trip.date,
               }),
         },
       );
@@ -862,6 +867,18 @@ export class PlansController {
               message,
             }),
           ),
+          warnings: validationResult.validation.warnings.map((warning) => ({
+            ...warning,
+          })),
+          weather:
+            validationResult.validation.weather === null
+              ? null
+              : {
+                  ...validationResult.validation.weather,
+                  days: validationResult.validation.weather.days.map((day) => ({
+                    ...day,
+                  })),
+                },
         },
         cost: {
           currency: budget.currency,
@@ -943,6 +960,18 @@ export class PlansController {
         currentRecord.fingerprint === fingerprint
       ) {
         this.store.idempotencyRecords.delete(idempotencyScope);
+      }
+
+      // Thrown, not stored: the same key may be retried once it recovers.
+      if (error instanceof WeatherProviderError) {
+        throw new ProblemDetailsException({
+          status: 503,
+          type: 'weather-provider-unavailable',
+          code: 'WEATHER_PROVIDER_UNAVAILABLE',
+          title: 'Service Unavailable',
+          detail:
+            'The weather forecast is temporarily unavailable, so the plan was not saved. Retry with the same Idempotency-Key.',
+        });
       }
 
       throw error;

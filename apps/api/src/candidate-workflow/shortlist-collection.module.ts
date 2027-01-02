@@ -17,7 +17,6 @@ import {
   AuthenticationGuard,
   type AuthenticatedRequest,
 } from '../auth/authentication.guard.js';
-import { CLOCK, systemClock } from '../common/clock.js';
 import { callerId } from '../groups/caller-id.js';
 import { GroupsModule } from '../groups/groups.module.js';
 import { TelemetryModule } from '../observability/telemetry.module.js';
@@ -27,6 +26,7 @@ import { PlansModule } from '../plans/plans.module.js';
 import { CandidateWorkflowModule } from './candidate-workflow.module.js';
 import { ShortlistCollectionService } from './shortlist-collection.service.js';
 import { ShortlistScheduleService } from './shortlist-schedule.service.js';
+import { WeatherModule } from '../weather/weather.module.js';
 
 /// `POST /api/v1/planning-runs/shortlists`: one new collection run per call.
 @Controller('planning-runs')
@@ -95,12 +95,9 @@ export class ShortlistScheduleController {
     PlanningRunsModule,
     PlansModule,
     TelemetryModule,
+    WeatherModule,
   ],
   controllers: [ShortlistCollectionController, ShortlistScheduleController],
-  providers: [
-    { provide: CLOCK, useValue: systemClock },
-    ShortlistCollectionService,
-    ShortlistScheduleService,
-  ],
+  providers: [ShortlistCollectionService, ShortlistScheduleService],
 })
 export class ShortlistCollectionModule {}

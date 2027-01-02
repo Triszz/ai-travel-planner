@@ -33,6 +33,14 @@ import {
   PlanDraftService,
   type PlanDraftView,
 } from '../plans/plan-draft.service.js';
+import {
+  outOfRangeWarnings,
+  type WeatherWarning,
+} from '../weather/forecast.js';
+import {
+  WEATHER_PROVIDER,
+  type WeatherProvider,
+} from '../weather/weather-provider.js';
 import { shortlistProblem } from './candidate-shortlist.problem.js';
 import {
   assertRunId,
@@ -67,7 +75,16 @@ const SCHEDULE_LEASE_MS = 120_000;
 
 export interface ScheduleResult {
   readonly replayed: boolean;
-  readonly body: PlanDraftView & { readonly budget: unknown };
+  readonly body: PlanDraftView & {
+    readonly budget: unknown;
+    /// Trip dates whose rain could not be checked when this was generated.
+    readonly warnings: readonly WeatherWarning[];
+  };
+}
+
+interface Generated {
+  readonly planId: string;
+  readonly warnings: readonly WeatherWarning[];
 }
 
 interface Attempt {
@@ -106,6 +123,10 @@ function schedulableInput(
     );
   }
   return input;
+}
+
+function warningsOf({ asOf, input }: Attempt): WeatherWarning[] {
+  return outOfRangeWarnings(asOf, [input.date]);
 }
 
 function assertStartable(shortlist: CandidateShortlistRecord): void {
@@ -163,6 +184,8 @@ export class ShortlistScheduleService {
     private readonly referenceData: () => Promise<AgentReferenceData>,
     @Inject(CLOCK)
     private readonly clock: Clock,
+    @Inject(WEATHER_PROVIDER)
+    private readonly weather: WeatherProvider,
   ) {}
 
   async get(userId: string, runId: string): Promise<PlanDraftView> {
@@ -191,8 +214,13 @@ export class ShortlistScheduleService {
     await this.access.authorize(userId, runId);
 
     const started = await this.begin(userId, runId, key);
-    if (typeof started === 'string') {
-      return this.resultOf(runId, await this.drafts.get(userId, started), true);
+    if ('planId' in started) {
+      return this.resultOf(
+        runId,
+        await this.drafts.get(userId, started.planId),
+        started.warnings,
+        true,
+      );
     }
 
     let view: PlanDraftView;
@@ -209,15 +237,15 @@ export class ShortlistScheduleService {
       }
       throw error;
     }
-    return this.resultOf(runId, view, false);
+    return this.resultOf(runId, view, warningsOf(started), false);
   }
 
-  /// Claims the next attempt, or returns the plan id of a completed key.
+  /// Claims the next attempt, or returns the result of a completed key.
   private async begin(
     userId: string,
     runId: string,
     key: string,
-  ): Promise<Attempt | string> {
+  ): Promise<Attempt | Generated> {
     const scope = idempotencyScope(userId, SCHEDULE_ENDPOINT, key);
     const fingerprint = createHash('sha256')
       .update(JSON.stringify([SCHEDULE_ENDPOINT, runId.toLowerCase()]))
@@ -238,7 +266,13 @@ export class ShortlistScheduleService {
             fingerprint,
             client,
           );
-          if (existing.status === 'completed') return existing.resultRef!;
+          if (existing.status === 'completed') {
+            const stored = existing.responseBody as Partial<Generated> | null;
+            return {
+              planId: existing.resultRef!,
+              warnings: stored?.warnings ?? [],
+            };
+          }
           input = schedulableInput(shortlist, asOf);
           // Succeeds after a recorded failure or an expired (crashed) lease.
           const reclaimed = await this.idempotency.reclaimExpiredLease(
@@ -302,6 +336,7 @@ export class ShortlistScheduleService {
   private async runAgent(userId: string, attempt: Attempt): Promise<Schedule> {
     const { shortlist, input, placeIds, workerId } = attempt;
     const { runId, groupId } = shortlist;
+    await this.assertForecast(attempt);
     const trusted = await new TrustedRequestContextBuilder(this.groups).build(
       userId,
       { ...input, groupId },
@@ -335,10 +370,10 @@ export class ShortlistScheduleService {
       );
     }
 
-    const result = await loop.run(prompt, {
-      ...toolContextOf(trusted, runId),
-      asOf: attempt.asOf,
-    });
+    const result = await loop.run(
+      prompt,
+      toolContextOf(trusted, runId, attempt.asOf),
+    );
     if (result.status !== 'completed' || result.draft === null) {
       this.logger.warn(
         `schedule ${runId} attempt=${shortlist.attempt} status=${result.status} limit=${result.limitReached ?? 'none'} warnings=${JSON.stringify(result.warnings)}`,
@@ -365,6 +400,28 @@ export class ShortlistScheduleService {
       return this.generationFailed(runId);
     }
     return schedule;
+  }
+
+  /// Checked before the model runs, so a weather outage spends no budget.
+  private async assertForecast({
+    shortlist,
+    input,
+    asOf,
+  }: Attempt): Promise<void> {
+    const { outcome } = await this.weather.day({ asOf, date: input.date });
+    if (outcome === 'PROVIDER_ERROR') {
+      shortlistProblem(
+        503,
+        'WEATHER_PROVIDER_UNAVAILABLE',
+        'The weather forecast is temporarily unavailable. Retry with the same Idempotency-Key.',
+      );
+    }
+    if (outcome === 'DATA_MISSING') {
+      this.logger.warn(
+        `schedule ${shortlist.runId} attempt=${shortlist.attempt} has no forecast for ${input.date}`,
+      );
+      await this.generationFailed(shortlist.runId);
+    }
   }
 
   private async promptFor(
@@ -419,9 +476,10 @@ export class ShortlistScheduleService {
 
   private createPlan(
     userId: string,
-    { shortlist, input, scope, workerId }: Attempt,
+    attempt: Attempt,
     schedule: Schedule,
   ): Promise<PlanDraftView> {
+    const { shortlist, input, scope, workerId } = attempt;
     return this.drafts.create(
       userId,
       {
@@ -455,7 +513,12 @@ export class ShortlistScheduleService {
               scope,
               workerId,
               responseStatus: 201,
-              responseBody: { planId },
+              responseBody: {
+                planId,
+                warnings: warningsOf(attempt).map((warning) => ({
+                  ...warning,
+                })),
+              },
               resultRef: planId,
             },
             client,
@@ -505,6 +568,7 @@ export class ShortlistScheduleService {
   private async resultOf(
     runId: string,
     view: PlanDraftView,
+    warnings: readonly WeatherWarning[],
     replayed: boolean,
   ): Promise<ScheduleResult> {
     const account = (await this.budget.snapshot(runId))?.account;
@@ -512,6 +576,7 @@ export class ShortlistScheduleService {
       replayed,
       body: {
         ...view,
+        warnings,
         budget: {
           toolCallsUsed: account?.toolCallsUsed ?? null,
           executionMsUsed: account?.activeMsUsed ?? null,

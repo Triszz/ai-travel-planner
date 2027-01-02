@@ -23,6 +23,7 @@ import {
 } from '../agent/http/planning-run.service.js';
 import type { AgentLimit } from '../agent/loop/agent-loop.js';
 import { ProblemDetailsException } from '../common/http/problem-details.exception.js';
+import { CLOCK, type Clock } from '../common/clock.js';
 import { GROUP_STORE, type GroupStore } from '../groups/group.store.js';
 import { createTelemetryRecorder } from '../observability/recorder.js';
 import type { TelemetrySink } from '../observability/sink.js';
@@ -138,6 +139,8 @@ export class ShortlistCollectionService {
     private readonly items: CandidateItemRepository,
     @Inject(BUDGET_PERSISTENCE_REPOSITORY)
     private readonly budget: BudgetPersistenceRepository,
+    @Inject(CLOCK)
+    private readonly clock: Clock,
   ) {}
 
   async create(userId: string, body: unknown): Promise<ShortlistResult> {
@@ -218,6 +221,7 @@ export class ShortlistCollectionService {
       runs: this.runs,
       budgetRepository: this.budget,
       referenceData: this.referenceData,
+      clock: this.clock,
       telemetry: createTelemetryRecorder({ sink: this.telemetry }),
       loopFor: async (...args) => {
         const loop = await this.loopFor(...args);
