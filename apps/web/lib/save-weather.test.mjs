@@ -32,6 +32,18 @@ const { forecastNotices, saveWarnings, violationMessage } =
   loadModule("lib/save-state.ts");
 const { messageForProblem } = loadModule("lib/problems.ts");
 
+describe("rule sentences at Save", () => {
+  const sentence = (code) => violationMessage({ code, path: "", message: "" });
+
+  it("SR-01: an inactive member has its own sentence", () => {
+    assert.match(sentence("MEMBER_NOT_ACTIVE"), /không còn trong nhóm/);
+  });
+
+  it("SR-02: a non-candidate place is not blamed on its hours alone", () => {
+    assert.match(sentence("PLACE_NOT_CANDIDATE"), /giờ mở cửa, giá vé hoặc/);
+  });
+});
+
 describe("weather at Save", () => {
   it("SW-01: warns from day 8, not on day 7", () => {
     assert.deepEqual(forecastNotices("2027-01-02", ["2027-01-08"]), []);

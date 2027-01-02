@@ -278,4 +278,24 @@ describe('DefaultPlanValidator', () => {
       validator.validate(validSchedule, context),
     ).rejects.toBeInstanceOf(BudgetCalculationError);
   });
+
+  it('VAL-009: names the item assigned to someone who is no longer active', async () => {
+    loadBudgetInput.mockResolvedValue({
+      ...validBudgetInput,
+      members: [{ memberId: 'user-a', spendingCapVnd: 300_000 }],
+    });
+
+    const result = await validator.validate(validSchedule, context);
+
+    expect(result.validation.status).toBe('failed');
+    expect(result.validation.violations).toEqual([
+      expect.objectContaining({
+        code: 'MEMBER_NOT_ACTIVE',
+        path: 'days[0].stops[0].selectedItems[0].memberIds',
+      }),
+    ]);
+    // The message is returned to the client, so it carries no user id.
+    expect(result.validation.violations[0]!.message).not.toContain('user-b');
+    expect(result.budget).toBeNull();
+  });
 });
