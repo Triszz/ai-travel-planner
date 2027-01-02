@@ -406,7 +406,6 @@ Status: **implemented; verified on an isolated disposable PostgreSQL 17.12 insta
 5. **Durable completion (DQ-08):** `confirmDurableCompletion` removes the bare catches around `idempotency.complete()`. On failure it re-reads under `lockByScope`; an identical settled response replays canonically, a fencing mismatch yields 409 `IDEMPOTENCY_IN_PROGRESS`, and any remaining uncertainty yields 503 `DURABLE_LEDGER_UNAVAILABLE`. No new status codes or error identifiers were introduced.
 6. **Schema dependency (authored, isolated verification only; NOT deployed):** the additive migration `apps/api/prisma/migrations/20270101073000_idempotency_record_planning_run_fk/migration.sql` and `schema.prisma` now retarget `IdempotencyRecord.runId -> PlanningRun.id ON DELETE CASCADE ON UPDATE CASCADE`, replacing the earlier `CandidateShortlist.runId ON DELETE SET NULL` definition in `20261226230000_candidate_workflow_persistence/migration.sql:226` as required by DQ-01/DQ-02. Task 33 records **Product Owner approval granted on 2027-01-01** for this exact F4 FK migration, covering its intended schema semantics (DQ-01/DQ-02 FK retarget to `PlanningRun.id`, `ON DELETE CASCADE ON UPDATE CASCADE`, orphan guard, NULL-row preservation, B3a atomic lifecycle) and its normal CI/deployment migration sequence. That approval applies only to `apps/api/prisma/migrations/20270101073000_idempotency_record_planning_run_fk/migration.sql`; it does **not** approve Huy's separate F5 migration `20261231000000_shortlist_schedule_input/migration.sql`, nor does migration-content approval automatically establish every production operational or deployment procedure. Current working-tree SHA-256 `561079E1C0DA1A0AB0532E296532E55ED8925754A0076D7860CFB68497C9CD14` is the recorded hash of the reviewed artifact. No independent historical SHA-256 for the Task 29 FK migration was recorded, so byte-for-byte cryptographic identity with the Task 29 artifact is **not claimed**; content and semantics are reconciled against Task 29's recorded verification evidence instead. The distinct hash `F7249AE334BD82E8BDD90AECE977623FCDA115B678ED0A0BEA76292C119354A5` belongs to the frozen Gate A migration `20261227000000_c2b_durable_budget_ledger/migration.sql`, not to the F4 FK migration. Task 29 applied all 21 migrations then present on a newly created disposable PostgreSQL 17.12 instance and verified FK target/cascade (`ON DELETE CASCADE ON UPDATE CASCADE`), orphan guard, NULL-row preservation, JSONB parameter serialization, and B3a transaction/rollback/replay/conflict/reclaim/concurrency behavior. This is isolated PostgreSQL verification, **not** shared-database or production deployment evidence. CI provisions a fresh `postgres:17-alpine` service and runs `npm run prisma:migrate --workspace=api` (`prisma migrate deploy`) with `REQUIRE_INTEGRATION: '1'`; the migration participates in that normal sequence with no bypass. Rollback to the prior FK after B3a rows exist is not lossless because new `runId` values need not have a `CandidateShortlist` row. **Governance note:** repository documentation (`AI-LOG.md` Task 29/32, §15.6) mentions a separate Schema/Migration Authority for production application without naming a designated holder or citing a governing rule establishing that role. No confirmed authority is identified in this repository; this is an unresolved production deployment-governance question, not an unnamed confirmed blocker to committing the Product-Owner-approved F4 migration. Repository rules (`AGENTS.md`) do require asking before editing Prisma schema or migrations, which is satisfied for the F4 migration by the Product Owner's 2027-01-01 approval and remains outstanding for Huy's F5 migration.
 
-
 ## 16. Task 33 canonical interface enforcement and F5 handoff (T-PB-F4-F5-BLOCKER-RESOLUTION-AND-CANONICAL-CONTRACT-ENFORCEMENT-33)
 
 1. **Canonical interface (settled Product Owner decision):** `apps/api/src/candidate-workflow/repositories/idempotency.port.ts` is the single authoritative `IdempotencyRepository` contract. The duplicate declaration in `apps/api/src/candidate-workflow/repositories/repository.interfaces.ts` was removed and replaced by `export type { IdempotencyRepository } from './idempotency.port.js';`. All F4 and F5 implementations and consumers use the canonical port; no competing independently maintained contract remains.
@@ -428,3 +427,92 @@ Status: **implemented; verified on an isolated disposable PostgreSQL 17.12 insta
 6. **Migration approval:** Product Owner approved `apps/api/prisma/migrations/20270101073000_idempotency_record_planning_run_fk/migration.sql` on 2027-01-01 for its intended semantics and normal CI/deployment migration sequence; current recorded SHA-256 `561079E1C0DA1A0AB0532E296532E55ED8925754A0076D7860CFB68497C9CD14`. That approval is scoped to this F4 FK migration only and does not cover Huy's separate F5 migration `20261231000000_shortlist_schedule_input/migration.sql`, which requires its own approval before merging to a shared branch under `AGENTS.md`. See §15.6 for migration provenance and production governance distinctions.
 7. **Tests executed in Task 33:** focused DB-free `npx vitest run --config ./vitest.config.ts src/agent/http/ src/candidate-workflow/ test/support/integration-guard.spec.ts test/support/vitest-config-isolation.spec.ts` (17 files / 180 passed); F5 HTTP/E2E `npx vitest run --config ./vitest.config.e2e.ts test/candidate-workflow/shortlist-confirm.e2e-spec.ts test/candidate-workflow/shortlist-create.e2e-spec.ts test/candidate-workflow/shortlist-schedule.e2e-spec.ts test/plans/shortlist-binding.e2e-spec.ts` (4 files / 64 passed, fixture model, in-memory persistence); root `npm test` (36 files / 1272 passed); `npm run typecheck` (exit 0); `npm run lint` (exit 0, warnings only, 0 errors); `npm run format:check` fails solely on the protected pre-existing untracked `apps/api/src/debug-recovery.spec.ts`; `npx prisma validate --config prisma7.config.ts` (exit 0). Historical Task 29 isolated PostgreSQL 17.12 evidence covers DB-level B3a/CASCADE/orphan/concurrency; no new database test was executed in Task 33.
 8. **Remaining checks:** CI green on the exact pushed commit SHA (GitHub Actions was not run; CI is triggered by push, so commits must be pushed before a CI result on that SHA can be claimed); PostgreSQL-backed F5 integration suite (including Huy's 8b rollback and schedule integration specs) on an authorized disposable database; separate approval for Huy's F5 migration before merging to a shared branch, and clarification of any production deployment governance beyond Product Owner migration-content approval; Huy's F5 UI and remaining F5/F6/F7/F8/F11 feature work.
+
+---
+
+## 17. Shared weather provider and error mapping
+
+Status: **contract written before implementation**. Trí approved the shared provider, the four outcomes, the 30-minute cache, the Save error mapping and the holiday source rule. Items marked _(proposed)_ are implementation choices made here and still need Trí's review. On 2027-01-02 Huy authorized implementing the F4-owned parts on the F5 branch as well; F4 ownership is unchanged and Trí reviews those commits.
+
+### 17.1 Provider
+
+One `WeatherProvider` instance serves `get_weather`, `validate_plan`, the draft validator, F5 schedule generation and Save. Consumers never call Open-Meteo directly.
+
+```ts
+type WeatherOutcome =
+  "AVAILABLE" | "OUT_OF_RANGE" | "DATA_MISSING" | "PROVIDER_ERROR";
+
+interface WeatherQuery {
+  asOf: string; // YYYY-MM-DD, Asia/Ho_Chi_Minh
+  date: string; // YYYY-MM-DD
+  fresh?: boolean; // bypass a cached forecast
+}
+
+type WeatherDayResult =
+  | {
+      outcome: "AVAILABLE";
+      date: string;
+      rain: readonly (number | null)[];
+      retrievedAt: string;
+    }
+  | {
+      outcome: "OUT_OF_RANGE" | "DATA_MISSING" | "PROVIDER_ERROR";
+      date: string;
+    };
+
+interface WeatherProvider {
+  readonly source: string;
+  day(query: WeatherQuery): Promise<WeatherDayResult>;
+}
+```
+
+- `asOf` is the Vietnam date on which planning or validation happens, from the injected clock. It is never the trip date.
+- The window is `asOf`..`asOf + 6`. Any other date, including a past one, is `OUT_OF_RANGE` and is answered without a provider call. Open-Meteo's longer range does not change this.
+- A required hour that is `null` on an `AVAILABLE` day is `DATA_MISSING` for that hour. Unknown rain is never 0%.
+- A timeout, network failure, non-2xx status or malformed body is `PROVIDER_ERROR`.
+- Rain above 60% still fails an outdoor stop; exactly 60% passes.
+
+### 17.2 Outcome mapping
+
+| Outcome          | `get_weather`                               | `validate_plan` / draft validator | F5 schedule                                     | Save                                            |
+| ---------------- | ------------------------------------------- | --------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
+| `AVAILABLE`      | rain values                                 | apply the rain rule               | apply the rain rule                             | apply the rain rule                             |
+| `OUT_OF_RANGE`   | success with the outcome and no rain values | rain rule not applied             | schedule allowed, with a warning                | publication allowed, with a warning             |
+| `DATA_MISSING`   | `NO_DATA`                                   | `NO_DATA`, fail closed            | no plan is created                              | 422 with violation `WEATHER_DATA_MISSING`       |
+| `PROVIDER_ERROR` | `NO_DATA`, message names the provider       | `NO_DATA`, fail closed            | 503 `WEATHER_PROVIDER_UNAVAILABLE` _(proposed)_ | 503 `WEATHER_PROVIDER_UNAVAILABLE` _(proposed)_ |
+
+The warning code is `WEATHER_OUT_OF_RANGE` _(proposed)_. It is a warning, not a violation, and must never be worded as dry weather or as a passed weather check.
+
+### 17.3 Save
+
+1. Save derives `asOf` from the clock when it validates, for agent and manual plans alike. `plan.trip.date` and the first plan day are no longer anchors.
+2. Save passes `fresh: true` _(proposed)_, so it never relies on the forecast used at schedule creation.
+3. The validation result records `weather: { asOf, evaluatedAt, source, days: [{ date, outcome }] }` and `warnings`. Both are stored in the publication response.
+4. A 503 creates no publication and is **not** stored under the `Idempotency-Key`; the reservation is released, so the same key can be retried. A 422 keeps its existing 24-hour replay.
+
+### 17.4 F5 schedule
+
+The server checks the provider before it calls the model, so an outage does not spend the shared run budget. A provider failure records `SCHEDULE_FAILED`, and the original key stays retryable.
+
+### 17.5 Cache and timeout
+
+- Live forecasts are cached for 30 minutes, keyed by location, requested variables and forecast range.
+- Capacity is 32 entries with oldest-first eviction _(proposed)_. Concurrent identical requests share one call.
+- Failures are not cached, and an expired entry is never served to hide a failure.
+- The request timeout is 5 seconds, without automatic retry _(proposed)_.
+
+### 17.6 Fixtures
+
+The eval and CLI keep reading `data/weather.json` through a fixture provider with the request's own `asOf`. They make no network call. `data/weather.json` is not modified.
+
+### 17.7 Public holidays
+
+Holidays do not come from Open-Meteo. A version-controlled JSON dataset stores year, date, type (`STATUTORY` or `COMPENSATORY`), name, source reference and verification timestamp. A year that is absent or unverified is reported as `UNVERIFIED`; it is never read as "no holiday".
+
+### 17.8 Required tests
+
+- Provider, before integration: all four outcomes, days 7 and 8, Vietnam midnight, timeout, non-2xx, malformed body, `null` hour, cache hit, expiry, eviction and failure not cached.
+- Save: each outcome, a 503 followed by a successful retry with the same key, and a forecast that changed after schedule creation.
+- Full flow against live Open-Meteo, reported separately from fixture evidence.
+
+Attribution to Open-Meteo (CC BY 4.0) stays visible in the web app.
