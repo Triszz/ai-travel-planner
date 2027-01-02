@@ -42,7 +42,7 @@ export const FORECAST_DAYS = 7;
 /** The number of hourly rain values a day must publish (eval.mjs:258). */
 export const RAIN_HOURS = 24;
 
-function isRealDate(value: string): boolean {
+export function isRealDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return false;
   }
