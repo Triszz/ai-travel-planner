@@ -4,24 +4,18 @@ import { redirect } from "next/navigation";
 
 import {
   ApiError,
-  createDraft,
+  createShortlist,
   getDraft,
-  getGroup,
   NetworkError,
   RequestTimeoutError,
-  runAgent,
   saveDraft,
   updateDraft,
 } from "../../lib/api";
-import type {
-  PlanningRunResult,
-  Schedule,
-  SaveDraftResult,
-} from "../../lib/api";
+import type { Schedule, SaveDraftResult } from "../../lib/api";
 import { messageForProblem } from "../../lib/problems";
 import { initialPlanFormState, validatePlanForm } from "../../lib/plan-form";
 import type { PlanFormState, PlanFormValues } from "../../lib/plan-form";
-import { isValidUuid, todayInVietnam } from "../../lib/validation";
+import { todayInVietnam } from "../../lib/validation";
 import { getAccessToken } from "../../lib/session";
 import { initialSaveState } from "../../lib/save-state";
 import type { SaveState } from "../../lib/save-state";
@@ -101,15 +95,15 @@ function runErrorMessage(error: ApiError): string {
 }
 
 /**
- * The planning form: validates, starts the agent run, and stores its draft.
+ * The planning form: validates, collects the candidates, opens the shortlist.
  *
  * It returns the next form state instead of redirecting on failure, so the
- * page can show the messages and keep the prompt, the date and the group the
- * user typed. Only a successful run redirects, to confirmation 1.
+ * page keeps what the user typed. No plan exists yet: the schedule is built
+ * only after the user confirms the shortlist.
  *
- * A run that returns a draft the backend did not fully validate is not stored
- * yet: its warnings are shown, and the user confirms before `POST /plans` is
- * called with that draft.
+ * The contract gives this request no `Idempotency-Key`, so every call starts a
+ * new run. It is therefore never resent here, and a lost answer is reported as
+ * unknown rather than as a failure that invites another press.
  */
 export async function startPlanning(
   _previous: PlanFormState,
@@ -121,69 +115,13 @@ export async function startPlanning(
     prompt: String(formData.get("prompt") ?? ""),
     date: String(formData.get("date") ?? ""),
     groupId: String(formData.get("groupId") ?? ""),
+    amountVnd: String(formData.get("amountVnd") ?? ""),
     hoursFrom: String(formData.get("hoursFrom") ?? ""),
     hoursTo: String(formData.get("hoursTo") ?? ""),
     startingPoint: String(formData.get("startingPoint") ?? ""),
     requestId: String(formData.get("requestId") ?? ""),
     mode: String(formData.get("mode") ?? ""),
   };
-
-  // Old browser sessions or direct POSTs without a valid key are refused
-  // before the expensive run; the backend validation is the same pattern.
-  const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,128}$/;
-  const idempotencyKey = String(formData.get("idempotencyKey") ?? "");
-  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
-    return {
-      ...initialPlanFormState(values),
-      phase: "failed",
-      error: "Invalid or missing Idempotency-Key.",
-    };
-  }
-
-  // The second step: the user confirmed an incomplete draft. Nothing is
-  // re-run, the draft the first step produced is stored as it is. `intent` is
-  // what decides it: the hidden draft field is in the same form as the primary
-  // button, so pressing that button must still start a new run.
-  const confirmedDraft =
-    formData.get("intent") === "confirm"
-      ? String(formData.get("draft") ?? "")
-      : "";
-
-  if (confirmedDraft !== "") {
-    // The group can still be edited while the draft is shown, so it is
-    // checked again before it is attached to the plan.
-    const groupId = values.groupId.trim();
-
-    if (!isValidUuid(groupId)) {
-      return {
-        ...initialPlanFormState(values),
-        fieldErrors: {
-          groupId:
-            "Chọn một nhóm trong danh sách nhóm của bạn trước khi lập lịch trình.",
-        },
-      };
-    }
-
-    let schedule: Schedule;
-
-    try {
-      schedule = JSON.parse(confirmedDraft) as Schedule;
-    } catch {
-      return {
-        ...initialPlanFormState(values),
-        phase: "failed",
-        error: "Bản nháp không đọc được. Hãy lập lại lịch trình.",
-      };
-    }
-
-    return createPlanFromRun(
-      token,
-      schedule,
-      groupId,
-      values,
-      String(formData.get("runId") ?? ""),
-    );
-  }
 
   // The form is reachable by a direct POST, so it is checked again here.
   const fieldErrors = validatePlanForm(values, todayInVietnam());
@@ -192,158 +130,53 @@ export async function startPlanning(
     return { ...initialPlanFormState(values), fieldErrors };
   }
 
-  const prompt = values.prompt.trim();
   const groupId = values.groupId.trim();
-
-  // Fail before the expensive run: a group the caller cannot read is answered
-  // with the uniform 404, so this is the same check the run would make.
-  try {
-    await getGroup(token, groupId);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      return {
-        ...initialPlanFormState(values),
-        fieldErrors: {
-          groupId:
-            "Không tìm thấy nhóm này, hoặc bạn không còn là thành viên. Chọn lại nhóm ở trang Nhóm.",
-        },
-      };
-    }
-
-    if (error instanceof ApiError || error instanceof NetworkError) {
-      return {
-        ...initialPlanFormState(values),
-        phase: "failed",
-        error:
-          error instanceof ApiError
-            ? messageForProblem(error)
-            : "Không kết nối được tới máy chủ. Kiểm tra mạng rồi thử lại.",
-      };
-    }
-
-    throw error;
-  }
-
-  let run: PlanningRunResult;
+  let runId: string;
 
   try {
-    // `idempotencyKey` came from the submitted FormData. A transport retry of
-    // the same operation resubmits the same FormData and reuses this exact key.
-    run = await runAgent(
-      token,
-      {
-        prompt,
-        date: values.date,
-        groupId,
-        hoursFrom: values.hoursFrom,
-        hoursTo: values.hoursTo,
-        startingPoint: values.startingPoint.trim(),
-      },
-      idempotencyKey,
-    );
-  } catch (error) {
-    // A deadline is not an HTTP answer: the run may have completed on the
-    // server, so the user is told to wait, not to press the button again.
-    if (error instanceof RequestTimeoutError) {
-      return {
-        ...initialPlanFormState(values),
-        phase: "timed-out",
-        error: `Yêu cầu lập lịch trình chưa trả về sau ${error.timeoutSeconds} giây. Hệ thống có thể vẫn đang xử lý: hãy chờ một lát rồi kiểm tra lại, đừng gửi lại ngay.`,
-      };
-    }
-
-    if (error instanceof ApiError || error instanceof NetworkError) {
-      return {
-        ...initialPlanFormState(values),
-        phase: "failed",
-        error:
-          error instanceof ApiError
-            ? runErrorMessage(error)
-            : "Không kết nối được tới máy chủ. Kiểm tra mạng rồi thử lại.",
-      };
-    }
-
-    throw error;
-  }
-
-  // No draft means nothing to store: an empty success would hand the next
-  // page a plan that does not exist.
-  if (run.draft === null) {
-    return {
-      ...initialPlanFormState(values),
-      phase: "failed",
-      error:
-        "Agent không tạo được lịch trình nào. Thử mô tả ngắn hơn hoặc cụ thể hơn.",
-      warnings: run.warnings,
-      limitReached: run.limitReached,
-    };
-  }
-
-  // A draft that the backend did not validate is shown with its warnings,
-  // never reported as a finished schedule.
-  if (run.status !== "completed" || !run.validated) {
-    return {
-      values,
-      fieldErrors: {},
-      error: null,
-      phase: "incomplete",
-      warnings: run.warnings,
-      limitReached: run.limitReached,
-      validated: run.validated,
-      draft: run.draft,
-      runId: run.runId,
-      awaitingConfirmation: true,
-    };
-  }
-
-  return createPlanFromRun(token, run.draft, groupId, values, run.runId);
-}
-
-/** Stores a run's draft as the caller's private plan, then opens step 1. */
-async function createPlanFromRun(
-  token: string,
-  schedule: Schedule,
-  groupId: string,
-  values: PlanFormValues,
-  runId: string,
-): Promise<PlanFormState> {
-  let planId: string;
-
-  try {
-    const draft = await createDraft(token, {
-      schedule,
-      groupId,
-      // The trip the plan was made for, so Save validates the revision
-      // against the same window and starting point instead of guessing.
-      tripDate: values.date,
+    const shortlist = await createShortlist(token, {
+      prompt: values.prompt.trim(),
+      date: values.date,
       hoursFrom: values.hoursFrom,
       hoursTo: values.hoursTo,
       startingPoint: values.startingPoint.trim(),
-      // The measured request this draft belongs to, when the page opened one.
-      // Both travel together or neither does; the backend stores them on the
-      // plan and Save reads them from there.
-      ...(values.requestId === ""
-        ? {}
-        : { requestId: values.requestId, mode: values.mode }),
+      ...(groupId === ""
+        ? { amountVnd: Number(values.amountVnd.trim()) }
+        : { groupId }),
     });
 
-    planId = draft.planId;
+    runId = shortlist.runId;
   } catch (error) {
-    if (error instanceof ApiError || error instanceof NetworkError) {
+    if (error instanceof RequestTimeoutError || error instanceof NetworkError) {
+      return {
+        ...initialPlanFormState(values),
+        phase: "timed-out",
+        error:
+          error instanceof RequestTimeoutError
+            ? `Yêu cầu tìm địa điểm chưa trả về sau ${error.timeoutSeconds} giây. Hệ thống có thể vẫn đang xử lý: hãy chờ một lát, đừng gửi lại ngay vì mỗi lần gửi là một yêu cầu mới.`
+            : "Mất kết nối tới máy chủ nên chưa rõ kết quả. Kiểm tra mạng và chờ một lát trước khi gửi lại, vì mỗi lần gửi là một yêu cầu mới.",
+      };
+    }
+
+    if (error instanceof ApiError && error.code === "GROUP_NOT_FOUND") {
+      return {
+        ...initialPlanFormState(values),
+        fieldErrors: { groupId: messageForProblem(error) },
+      };
+    }
+
+    if (error instanceof ApiError) {
       return {
         ...initialPlanFormState(values),
         phase: "failed",
-        error:
-          error instanceof ApiError
-            ? messageForProblem(error)
-            : "Không kết nối được tới máy chủ. Kiểm tra mạng rồi thử lại.",
+        error: runErrorMessage(error),
       };
     }
 
     throw error;
   }
 
-  redirect(`/plan/${planId}/candidates?runId=${encodeURIComponent(runId)}`);
+  redirect(`/plan/shortlist/${encodeURIComponent(runId)}`);
 }
 
 /**

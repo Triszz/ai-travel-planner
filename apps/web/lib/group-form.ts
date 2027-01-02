@@ -36,7 +36,7 @@ export function initialGroupFormState(
 }
 
 /** A whole number of VND in `1..MAX_AMOUNT_VND`, written as digits only. */
-function amountProblem(value: string, minimum: number): string | null {
+export function amountProblem(value: string, minimum: number): string | null {
   if (value.trim() === "") {
     return "Nhập số tiền.";
   }

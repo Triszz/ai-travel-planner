@@ -626,6 +626,236 @@ export async function runAgent(
 }
 
 /**
+ * The states of a candidate shortlist, as the backend stores them.
+ */
+export type ShortlistStatus =
+  | "COLLECTING"
+  | "READY"
+  | "COLLECTION_FAILED"
+  | "CONFIRMED"
+  | "SCHEDULE_GENERATING"
+  | "SCHEDULE_GENERATED"
+  | "SCHEDULE_FAILED";
+
+/**
+ * One collected place.
+ *
+ * `scores` and `reasoning` are keyed by participant alias, never by user id:
+ * `me` is the caller, `m1`, `m2`… are the other active members.
+ */
+export interface ShortlistCandidate {
+  readonly candidateId: string;
+  readonly placeId: string;
+  readonly ordinal: number;
+  readonly selection: boolean;
+  readonly pinned: boolean;
+  readonly scores: Readonly<Record<string, number>>;
+  readonly reasoning: Readonly<Record<string, string>>;
+}
+
+/** The owner-private shortlist of one planning run. */
+export interface ShortlistView {
+  readonly runId: string;
+  readonly shortlistId: string;
+  readonly status: ShortlistStatus;
+  readonly version: number;
+  readonly etag: string;
+  readonly confirmedAt: string | null;
+  readonly shortlist: {
+    readonly count: number;
+    readonly candidates: readonly ShortlistCandidate[];
+  };
+}
+
+export type ShortlistAction = "remove" | "pin" | "restore";
+
+/**
+ * Sends one request that may run the model, bounded like `runAgent`.
+ *
+ * It never retries: a timeout or a dropped connection says nothing about
+ * whether the backend finished, so only the caller can decide what is safe.
+ */
+async function fetchPlanningStage(
+  path: string,
+  init: RequestInit,
+): Promise<Response> {
+  const timeoutSeconds =
+    PLANNING_TIMEOUT_SECONDS + PLANNING_FETCH_GRACE_SECONDS;
+  const signal = AbortSignal.timeout(timeoutSeconds * 1000);
+
+  let response: Response;
+
+  try {
+    response = await fetch(`${getApiUrl()}${path}`, { ...init, signal });
+  } catch (error) {
+    if (isTimeout(error, signal)) {
+      throw new RequestTimeoutError(timeoutSeconds);
+    }
+
+    throw new NetworkError(error);
+  }
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return response;
+}
+
+function runPath(runId: string, resource: string): string {
+  return `/api/v1/planning-runs/${encodeURIComponent(runId)}/${resource}`;
+}
+
+/**
+ * `POST /planning-runs/shortlists`: collects and scores the candidates.
+ *
+ * The contract has no `Idempotency-Key` here: every call starts a new run, so
+ * it must never be resent automatically. `amountVnd` is the budget of an
+ * individual trip; the backend requires it without a group and rejects it with
+ * one.
+ */
+export async function createShortlist(
+  token: string,
+  input: {
+    readonly prompt: string;
+    readonly date: string;
+    readonly hoursFrom: string;
+    readonly hoursTo: string;
+    readonly startingPoint: string;
+  } & (
+    | { readonly groupId: string; readonly amountVnd?: never }
+    | { readonly amountVnd: number; readonly groupId?: never }
+  ),
+): Promise<ShortlistView> {
+  const response = await fetchPlanningStage(
+    "/api/v1/planning-runs/shortlists",
+    authorized(token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  );
+
+  return (await response.json()) as ShortlistView;
+}
+
+/** `GET /planning-runs/:runId/shortlist`: owner only, never changes state. */
+export async function getShortlist(
+  token: string,
+  runId: string,
+): Promise<ShortlistView> {
+  const response = await fetch(
+    `${getApiUrl()}${runPath(runId, "shortlist")}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ShortlistView;
+}
+
+/** `PATCH /planning-runs/:runId/shortlist`: remove, pin or restore places. */
+export async function updateShortlist(
+  token: string,
+  runId: string,
+  etag: string,
+  operations: readonly {
+    readonly candidateId: string;
+    readonly action: ShortlistAction;
+  }[],
+): Promise<ShortlistView> {
+  const response = await fetch(
+    `${getApiUrl()}${runPath(runId, "shortlist")}`,
+    authorized(token, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "If-Match": etag },
+      body: JSON.stringify({ operations }),
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ShortlistView;
+}
+
+/**
+ * `POST /planning-runs/:runId/shortlist/confirm`: Confirmation 1.
+ *
+ * The backend binds the key to the ETag, so a retry must resend both unchanged.
+ */
+export async function confirmShortlist(
+  token: string,
+  runId: string,
+  etag: string,
+  idempotencyKey: string,
+): Promise<ShortlistView> {
+  const response = await fetch(
+    `${getApiUrl()}${runPath(runId, "shortlist/confirm")}`,
+    authorized(token, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+        "If-Match": etag,
+      },
+      body: "{}",
+    }),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as ShortlistView;
+}
+
+/**
+ * `POST /planning-runs/:runId/schedule`: builds the schedule (Stage 2).
+ *
+ * After a failure only the original key may retry, so the caller must keep it.
+ */
+export async function generateSchedule(
+  token: string,
+  runId: string,
+  idempotencyKey: string,
+): Promise<PlanDraft> {
+  const response = await fetchPlanningStage(
+    runPath(runId, "schedule"),
+    authorized(token, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: "{}",
+    }),
+  );
+
+  return (await response.json()) as PlanDraft;
+}
+
+/** `GET /planning-runs/:runId/schedule`: the plan, or a 404 before it exists. */
+export async function getGeneratedSchedule(
+  token: string,
+  runId: string,
+): Promise<PlanDraft> {
+  const response = await fetch(
+    `${getApiUrl()}${runPath(runId, "schedule")}`,
+    authorized(token),
+  );
+
+  if (!response.ok) {
+    throw await readProblem(response);
+  }
+
+  return (await response.json()) as PlanDraft;
+}
+
+/**
  * `POST /request-lifecycle/opened`: starts the measurement of one request.
  *
  * Called once when a planning page opens, in both modes. The id it returns is

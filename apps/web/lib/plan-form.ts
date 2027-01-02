@@ -11,12 +11,16 @@
  */
 
 import type { Schedule } from "./api";
+import { amountProblem } from "./group-form";
 import { isIsoDate, isValidUuid } from "./validation";
 
 export interface PlanFormValues {
   readonly prompt: string;
   readonly date: string;
+  /** The group of the trip, or "" for an individual one. */
   readonly groupId: string;
+  /** The budget of an individual trip, as typed. Ignored with a group. */
+  readonly amountVnd: string;
   /** Clock time `HH:MM`, Vietnam local time: the day's window. */
   readonly hoursFrom: string;
   readonly hoursTo: string;
@@ -94,6 +98,7 @@ export function initialPlanFormState(
       prompt: values.prompt ?? "",
       date: values.date ?? "",
       groupId: values.groupId ?? "",
+      amountVnd: values.amountVnd ?? "",
       hoursFrom: values.hoursFrom ?? "09:00",
       hoursTo: values.hoursTo ?? "17:00",
       startingPoint: values.startingPoint ?? "",
@@ -142,8 +147,14 @@ export function validatePlanForm(
 
   const groupId = values.groupId.trim();
 
+  // A group trip is limited by the group budget; an individual one needs its
+  // own amount, and the backend rejects a request that carries both.
   if (groupId === "") {
-    errors.groupId = "Chọn một nhóm: lịch trình luôn thuộc về một nhóm.";
+    const amount = amountProblem(values.amountVnd, 0);
+
+    if (amount !== null) {
+      errors.amountVnd = amount;
+    }
   } else if (!isValidUuid(groupId)) {
     errors.groupId =
       "Chọn một nhóm trong danh sách nhóm của bạn, không dán id lạ.";
